@@ -30,6 +30,8 @@ Each release has a download for Windows, Linux (x86-64, and ARM64 for a Raspberr
 3. The first start builds the game from it, once: the recompiler takes the game's program (`MSR.BIN`) and its sound driver (`SOUND/MANATEE.DRV`) from the image, lifts both to C++, and the bundled compiler (LLVM-MinGW on Windows, zig on Linux; Apple's own on a Mac, which the app offers to install) builds it with the prebuilt rest of the port. A few minutes on a desktop PC; much longer on a Raspberry Pi.
 4. Click **Play**. The game reads the rest of the disc from the image itself: nothing else is copied.
 
+On a Mac with Xcode, the app can also build the game for an iPad and install it there (**Play on iPad**, with your Apple ID; it copies the disc image across), as Toy Commander--QilinRecomp's does: `docs/platforms.md`. It is untested on a real iPad so far.
+
 The download's `README.txt` has the details: what each system needs (Vulkan 1.3 above all), where the logs, saves and settings go, updates, and the first-start warnings Windows and macOS show for unsigned programs. The downloads are built by `.github/workflows/player-kit*.yml` (`tools/player-kit/`, the launcher shared with Toy Commander--QilinRecomp).
 
 ### Building it yourself

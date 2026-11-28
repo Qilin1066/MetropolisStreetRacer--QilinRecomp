@@ -60,6 +60,15 @@
 #include <csignal>
 #endif
 
+#if defined(QILIN_IOS)
+// iPadOS and iOS: SDL's own main starts UIKit and calls this file's main
+// (renamed SDL_main) on the main thread (docs/platforms.md, the iPad).
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <exception>
+#include "qilin/host/ios.hpp"
+#endif
+
 namespace rt = qilin::rt;
 
 namespace {
@@ -256,9 +265,7 @@ void report_crashes() {
 #endif
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
+int run(int argc, char** argv) {
     // Windows: the arguments as UTF-8, from the UTF-16 command line (the disc's path may be any text).
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
@@ -315,6 +322,9 @@ int main(int argc, char** argv) {
         } catch (const rt::Stop& s) {
             rt::report(stderr, s, &c);
             rt::backtrace(stderr, c, kStackTop);
+#if defined(QILIN_IOS)
+            qilin::host::ios::show_fatal("The game reached something this port doesn't do yet.");
+#endif
             return 2;
         } catch (const msr::StartGame& start) {
             // The game handed back to the launcher, which starts it again with these arguments.
@@ -330,3 +340,95 @@ int main(int argc, char** argv) {
         return 0;
     }
 }
+
+}  // namespace
+
+#if !defined(QILIN_IOS)
+int main(int argc, char** argv) { return run(argc, argv); }
+#else
+namespace {
+
+// The disc: on iPadOS there's no command line, so it's the one disc image
+// (.cue, .gdi or .chd, by its name) in the app's Documents, where the Mac
+// app's "Play on iPad" copies it (with a .cue's or .gdi's tracks) and the
+// Files app shows it (On My iPad, the game's name). The game reads the image
+// itself, as on the desktops. None, or more than one: a message saying what
+// to do, and "Check again". Empty in the self test.
+std::string disc_in_documents() {
+    const std::filesystem::path folder = qilin::host::ios::documents();
+    for (;;) {
+        std::vector<std::filesystem::path> found;
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string name = qilin::utf8_path(it->path().filename());
+            // (Not "._" files: the Mac's resource forks, made by some copies.)
+            if (!name.empty() && name[0] != '.' && it->is_regular_file(ec) && qilin::GdRom::is_image(it->path()))
+                found.push_back(it->path());
+        }
+        std::sort(found.begin(), found.end());
+        if (found.size() == 1) return qilin::utf8_path(found[0]);
+        std::string text;
+        if (found.empty()) {
+            text = "No disc image here yet. " QILIN_APP_TITLE " is built from your own disc: put its image in this app's folder, "
+                   "as a .chd, or a .cue with its .bin tracks, or a .gdi with its tracks. The Mac app's \"Play on iPad\" copies it "
+                   "there; or use the Files app (On My iPad, " QILIN_APP_TITLE "). Then press Check again.";
+        } else {
+            text = "There's more than one disc image in this app's folder:";
+            for (const auto& f : found) text += " " + qilin::utf8_path(f.filename()) + ",";
+            text.back() = '.';
+            text += " Leave only one there (the Files app: On My iPad, " QILIN_APP_TITLE "), then press Check again.";
+        }
+        if (qilin::host::ios::self_test()) {
+            std::fprintf(stderr, "QILIN_IOS_SELFTEST: no disc: %s\n", text.c_str());
+            return {};
+        }
+        if (!qilin::host::ios::ask(found.empty() ? "No disc" : "More than one disc", text.c_str(), "Check again", "Quit")) rt::end(0);
+    }
+}
+
+// The self test's look at the guest's address space, which the game makes
+// first thing: 4 GB reserved, main RAM at its sixteen addresses (the Mach
+// remaps memory.cpp makes on iOS), a byte written at one seen at the others.
+void self_test_memory() {
+    rt::GuestMemory memory;
+    if (!memory.ok()) rt::fatal("QILIN_IOS_SELFTEST: guest memory: %s", memory.error());
+    uint8_t* const base = memory.base();
+    base[rt::GuestMemory::ram_view(4) + 0x1234u] = 0x5Au;
+    for (unsigned i = 0; i < rt::GuestMemory::kRamViews; ++i)
+        if (base[rt::GuestMemory::ram_view(i) + 0x1234u] != 0x5Au)
+            rt::fatal("QILIN_IOS_SELFTEST: guest memory: RAM's view at %08X doesn't show a write at %08X", rt::GuestMemory::ram_view(i),
+                      rt::GuestMemory::ram_view(4));
+    std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: 4 GB reserved, RAM at %u addresses\n", rt::GuestMemory::kRamViews);
+}
+
+std::string g_program, g_disc;
+char* g_args[3];
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    qilin::host::ios::start();
+    rt::on_fatal(qilin::host::ios::show_fatal);
+    g_disc = disc_in_documents();
+    if (qilin::host::ios::self_test()) {
+        self_test_memory();
+        return qilin::host::ios::self_test_display();
+    }
+    g_program = argc > 0 && argv[0] ? argv[0] : QILIN_APP;
+    g_args[0] = g_program.data(), g_args[1] = g_disc.data(), g_args[2] = nullptr;
+    // On a 16 MB stack of its own (iOS gives the main thread 1 MB; Windows
+    // gives the desktop game 8 MB, Linux and macOS 8 MB too). Ended with
+    // rt::end, as the desktop game ends: no static destructors while the
+    // sound and interrupt threads run.
+    qilin::host::ios::run_on_big_stack([](void*) -> int {
+        try {
+            rt::end(run(2, g_args));
+        } catch (const std::exception& e) {  // nothing may be thrown past the stack's switch
+            rt::fatal("%s", e.what());
+        } catch (...) {
+            rt::fatal("an exception nobody caught");
+        }
+    }, nullptr, 16u << 20);
+    rt::end(0);
+}
+#endif

@@ -7,6 +7,9 @@
 #include <windows.h>
 
 #include <vector>
+#elif defined(QILIN_IOS)
+#include <mach/mach.h>
+#include <sys/mman.h>
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -114,6 +117,52 @@ void GuestMemory::release() {
         delete native_;
         native_ = nullptr;
     }
+    base_ = ram_view_ = nullptr;
+}
+
+#elif defined(QILIN_IOS)
+
+// iPadOS and iOS: an app's sandbox can't be counted on for POSIX shared
+// memory (macOS's App Sandbox allows it only under an app group's name, and
+// an iOS app here has none), so there is no shared memory object. Main RAM is
+// mapped once inside the PROT_NONE reservation (anonymous, shared), and each
+// other view is a Mach remap of it that shares its pages (vm_remap without
+// copying, replacing the reservation's range in place). The reservation is
+// the same 4 GB as elsewhere (docs/platforms.md: whether every iPad allows it
+// without the extended virtual addressing entitlement is unconfirmed).
+struct GuestMemory::Native {};
+
+GuestMemory::GuestMemory() {
+    void* base = mmap(nullptr, kSpace, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (base == MAP_FAILED) {
+        error_ = "cannot reserve 4 GB of address space for the guest";
+        return;
+    }
+    base_ = static_cast<uint8_t*>(base);
+    uint8_t* const block = base_ + ram_view(0);
+    if (mmap(block, kRamSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED) {
+        error_ = "cannot map main RAM";
+        release();
+        return;
+    }
+    for (unsigned i = 1; i < kRamViews; ++i) {
+        const auto want = reinterpret_cast<vm_address_t>(base_ + ram_view(i));
+        vm_address_t at = want;
+        vm_prot_t now = VM_PROT_NONE, most = VM_PROT_NONE;
+        const kern_return_t r = vm_remap(mach_task_self(), &at, kRamSize, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+                                         reinterpret_cast<vm_address_t>(block), FALSE, &now, &most, VM_INHERIT_NONE);
+        if (r != KERN_SUCCESS || at != want || (now & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
+            error_ = "cannot map a view of main RAM";
+            release();
+            return;
+        }
+    }
+    ram_view_ = base_ + ram_view(4);  // P1: 0x8C000000
+}
+
+void GuestMemory::release() {
+    if (base_) munmap(base_, kSpace);
+    native_ = nullptr;  // (no handles: the views are the reservation's own)
     base_ = ram_view_ = nullptr;
 }
 

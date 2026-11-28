@@ -70,12 +70,21 @@ void play_intro(std::vector<uint8_t> sfd) {
     uint16_t held = 0;
     skip_pressed(held);
     using clock = std::chrono::steady_clock;
-    const clock::time_point start = clock::now();
+    clock::time_point start = clock::now();
     while (plm_frame_t* frame = plm_decode_video(plm)) {
+#if defined(QILIN_IOS)
+        // iPadOS: an app sent to the background parks in poll (video.cpp)
+        // until it's in front again; the movie's clock stops with it, so the
+        // movie goes on where it was rather than racing to catch up.
+        const clock::time_point polled = clock::now();
+        dreamcast::video::poll();
+        if (const clock::duration parked = clock::now() - polled; parked > std::chrono::milliseconds(250)) start += parked;
+#else
+        dreamcast::video::poll();
+#endif
         const auto due = start + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(frame->time));
         // Keep the stream near its own target, not a fixed 100 ms batch
         // (which exceeds the default 80 ms cap and discards the intro's start).
-        dreamcast::video::poll();
         dreamcast::video::apply_audio_settings(out);
         const auto until = std::min(frames, static_cast<size_t>((frame->time + out.target_ms() / 1000.0) * sound.rate));
         if (until > pushed) {
