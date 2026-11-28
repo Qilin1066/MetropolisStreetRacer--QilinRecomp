@@ -1,0 +1,46 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Metropolis Street Racer",
+  "wikidata": "Q1431340",
+  "system": "Dreamcast",
+  "type": "recomp",
+  "original": {
+    "region": "USA",
+    "revision": "1.010",
+    "serial": "MK-51012",
+    "sha1": "61fbbd4d17d23ff0f5e166b45c32b0578005750d"
+  },
+  "project": "MetropolisStreetRacer--QilinRecomp",
+  "status": "released",
+  "targets": [
+    "Windows",
+    "Linux",
+    "macOS"
+  ],
+  "maintainers": [
+    {
+      "name": "Qilin1066",
+      "link": "https://github.com/Qilin1066"
+    }
+  ],
+  "links": [
+    {
+      "label": "Downloads",
+      "url": "https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/releases"
+    }
+  ],
+  "launchers": [
+    {
+      "path": "MetropolisStreetRacer--QilinRecomp/kit/game.txt",
+      "in": "release",
+      "format": "qilin-game.txt"
+    }
+  ],
+  "help": [
+    "Raspberry Pi testing"
+  ],
+  "tags": [
+    "in-progress"
+  ],
+  "notes": "Boots through the title screen and attract demo into a new game and the first race, which drives at the console's 30 frames a second or higher; no whole lap has been played yet. The Linux ARM64 download is for the Raspberry Pi."
+}
