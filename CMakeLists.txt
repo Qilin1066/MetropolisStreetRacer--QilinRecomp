@@ -6,6 +6,11 @@ cmake_minimum_required(VERSION 3.25)
 if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15 CACHE STRING "oldest macOS the runtime runs on")
 endif()
+# iPadOS and iOS (-DCMAKE_SYSTEM_NAME=iOS, tools/player-kit/ios.cmake): iOS
+# 16, the oldest the iOS kit is built for (docs/platforms.md, the iPad).
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 16.0 CACHE STRING "oldest iOS the runtime runs on")
+endif()
 # The single source of the version number (see CHANGELOG.md for the scheme).
 project(MetropolisStreetRacerQilinRecomp VERSION 0.10.1 LANGUAGES C CXX)  # C: SDL3 and volk
 
@@ -50,6 +55,18 @@ if(QILIN_SANITIZE)
     endif()
     add_compile_options(-fsanitize=${QILIN_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
     add_link_options(-fsanitize=${QILIN_SANITIZE})
+endif()
+
+# iPadOS and iOS: the game's runtime only (the iOS kit), for a device or the
+# Simulator, as Toy Commander--QilinRecomp's. QILIN_IOS is defined for every
+# compile: the host layer's iOS side (host/src/ios.cpp), the guest memory's
+# Mach remaps (recomp/runtime/memory.cpp), the disc from the app's Documents
+# (msr/src/main.cpp).
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(QILIN_IOS ON)
+    add_compile_definitions(QILIN_IOS=1)
+else()
+    set(QILIN_IOS OFF)
 endif()
 option(QILIN_REQUIRE_LAUNCHER_TESTS "Require the launcher's build test (CI): a native build, not a cross-compile" OFF)
 
@@ -202,6 +219,14 @@ if(QILIN_HOST)
     set(SDL_TESTS OFF CACHE BOOL "" FORCE)
     set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
     set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)  # synthetic input: not needed
+    if(QILIN_IOS)
+        # Not used on iPadOS: OpenGL ES (no OpenGL anywhere), the camera, and
+        # HIDAPI, whose Bluetooth controllers would need a Bluetooth
+        # permission; controllers come through Apple's GameController.
+        set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+        set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+        set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+    endif()
     FetchContent_Declare(SDL3 GIT_REPOSITORY https://github.com/libsdl-org/SDL GIT_TAG release-3.4.20 GIT_SHALLOW ON)
     FetchContent_Declare(VulkanHeaders GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers
                          GIT_TAG vulkan-sdk-1.4.363.0 GIT_SHALLOW ON)
@@ -222,6 +247,16 @@ if(QILIN_HOST)
     target_include_directories(qilin_volk PUBLIC ${volk_SOURCE_DIR})
     target_link_libraries(qilin_volk PUBLIC Vulkan::Headers ${CMAKE_DL_LIBS})
     target_compile_definitions(qilin_volk PUBLIC VK_NO_PROTOTYPES)
+    if(QILIN_IOS)
+        # MoltenVK is linked in statically (iOS has no dlopen for it), and
+        # its library defines every Vulkan function under its own name: volk's
+        # pointers of the same names go into namespace volk (VOLK_NAMESPACE,
+        # which compiles volk.c as C++), and volk is given MoltenVK's
+        # vkGetInstanceProcAddr (host/src/moltenvk.cpp). The window's
+        # surface is a Metal layer's (VK_EXT_metal_surface).
+        set_source_files_properties(${volk_SOURCE_DIR}/volk.c PROPERTIES LANGUAGE CXX)
+        target_compile_definitions(qilin_volk PUBLIC VOLK_NAMESPACE VK_USE_PLATFORM_METAL_EXT)
+    endif()
 
     # Dear ImGui (MIT) for the settings menu, as the other Qilin recomps draw
     # theirs: the same commit (v1.93.0), its core and its SDL3 and Vulkan
@@ -292,6 +327,9 @@ if(QILIN_HOST)
     target_include_directories(qilin_host PUBLIC host/include PRIVATE host/src ${QILIN_THIRD_PARTY}/fsr1 ${QILIN_THIRD_PARTY}/smaa)
     target_compile_definitions(qilin_host PUBLIC QILIN_APP="msr" QILIN_APP_TITLE="Metropolis Street Racer")
     target_link_libraries(qilin_host PUBLIC qilin_volk PRIVATE SDL3::SDL3-static qilin_warnings)
+    if(QILIN_IOS)
+        target_sources(qilin_host PRIVATE host/src/ios.cpp host/src/moltenvk.cpp)
+    endif()
     add_library(dreamcast_menu STATIC dreamcast/src/settings.cpp dreamcast/src/menu.cpp dreamcast/src/save_history.cpp)
     target_include_directories(dreamcast_menu PUBLIC dreamcast/src recomp/runtime)
     target_link_libraries(dreamcast_menu PUBLIC qilin_host qilin_imgui PRIVATE SDL3::SDL3-static qilin_warnings qilin_file_store)
@@ -308,7 +346,7 @@ if(QILIN_HOST)
     target_compile_definitions(dreamcast_hw PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
     # Vulkan structures are written {sType} with the rest zeroed: that's the idiom, not a mistake.
     if(NOT MSVC)
-        set_source_files_properties(host/src/vulkan.cpp host/src/display.cpp host/src/audio.cpp host/src/paths.cpp host/tests/vktest.cpp
+        set_source_files_properties(host/src/vulkan.cpp host/src/display.cpp host/src/audio.cpp host/src/paths.cpp host/src/ios.cpp host/tests/vktest.cpp
                                     dreamcast/src/renderer.cpp dreamcast/src/menu.cpp dreamcast/src/video.cpp dreamcast/tests/render_test.cpp
                                     PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
     endif()
@@ -379,7 +417,11 @@ if(QILIN_HOST)
 endif()
 
 # The macOS download's parts (tools/player-kit/macos.cmake): the universal kit.
-if(APPLE)
+# The iOS kit (iPadOS and iOS, a device or the Simulator) is the Mac
+# download's too, but built for iOS: tools/player-kit/ios.cmake.
+if(QILIN_IOS)
+    include(tools/player-kit/ios.cmake)
+elseif(APPLE)
     include(tools/player-kit/macos.cmake)
 endif()
 
@@ -425,6 +467,10 @@ if(QILIN_BRINGUP)
     list(APPEND QILIN_KIT_CXXFLAGS -DQILIN_BRINGUP)
 endif()
 function(qilin_player_kit)
+    if(QILIN_IOS)
+        qilin_player_kit_ios()  # tools/player-kit/ios.cmake
+        return()
+    endif()
     if(APPLE)
         qilin_player_kit_macos()  # tools/player-kit/macos.cmake
         return()
@@ -522,8 +568,11 @@ if(QILIN_HOST)
         target_link_options(msr_game INTERFACE -Wl,--stack,8388608)
     endif()
     add_library(msr_game_archive STATIC $<TARGET_OBJECTS:msr_game>)
-    add_executable(msr_link_check tools/player-kit/link_check.cpp)
-    target_link_libraries(msr_link_check PRIVATE msr_game)
+    # (iOS: an app, linked by the iOS kit's Xcode project, tools/player-kit/check-ios-kit.sh.)
+    if(NOT QILIN_IOS)
+        add_executable(msr_link_check tools/player-kit/link_check.cpp)
+        target_link_libraries(msr_link_check PRIVATE msr_game)
+    endif()
     if(QILIN_PLAYER_KIT)
         qilin_player_kit()
     endif()
@@ -563,6 +612,9 @@ if(QILIN_GEN_DIR)
     endif()
     if(NOT QILIN_HOST)
         message(FATAL_ERROR "msr needs the host layer (QILIN_HOST)")
+    endif()
+    if(QILIN_IOS)
+        message(FATAL_ERROR "iOS builds make the iOS kit only: the game is linked by its Xcode project (tools/player-kit/ios)")
     endif()
     # The sound CPU's driver, lifted too (qilin armlift: docs/sound.md).
     if(NOT EXISTS "${QILIN_GEN_DIR}/arm_table.cpp")

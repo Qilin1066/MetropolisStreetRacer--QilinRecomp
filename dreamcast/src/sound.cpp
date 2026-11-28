@@ -334,6 +334,10 @@ void set_volume(unsigned percent, bool muted) {
     if (g_device) g_device->set_volume(percent, muted);
 }
 
+void set_paused(bool paused) {
+    if (g_device) g_device->set_paused(paused);
+}
+
 std::string g_device_name;  // set_device's
 void set_device(std::string name) { g_device_name = std::move(name); }
 
