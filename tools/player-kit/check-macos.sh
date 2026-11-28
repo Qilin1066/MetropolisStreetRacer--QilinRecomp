@@ -1,9 +1,10 @@
 #!/bin/sh
 # Checks the game's macOS download as a player's Mac would see it (CI's smoke
-# test, on Apple silicon and on Intel; Toy Commander's, without the iPad's kit):
+# test, on Apple silicon and on Intel; Toy Commander's):
 #   tools/player-kit/check-macos.sh msr <download.dmg>
-# Mounts the disk image; checks the app's layout, that its programs and
-# libraries are universal, its signature and files.txt; and builds a program
+# Mounts the disk image; checks the app's layout (the iOS kit's too), that
+# its programs and libraries are universal, its signature and files.txt
+# (which lists the iOS kit's files too); and builds a program
 # as the launcher builds the game, with the kit's build-flags.txt and Apple's
 # /usr/bin/clang++ (tools/player-kit/link_check.cpp, the lifted code's
 # stand-in, linked with the kit's library), then runs it.
@@ -22,6 +23,7 @@ trap 'hdiutil detach "$mnt" -force >/dev/null 2>&1 || true; rm -rf "$scratch"' E
 app="$mnt/$TITLE.app"
 contents="$app/Contents"
 kit="$contents/Resources/kit"
+ios_kit="$contents/Resources/ios-kit"
 lic="$contents/Resources/LICENSES"
 
 # The layout.
@@ -30,10 +32,13 @@ for f in "$mnt/README.txt" "$contents/Info.plist" "$contents/MacOS/Play $TITLE" 
          "$kit/build-flags.txt" "$kit/game.txt" "$kit/files.txt" "$kit/VERSION" \
          "$lic/$PACKAGE/LICENSE.txt" "$lic/SDL3/LICENSE.txt" "$lic/MoltenVK/LICENSE.txt" "$lic/MoltenVK/SPIRV-Cross-LICENSE.txt" \
          "$lic/MoltenVK/cereal-LICENSE.txt" "$lic/libchdr/zstd-LICENSE.txt" "$lic/pl_mpeg/LICENSE.txt" \
-         "$lic/AMD FidelityFX FSR 1/LICENSE.txt" "$lic/SMAA/LICENSE.txt" "$lic/GNU Unifont/OFL-1.1.txt"; do
+         "$lic/AMD FidelityFX FSR 1/LICENSE.txt" "$lic/SMAA/LICENSE.txt" "$lic/GNU Unifont/OFL-1.1.txt"          "$ios_kit/lib/lib${game}_ios_kit.a" "$ios_kit/include/guest.hpp" "$ios_kit/include/arm_guest.hpp" "$ios_kit/build-flags.txt"          "$ios_kit/README-ios.txt" "$ios_kit/VERSION" "$ios_kit/xcode/QilinGame.xcodeproj/project.pbxproj" "$ios_kit/xcode/Info.plist"          "$ios_kit/xcode/Game.xcconfig" "$ios_kit/xcode/Assets.xcassets/AppIcon.appiconset/AppIcon.png"; do
     [ -f "$f" ] || fail "missing: ${f#"$mnt/"}"
 done
-if [ -e "$contents/Resources/ios-kit" ]; then fail "the app carries an iOS kit (not in this download)"; fi
+# The iOS kit: arm64 devices (tools/player-kit/check-ios-kit.sh builds an app from it in CI).
+[ "$(lipo -archs "$ios_kit/lib/lib${game}_ios_kit.a")" = arm64 ] || fail "the iOS kit's archive isn't arm64 only"
+grep -qx 'sdk = iphoneos' "$ios_kit/build-flags.txt" || fail "the iOS kit isn't the device's"
+cmp -s "$ios_kit/VERSION" "$kit/VERSION" || fail "the iOS kit is from another version"
 [ -L "$mnt/Applications" ] && [ "$(readlink "$mnt/Applications")" = /Applications ] || fail "no link to /Applications"
 [ -x "$contents/MacOS/Play $TITLE" ] && [ -x "$kit/qilin" ] || fail "the launcher or qilin isn't executable"
 plutil -lint "$contents/Info.plist" >/dev/null
@@ -56,10 +61,10 @@ lipo -info "$kit/lib/libmsr_kit.a"
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign -dv "$app" 2>&1 | grep -q 'Signature=adhoc' || fail "the app isn't signed ad hoc"
 
-# files.txt names every file the release holds, and nothing else, in the kit and the licences.
+# files.txt names every file the release holds, and nothing else, in the kits and the licences.
 (cd "$app" && while IFS= read -r f; do [ -f "$f" ] || fail "files.txt names $f, which isn't there"; done < "$kit/files.txt")
-(cd "$app" && find Contents/Resources/kit Contents/Resources/LICENSES -type f | LC_ALL=C sort) > "$scratch/found.txt"
-grep -E '^Contents/Resources/(kit|LICENSES)/' "$kit/files.txt" > "$scratch/listed.txt"
+(cd "$app" && find Contents/Resources/kit Contents/Resources/ios-kit Contents/Resources/LICENSES -type f | LC_ALL=C sort) > "$scratch/found.txt"
+grep -E '^Contents/Resources/(kit|ios-kit|LICENSES)/' "$kit/files.txt" > "$scratch/listed.txt"
 diff "$scratch/listed.txt" "$scratch/found.txt" || fail "files.txt and the app disagree"
 
 "$kit/qilin" --version
