@@ -42,5 +42,5 @@
   "tags": [
     "in-progress"
   ],
-  "notes": "Boots through the title screen and attract demo into a new game and the first race, which drives at the console's 30 frames a second or higher; no whole lap has been played yet. The Linux ARM64 download is for the Raspberry Pi."
+  "notes": "The game runs and is playable, and has been play-tested by the maintainer. Bugs are still common, so feedback and bug reports are greatly appreciated. The Linux ARM64 download is for the Raspberry Pi."
 }
