@@ -323,6 +323,15 @@ void render() {
     g_drawn = true;
 }
 
+// Full screen as last left (F11, Alt+Enter, the window manager), kept for the
+// next start: saved when it changes, not only when the menu closes (Mario
+// Kart: Double Dash's).
+static void keep_fullscreen() {
+    if (!g_display->take_fullscreen_changed() || g_display->fullscreen() == g_settings.fullscreen) return;
+    g_settings.fullscreen = g_display->fullscreen();
+    if (!save_settings(g_data, g_settings)) rt::log("settings: couldn't save full screen");
+}
+
 // The settings menu: once per vertical blank on the window's thread. While
 // it's open the game parks here, its time stopped, and the last picture is
 // shown again under the menu.
@@ -337,6 +346,7 @@ void run_menu() {
             std::fflush(nullptr);
             std::_Exit(0);
         }
+        keep_fullscreen();
         g_menu->tick();
         if (g_menu->quit_requested()) {
             rt::log("quit from the settings menu");
@@ -555,6 +565,7 @@ void poll() {
         std::fflush(nullptr);
         std::_Exit(0);
     }
+    keep_fullscreen();
 }
 
 }  // namespace dreamcast::video
