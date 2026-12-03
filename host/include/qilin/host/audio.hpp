@@ -112,6 +112,14 @@ public:
 
     void set_volume(unsigned percent, bool muted = false);
 
+    // Now and then from the thread that pushes (it keeps its own count): a
+    // device that stopped asking for sound for a second (unplugged, lost) is
+    // left for the system's default. Returns what changed, for the log
+    // (empty: nothing). With no device at all, push tries again each second.
+    std::string keep_playing();
+    // Tests: the device stops asking for sound, as an unplugged one does.
+    void stop_device_for_test();
+
     double target_ms() const { const std::lock_guard lock(device_mutex_); return target_ms_; }
 
     // Since the last call (any thread): how much was queued on average and at
@@ -141,6 +149,10 @@ private:
     SDL_AudioStream* stream_ = nullptr;
     std::string device_;          // the device asked for by name; empty: the default
     bool device_missing_ = false;  // it wasn't there (reported once)
+    bool fallback_ = false;        // the named device stopped: the default for the rest of the run
+    std::atomic<uint64_t> feeds_{0};  // the device's callbacks so far
+    uint64_t feeds_seen_ = 0, checked_ns_ = 0;  // keep_playing's own
+    unsigned silent_ = 0;
     unsigned rate_ = 0;
     double target_ms_ = kTargetMs, device_period_ms_ = 0;
     double smoothed_ms_ = kTargetMs, ratio_ = 1.0;  // the pushing thread's own

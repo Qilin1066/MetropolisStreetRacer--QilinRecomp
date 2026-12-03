@@ -463,21 +463,27 @@ inline void st_pair(uint32_t a, const uint32_t* bank, unsigned n) {
 // fipr FVm,FVn: the inner product into FR(n+3). ftrv XMTRX,FVn: the 4x4
 // matrix in the other bank (column-major) times FVn. fsrra: 1 / sqrt.
 // fsca: sine and cosine of FPUL's low 16 bits as a fraction of a turn.
-// The hardware computes all four approximately, in ways not yet measured;
-// these are provisional models (QEMU's for the first three, the exact value
-// rounded to single for fsca), each in one place so that it can be replaced
-// when the hardware's results are known.
-inline uint32_t fipr(const uint32_t* bank, unsigned m, unsigned n) {
-    uint32_t r = 0;
-    for (unsigned i = 0; i < 4; ++i) r = fadd(r, fmul(bank[m + i], bank[n + i]));
-    return r;
+// The hardware computes all four approximately, within error bounds, and its
+// exact results aren't documented. fipr and ftrv are Toy Commander's
+// definitions: the four products summed in double and rounded once, chosen
+// with its tools/dcref, which ran candidates against a Dreamcast emulator
+// (Flycast) over random operands and found this one to agree on every input
+// without a denormal. An emulator, not a console: still to confirm on the
+// hardware. fsrra is the reciprocal of the rounded square root (the same
+// measurement) and fsca the exact value rounded to single. Each is in one
+// place so that it can be replaced when the hardware's results are known.
+inline uint32_t fipr4(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1, uint32_t b2, uint32_t b3) {
+    const auto d = [](uint32_t x) { return static_cast<double>(f32(in(x))); };
+    return out(static_cast<float>(d(a0) * d(b0) + d(a1) * d(b1) + d(a2) * d(b2) + d(a3) * d(b3)));
 }
+inline uint32_t fipr(const uint32_t* bank, unsigned m, unsigned n) {
+    return fipr4(bank[m], bank[m + 1], bank[m + 2], bank[m + 3], bank[n], bank[n + 1], bank[n + 2], bank[n + 3]);
+}
+// Each element as fipr computes it: row i of the matrix is its words i, 4 + i, 8 + i and 12 + i.
 inline void ftrv(const uint32_t* matrix, uint32_t* bank, unsigned n) {
     uint32_t r[4];
-    for (unsigned i = 0; i < 4; ++i) {
-        r[i] = 0;
-        for (unsigned j = 0; j < 4; ++j) r[i] = fadd(r[i], fmul(matrix[4 * j + i], bank[n + j]));
-    }
+    for (unsigned i = 0; i < 4; ++i)
+        r[i] = fipr4(matrix[i], matrix[4 + i], matrix[8 + i], matrix[12 + i], bank[n], bank[n + 1], bank[n + 2], bank[n + 3]);
     for (unsigned i = 0; i < 4; ++i) bank[n + i] = r[i];
 }
 inline uint32_t fsrra(uint32_t n) { return out(1.0f / std::sqrt(f32(in(n)))); }

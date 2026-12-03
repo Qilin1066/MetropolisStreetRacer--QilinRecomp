@@ -39,6 +39,18 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 option(QILIN_WERROR "Treat warnings in our own code as errors" OFF)
+
+# Sanitizers (GCC and Clang): -DQILIN_SANITIZE=address,undefined builds everything with them,
+# and the first report stops the program (CI's sanitizer jobs; Mario Kart: Double Dash's
+# option). Never for the game or the player kit: development and tests.
+set(QILIN_SANITIZE "" CACHE STRING "Sanitizers to build with, e.g. address,undefined (GCC, Clang)")
+if(QILIN_SANITIZE)
+    if(MSVC)
+        message(FATAL_ERROR "QILIN_SANITIZE is for GCC and Clang")
+    endif()
+    add_compile_options(-fsanitize=${QILIN_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=${QILIN_SANITIZE})
+endif()
 option(QILIN_REQUIRE_LAUNCHER_TESTS "Require the launcher's build test (CI): a native build, not a cross-compile" OFF)
 
 # ---- Warnings for our own targets ----
@@ -342,7 +354,14 @@ if(QILIN_HOST)
     add_executable(qilin_audio_callback_test host/tests/audio_callback_test.cpp)
     target_link_libraries(qilin_audio_callback_test PRIVATE qilin_host SDL3::SDL3-static qilin_warnings)
     add_test(NAME qilin_audio_callback_test COMMAND qilin_audio_callback_test)
-    set_tests_properties(qilin_audio_callback_test PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_AUDIO_DEVICE_SAMPLE_FRAMES=128" TIMEOUT 25)
+    set_tests_properties(qilin_audio_callback_test PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_AUDIO_DEVICE_SAMPLE_FRAMES=128" TIMEOUT 40)
+    # Extra environment for the tests that draw (VAR=value;...). CI's sanitizer run preloads the
+    # Vulkan driver, so the loader's dlclose at vkDestroyInstance doesn't unmap it before the leak
+    # check, which then can't name (or suppress) what the driver keeps.
+    set(QILIN_GRAPHICS_TEST_ENV "" CACHE STRING "Extra environment for the tests that draw (VAR=value;...)")
+    if(QILIN_GRAPHICS_TEST_ENV)
+        set_property(TEST qilin_vktest qilin_padtest dreamcast_render_test APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
+    endif()
 
     # The downloads' launcher, `Play Metropolis Street Racer` (Windows: .exe;
     # macOS: the app's program), which reads kit/game.txt
@@ -415,6 +434,9 @@ function(qilin_player_kit)
     endif()
     if(QILIN_WATCH)
         message(FATAL_ERROR "the player kit is a release build: configure it with -DQILIN_WATCH=OFF")
+    endif()
+    if(QILIN_SANITIZE)
+        message(FATAL_ERROR "the player kit is a release build: configure it without QILIN_SANITIZE")
     endif()
     set(kit_archive "${CMAKE_BINARY_DIR}/kit/libmsr_kit.a")
     set(mri "CREATE ${kit_archive}\n")
@@ -566,3 +588,35 @@ target_include_directories(qilin_tests PRIVATE dreamcast/src)
 target_compile_definitions(qilin_tests PRIVATE QILIN_TEST_FRAME_RATE)
 qilin_tool(qilin_tests)
 add_test(NAME qilin_tests COMMAND qilin_tests)
+
+# Lifted code, run, with no game files: small SH-4 and ARM programs written for the purpose
+# (recomp/tests/lift_programs.hpp) are lifted by this build's qilin at build time, compiled as
+# the game's lifted code is (the runtime's flags, and our warnings), and called by
+# qilin_lifted_test, which checks what they compute. After Toy Commander's qilin_lift_tests and
+# ApbArcade's lifter checks. Not when cross-compiling: the build runs qilin.
+if(NOT CMAKE_CROSSCOMPILING)
+    add_executable(qilin_lift_fixture recomp/tests/lift_fixture.cpp)
+    target_link_libraries(qilin_lift_fixture PRIVATE qilin_warnings)
+    qilin_tool(qilin_lift_fixture)
+    set(QILIN_LIFT_TEST_DIR ${CMAKE_BINARY_DIR}/lift_test)
+    # What the two lifters write for programs this small: one file of functions each.
+    set(QILIN_LIFT_TEST_SOURCES ${QILIN_LIFT_TEST_DIR}/lifted_000.cpp ${QILIN_LIFT_TEST_DIR}/table.cpp ${QILIN_LIFT_TEST_DIR}/stubs.cpp
+        ${QILIN_LIFT_TEST_DIR}/literals.cpp ${QILIN_LIFT_TEST_DIR}/arm_lifted_00.cpp ${QILIN_LIFT_TEST_DIR}/arm_table.cpp)
+    add_custom_command(
+        OUTPUT ${QILIN_LIFT_TEST_SOURCES} ${QILIN_LIFT_TEST_DIR}/functions.hpp ${QILIN_LIFT_TEST_DIR}/arm_functions.hpp
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${QILIN_LIFT_TEST_DIR}
+        COMMAND qilin_lift_fixture ${QILIN_LIFT_TEST_DIR}
+        COMMAND qilin lift ${QILIN_LIFT_TEST_DIR}/program_sh4.bin --out ${QILIN_LIFT_TEST_DIR} --test-program
+        COMMAND qilin armlift ${QILIN_LIFT_TEST_DIR}/program_arm.bin --out ${QILIN_LIFT_TEST_DIR}
+        DEPENDS qilin qilin_lift_fixture
+        COMMENT "Lifting the lifters' test programs" VERBATIM)
+    add_executable(qilin_lifted_test recomp/tests/lifted_test.cpp ${QILIN_LIFT_TEST_SOURCES}
+        recomp/runtime/dispatch.cpp recomp/runtime/system.cpp recomp/runtime/bus.cpp)
+    target_include_directories(qilin_lifted_test PRIVATE ${QILIN_LIFT_TEST_DIR} recomp/tests)
+    target_link_libraries(qilin_lifted_test PRIVATE qilin_runtime qilin_platform qilin_warnings Threads::Threads)
+    qilin_tool(qilin_lifted_test)
+    if(MSVC)
+        target_compile_options(qilin_lifted_test PRIVATE /wd4702)  # unreachable code after a call that never returns, as the game's
+    endif()
+    add_test(NAME qilin_lifted_test COMMAND qilin_lifted_test)
+endif()

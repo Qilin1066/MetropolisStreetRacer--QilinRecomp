@@ -979,6 +979,25 @@ void test_floating_point() {
     for (unsigned i = 0; i < 4; ++i) matrix[5 * i] = bits(1.0f);
     ftrv(matrix, bank, 4);
     CHECK(bank[4] == bits(5.0f) && bank[7] == bits(8.0f));
+    // The four products are summed in double and rounded once (Toy Commander's model, measured against
+    // Flycast), not rounded to single after each multiply and add: 1 + 2^-24 + 2^-24 is the next single
+    // after 1 (in single steps each addend is a tie, rounded back to 1), and 2^30 + 1 - 2^30 is 1 (not 0).
+    {
+        uint32_t v[8] = {bits(1.0f), bits(0x1p-24f), bits(0x1p-24f), 0, bits(1.0f), bits(1.0f), bits(1.0f), 0};
+        CHECK(fipr(v, 0, 4) == 0x3F800001u);
+        v[0] = bits(0x1p30f), v[1] = bits(1.0f), v[2] = bits(-0x1p30f);
+        CHECK(fipr(v, 0, 4) == bits(1.0f));
+        // A denormal operand is zero (DN = 1), a NaN gives the default NaN, and ftrv's elements are fipr's.
+        v[0] = 0x00000001u, v[1] = 0, v[2] = 0;
+        CHECK(fipr(v, 0, 4) == 0);
+        v[0] = 0x7FC12345u;
+        CHECK(fipr(v, 0, 4) == kDefaultNan);
+        uint32_t m[16] = {}, w[4] = {bits(1.0f), bits(1.0f), bits(1.0f), 0};
+        m[1] = bits(0x1p30f), m[5] = bits(1.0f), m[9] = bits(-0x1p30f);  // row 1
+        m[0] = bits(2.0f), m[10] = bits(3.0f), m[15] = bits(1.0f);        // rows 0, 2 and 3
+        ftrv(m, w, 0);
+        CHECK(w[0] == bits(2.0f) && w[1] == bits(1.0f) && w[2] == bits(3.0f) && w[3] == 0);
+    }
     CHECK(fsrra(bits(4.0f)) == bits(0.5f));
     fsca(0, bank, 0);
     CHECK(bank[0] == 0 && bank[1] == bits(1.0f));
