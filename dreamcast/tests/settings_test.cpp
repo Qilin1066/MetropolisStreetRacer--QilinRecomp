@@ -6,8 +6,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <stdexcept>
+#include <vector>
 
 #include "qilin/host/pad.hpp"
 #include "settings.hpp"
@@ -49,7 +51,8 @@ bool same(const tc::Settings& a, const tc::Settings& b) {
         a.performance_overlay != b.performance_overlay || a.match_refresh != b.match_refresh || a.variable_refresh != b.variable_refresh ||
         a.rumble != b.rumble || a.language != b.language || a.stereo != b.stereo || a.anisotropy != b.anisotropy || a.msaa != b.msaa ||
         a.texture_packs != b.texture_packs || a.dump_textures != b.dump_textures ||
-        a.rumble_strength != b.rumble_strength || a.volume != b.volume || a.mute_unfocused != b.mute_unfocused)
+        a.rumble_strength != b.rumble_strength || a.volume != b.volume || a.mute_unfocused != b.mute_unfocused ||
+        a.sound_device != b.sound_device)
         return false;
     for (unsigned c = 0; c < tc::kControlCount; ++c)
         if (a.controls[c] != b.controls[c]) return false;
@@ -175,6 +178,73 @@ int main() {
         bool refused = false;
         try { (void)tc::load_settings(dir); } catch (const std::runtime_error&) { refused = true; }
         check(refused && std::filesystem::is_directory(file), "unreadable existing settings are not replaced with defaults");
+        std::filesystem::remove_all(dir);
+    }
+    {
+        // A name with a # in it is a comment's start unless the value is in quotes; "" is a quote there.
+        tc::Settings s;
+        std::string e;
+        check(tc::parse_settings("[display]\ngpu = Radeon (#2)\n", s, e) && s.gpu == "Radeon (", "a # outside quotes starts a comment");
+        check(tc::parse_settings("[display]\ngpu = \"Radeon (#2)\"   # the second one\nmonitor = \"  LG \"\"27\"\" #1 \"\n", s, e) &&
+                  s.gpu == "Radeon (#2)" && s.monitor == "  LG \"27\" #1 ",
+              "a quoted value keeps its #, its quotes and its outer spaces");
+        check(error_of("[display]\ngpu = \"Radeon #2\n").rfind("line 2: a value that opens with a quote needs its closing quote", 0) == 0,
+              "a quote left open");
+        check(error_of("[display]\ngpu = \"Radeon\" 2\n").find("unexpected text after the closing quote") != std::string::npos,
+              "text after a closing quote");
+        // Names from drivers can hold a #, or end in a tab: quoted, so reading doesn't cut or trim them.
+        tc::Settings named = d, back;
+        named.gpu = "AMD Radeon #2", named.monitor = "Dell\v", named.sound_device = "Speakers #2 (say \"USB\")\t";
+        check(tc::parse_settings(tc::settings_text(named), back, e) && same(back, named),
+              "names with a #, quotes or white space at their ends read back as written");
+    }
+    {
+        // A mistake leaves nothing behind: the lines before and after it read, and it keeps its default.
+        std::vector<std::string> errors;
+        const tc::Settings kept = tc::parse_settings_keeping_going(
+            "[display]\nlook = crt\nvsync = maybe\nanisotropy = 3\nmsaa = 3\n[nonsense]\nvolume = 3\n[controls]\nvolume = 40\n"
+            "a = key:Q, pad:Nope\nb = key:W\n", errors);
+        check(kept.look == host::Look::crt && kept.vsync == d.vsync && kept.anisotropy == d.anisotropy && kept.msaa == d.msaa &&
+                  kept.volume == 40 && kept.controls[tc::kCtlA] == d.controls[tc::kCtlA] && kept.controls[tc::kCtlB].size() == 1 &&
+                  kept.controls[tc::kCtlB][0].key == "W",
+              "past its mistakes, every line that reads is kept; the others (and a whole unknown section) are the defaults");
+        check(errors.size() == 5 && errors[0].rfind("line 3: vsync is true or false", 0) == 0, "and each mistake is told with its line: five of them");
+        check(error_of("[console]\nlanguage = 9\n").rfind("line 2: language is 1 (English)", 0) == 0, "one sentence for one mistake");
+        check(error_of("[display]\nmsaa = 16\n").rfind("line 2: msaa is 1, 2, 4 or 8", 0) == 0, "for msaa too");
+    }
+    {
+        // The file with mistakes: the game starts, the file as it was is kept beside it, and a clean one written.
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / std::filesystem::path(u8"dreamcast_settings_test_設定_bad");
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        const std::string ini = QILIN_APP ".ini";
+        const std::string broken = "[display]\nlook = crt\nvsync = maybe\n[controls]\nvolume = 40\nstart = key:F1\n";
+        { std::ofstream(dir / ini, std::ios::binary) << broken; }
+        std::vector<std::string> problems;
+        const tc::Settings kept = tc::load_settings(dir, &problems);
+        check(kept.look == host::Look::crt && kept.vsync == d.vsync && kept.volume == 40 &&
+                  kept.controls[tc::kCtlStart] == d.controls[tc::kCtlStart],
+              "a file with mistakes doesn't stop the start: its good lines are kept");
+        check(!problems.empty() && problems[0].find("2 lines") != std::string::npos && problems[0].find(ini + ".bad") != std::string::npos,
+              "and the problems are told: two of them");
+        check(std::filesystem::exists(dir / (ini + ".bad")) && [&] {
+                  std::ifstream in(dir / (ini + ".bad"), std::ios::binary);
+                  return std::string(std::istreambuf_iterator<char>(in), {}) == broken;
+              }(),
+              "the file as it was is kept as <game>.ini.bad");
+        std::string e;
+        tc::Settings reread;
+        check([&] {
+                  std::ifstream in(dir / ini, std::ios::binary);
+                  return tc::parse_settings(std::string(std::istreambuf_iterator<char>(in), {}), reread, e) && same(reread, kept);
+              }(),
+              "and <game>.ini is written back clean");
+        // A folder nothing can be written in (here: "inside" a file): the defaults, and the game goes on.
+        { std::ofstream(dir / "not-a-folder") << "x"; }
+        problems.clear();
+        const tc::Settings unwritable = tc::load_settings(dir / "not-a-folder", &problems);
+        check(same(unwritable, d) && !problems.empty(), "a folder that can't be written: the defaults, without stopping, and said");
+        check(!tc::save_settings(dir / "not-a-folder", kept), "and saving there says it failed");
         std::filesystem::remove_all(dir);
     }
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");

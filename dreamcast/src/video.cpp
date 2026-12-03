@@ -151,7 +151,8 @@ void start() {
     // A restore asked for from the menu: before anything reads the saves.
     if (std::string error; !apply_save_restore(g_data, error))
         rt::log("saves: the restore asked for wasn't done (%s); restore-save.txt is kept", error.c_str());
-    g_settings = load_settings(g_data);
+    std::vector<std::string> settings_problems;
+    g_settings = load_settings(g_data, &settings_problems);
     game::set_console(g_settings.language, g_settings.stereo);
     sound::set_device(g_settings.sound_device);
     // The game's own sound option writes the console's setting: keep it.
@@ -193,6 +194,11 @@ void start() {
     set_texture_packs();
     if (!o.headless) {
         g_menu = std::make_unique<Menu>(*g_display, g_settings, g_data);
+        if (!settings_problems.empty()) {  // (said on screen: few players read the game's messages)
+            std::string text;
+            for (const std::string& line : settings_problems) text += (text.empty() ? "" : "\n") + line;
+            g_menu->notify(text);
+        }
         g_menu->offer_frame_rates(game::frame_rate_choice());
         g_menu->set_running_scale(g_scale);
     }
