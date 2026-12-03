@@ -52,6 +52,7 @@
 #include "game.hpp"
 #include "guest.hpp"
 #include "interrupts.hpp"
+#include "path.hpp"
 #include "settings.hpp"
 #include "system.hpp"
 
@@ -217,13 +218,11 @@ double g_units = 1;            // the cars' per-picture values are in the game's
 // any rate (docs/runtime.md, "Frame rate").
 constexpr uint32_t kPlayer = 0x8C51F79Cu;
 void log_step() {
-    static std::FILE* const out = [] {
-        const char* path = std::getenv("QILIN_PHYSICS_LOG");
-        return path ? std::fopen(path, "w") : nullptr;
-    }();
+    static const std::string path = qilin::env_utf8("QILIN_PHYSICS_LOG");  // (any characters, on Windows too)
+    static std::FILE* const out = path.empty() ? nullptr : qilin::open_utf8(path, "w");
     if (!out) return;
-    static std::FILE* const raw = std::fopen((std::string(std::getenv("QILIN_PHYSICS_LOG")) + ".bin").c_str(), "wb");
-    if (!raw) rt::fatal("msr: cannot write %s.bin", std::getenv("QILIN_PHYSICS_LOG"));
+    static std::FILE* const raw = qilin::open_utf8(path + ".bin", "wb");
+    if (!raw) rt::fatal("msr: cannot write %s.bin", path.c_str());
     static uint64_t step = 0;
     uint64_t hash = 1469598103934665603ull;
     for (uint32_t off = 0; off < 0x800; off += 4)
