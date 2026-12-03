@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <future>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -362,8 +363,11 @@ void start() {
                     sync();
                     if (g_tick) g_tick();
                 } catch (const rt::Stop& s) {
-                    std::fprintf(stderr, "(in the sound mixer's thread)\n");
-                    rt::report(stderr, s, nullptr);
+                    for (std::FILE* out : {stderr, rt::log_file()}) {  // (and into the log file)
+                        if (!out) continue;
+                        std::fprintf(out, "(in the sound mixer's thread)\n");
+                        rt::report(out, s, nullptr);
+                    }
                     rt::end(3);
                 }
                 block.swap(g_out);

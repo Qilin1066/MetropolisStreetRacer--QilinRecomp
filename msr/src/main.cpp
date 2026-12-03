@@ -21,6 +21,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,7 @@
 #include "video.hpp"
 #include "command_line.hpp"
 #include "path.hpp"
+#include "qilin/host/paths.hpp"
 #include "qilin/host/vulkan.hpp"
 #include "sha256.hpp"
 #include "sound_cpu.hpp"
@@ -190,14 +192,17 @@ void progress() {
 LPTOP_LEVEL_EXCEPTION_FILTER g_runtime_filter = nullptr;
 
 LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
+    for (std::FILE* out : {stderr, rt::log_file()}) {  // (and into the log file)
+        if (!out) continue;
 #ifdef QILIN_BRINGUP
-    std::fprintf(stderr, "msr: crashed: exception %08lX at host %p; the game was at %08X\n",
-                 e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress, rt::g_pc);
+        std::fprintf(out, "msr: crashed: exception %08lX at host %p; the game was at %08X\n",
+                     e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress, rt::g_pc);
 #else
-    std::fprintf(stderr, "msr: crashed: exception %08lX at host %p\n", e->ExceptionRecord->ExceptionCode,
-                 e->ExceptionRecord->ExceptionAddress);
+        std::fprintf(out, "msr: crashed: exception %08lX at host %p\n", e->ExceptionRecord->ExceptionCode,
+                     e->ExceptionRecord->ExceptionAddress);
 #endif
-    std::fflush(stderr);
+        std::fflush(out);
+    }
     return g_runtime_filter ? g_runtime_filter(e) : EXCEPTION_CONTINUE_SEARCH;
 }
 #else
@@ -212,13 +217,16 @@ void crashed(int sig, siginfo_t* info, void*) {
                        : sig == SIGILL ? "an illegal instruction"
                        : sig == SIGFPE ? "an arithmetic fault"
                                        : "an abort";
+    for (std::FILE* out : {stderr, rt::log_file()}) {  // (and into the log file)
+        if (!out) continue;
 #ifdef QILIN_BRINGUP
-    std::fprintf(stderr, "msr: crashed: %s (signal %d, address %p); the game was at %08X\n", kind, sig,
-                 info ? info->si_addr : nullptr, rt::g_pc);
+        std::fprintf(out, "msr: crashed: %s (signal %d, address %p); the game was at %08X\n", kind, sig,
+                     info ? info->si_addr : nullptr, rt::g_pc);
 #else
-    std::fprintf(stderr, "msr: crashed: %s (signal %d, address %p)\n", kind, sig, info ? info->si_addr : nullptr);
+        std::fprintf(out, "msr: crashed: %s (signal %d, address %p)\n", kind, sig, info ? info->si_addr : nullptr);
 #endif
-    std::fflush(stderr);
+        std::fflush(out);
+    }
 }
 #endif
 
@@ -238,13 +246,33 @@ void crashed(int sig, siginfo_t* info, void*) {
         }
     }
 #ifdef QILIN_BRINGUP
-    std::fprintf(stderr, "msr: stopped: %s; the game was at %08X\n", what, rt::g_pc);
+    rt::log("msr: stopped: %s; the game was at %08X", what, rt::g_pc);
 #else
-    std::fprintf(stderr, "msr: stopped: %s\n", what);
+    rt::log("msr: stopped: %s", what);
 #endif
     std::fflush(nullptr);
     std::_Exit(70);
 }
+
+#if !defined(QILIN_IOS)
+// The log, beside the settings in the data folder: msr.log for this run (rt::log's lines, fatal
+// errors, stop reports and crashes, as stderr has them; F9's capture takes it), and msr.old.log
+// the run before, so that starting the game again after a crash doesn't lose what the crash said
+// (from Punch-Out's and Ridge Racer 7's). Unbuffered: a crash loses none of it. (iPadOS: stderr
+// is the log already, host/src/ios.cpp.)
+void open_log() {
+    const std::filesystem::path dir = qilin::host::user_folder(), log = dir / "msr.log";
+    std::error_code ec;
+    std::filesystem::rename(log, dir / "msr.old.log", ec);
+    std::FILE* f = qilin::open_utf8(qilin::utf8_path(log), "w");
+    if (!f) {
+        std::fprintf(stderr, "msr: the log %s can't be written: only here\n", qilin::utf8_path(log).c_str());
+        return;
+    }
+    std::setvbuf(f, nullptr, _IONBF, 0);
+    rt::set_log_file(f);  // open until the process ends
+}
+#endif
 
 void report_crashes() {
     std::set_terminate(terminated);
@@ -274,6 +302,9 @@ int run(int argc, char** argv) {
         std::fprintf(stderr, "usage: msr <disc image (.cue, .gdi or .chd), or a folder of the extracted disc>\n");
         return 1;
     }
+#if !defined(QILIN_IOS)
+    open_log();
+#endif
     report_crashes();
     // The host layer's fatal errors (Vulkan, SDL, the sound device) end the game as its own do.
     qilin::host::set_fatal_handler([](const char* message) { rt::fatal("%s", message); });
@@ -320,8 +351,11 @@ int run(int argc, char** argv) {
         try {
             rt::call_guest(c, kProgram);
         } catch (const rt::Stop& s) {
-            rt::report(stderr, s, &c);
-            rt::backtrace(stderr, c, kStackTop);
+            for (std::FILE* out : {stderr, rt::log_file()}) {  // (and into the log file)
+                if (!out) continue;
+                rt::report(out, s, &c);
+                rt::backtrace(out, c, kStackTop);
+            }
 #if defined(QILIN_IOS)
             qilin::host::ios::show_fatal("The game reached something this port doesn't do yet.");
 #endif
@@ -336,7 +370,7 @@ int run(int argc, char** argv) {
                 rt::fatal("msr: the arguments for the game's restart don't fit its argument block");
             continue;
         }
-        std::fprintf(stderr, "msr: the game returned to the boot ROM\n");
+        rt::log("msr: the game returned to the boot ROM");
         return 0;
     }
 }
