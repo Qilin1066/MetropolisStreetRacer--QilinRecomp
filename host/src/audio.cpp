@@ -1,4 +1,5 @@
 #include "qilin/host/audio.hpp"
+#include "qilin/host/vulkan.hpp"  // die
 
 #include <SDL3/SDL.h>
 
@@ -12,16 +13,13 @@
 namespace qilin::host {
 
 namespace {
-[[noreturn]] void die(const char* what) {
-    std::fprintf(stderr, "fatal: %s: %s\n", what, SDL_GetError());
-    std::fflush(nullptr);
-    std::_Exit(70);
-}
+// Through the host's fatal path (vulkan.hpp), so the program's own handler has it too.
+[[noreturn]] void die_sdl(const char* what) { die("%s: %s", what, SDL_GetError()); }
 // SDL holds this recursive lock while calling feed(). Public methods take
 // the lifecycle mutex before this lock; callbacks never take that mutex.
 struct StreamLock {
     SDL_AudioStream* stream;
-    explicit StreamLock(SDL_AudioStream* s) : stream(s) { if (!SDL_LockAudioStream(stream)) die("sound lock failed"); }
+    explicit StreamLock(SDL_AudioStream* s) : stream(s) { if (!SDL_LockAudioStream(stream)) die_sdl("sound lock failed"); }
     ~StreamLock() { SDL_UnlockAudioStream(stream); }
 };
 size_t frames_of(double ms, unsigned rate) { return static_cast<size_t>(ms * double(rate) / 1000.0); }
@@ -131,7 +129,7 @@ void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
 void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
     if (!frames) return;
     if (!lr || rate == 0 || rate > 192000 || frames > size_t(std::numeric_limits<int>::max()) / 4)
-        die("invalid sound buffer or sample rate");
+        die_sdl("invalid sound buffer or sample rate");
     const std::lock_guard device_lock(device_mutex_);
     if (failed_.exchange(false, std::memory_order_acq_rel)) { unavailable("the audio stream failed"); close(); }
     if (!stream_) {
