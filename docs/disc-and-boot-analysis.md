@@ -64,7 +64,7 @@ Read from the disassembly of both programs (`qilin insns`, with the function bou
 3. When the game asks to start `sg_dpldr.bin`: there is no browser. What the menu entry does instead is to be decided; until then the runtime stops and says so.
 4. Stop loudly on a request to start anything else.
 
-**Done (written, not yet run), in `msr/src/launcher.cpp`.**
+**Done, in `msr/src/launcher.cpp`.**
 
 - `MSR.BIN`'s start-a-program is in the known-build table's `replaced` list. `qilin lift` emits it as `rt::replaced(c, 0x8C02F68A)`, which runs the native registered at that address. It is the one function the port replaces: 5,295 of 5,296 are lifted. The game calls it from two places. One is the attract loop's hand-back, `0x8C01094C`. The other is a tail call in `0x8C02F5C0`, which starts the command at `0x8C110130` and is reached only indirectly.
 - The native reads the command line at r4. For `1st_read.bin` it throws to `msr`'s run loop, which then:

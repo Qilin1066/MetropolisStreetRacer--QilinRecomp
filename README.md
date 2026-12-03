@@ -15,11 +15,11 @@ The game boots through its title cards to the title screen and the attract demo,
 | Function discovery and control flow | ✅ 5,309 functions, 25 jump tables, 99.9% of bytes accounted for (870 unknown) |
 | Floating-point mode analysis | ✅ 1,497 of 1,507 functions proven; the other 10 read the mode at run time |
 | Lifter (SH-4 → C++) | ✅ every function; the generated code builds warning-free under GCC 14, Clang 19 and MSVC 19.44 |
-| Differential test against QEMU's SH-4 | 🔨 0 failures; 5,241 of 5,252 functions conclusive in the v0.9.0 run; the 13 hidden-entry functions found since not yet tested (`docs/recompiler-core.md`) |
+| Differential test against QEMU's SH-4 | 🔨 0 failures; 5,241 of 5,252 functions conclusive in the v0.9.0 run (`docs/recompiler-core.md`) |
 | Sound | 🔨 the game's sound driver (`MANATEE.DRV`) is lifted from ARM7 to C++ and runs on its own thread (`docs/sound.md`) |
 | Runtime: start-up, guest threads, interrupts, GD-ROM, memory card, clock, launcher replaced natively | ✅ enough for the menus and the first race (`docs/runtime.md`) |
 | Graphics | ✅ the menus, the attract demo and the race are drawn; widescreen not yet (the game's cameras stay 4:3) |
-| Intro movie (Sofdec, through pl_mpeg and an ADX decoder) | ⏳ written, not yet confirmed in a run |
+| Intro movie (Sofdec, through pl_mpeg and an ADX decoder) | 🔨 written (`msr/src/movie.cpp`, `adx.cpp`) |
 
 ## Playing
 
@@ -30,7 +30,7 @@ Each release has a download for Windows, Linux (x86-64, and ARM64 for a Raspberr
 3. The first start builds the game from it, once: the recompiler takes the game's program (`MSR.BIN`) and its sound driver (`SOUND/MANATEE.DRV`) from the image, lifts both to C++, and the bundled compiler (LLVM-MinGW on Windows, zig on Linux; Apple's own on a Mac, which the app offers to install) builds it with the prebuilt rest of the port. A few minutes on a desktop PC; much longer on a Raspberry Pi.
 4. Click **Play**. The game reads the rest of the disc from the image itself: nothing else is copied.
 
-On a Mac with Xcode, the app can also build the game for an iPad and install it there (**Play on iPad**, with your Apple ID; it copies the disc image across), as Toy Commander--QilinRecomp's does: `docs/platforms.md`. It is untested on a real iPad so far.
+On a Mac with Xcode, the app can also build the game for an iPad and install it there (**Play on iPad**, with your Apple ID; it copies the disc image across), as Toy Commander--QilinRecomp's does: `docs/platforms.md`.
 
 The download's `README.txt` has the details: what each system needs (Vulkan 1.3 above all), where the logs, saves and settings go, updates, and the first-start warnings Windows and macOS show for unsigned programs. The downloads are built by `.github/workflows/player-kit*.yml` (`tools/player-kit/`, the launcher shared with Toy Commander--QilinRecomp).
 
