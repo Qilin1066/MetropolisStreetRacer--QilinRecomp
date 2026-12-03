@@ -5,8 +5,9 @@ name: macOS download
 # MetropolisStreetRacer--QilinRecomp-X.Y.Z-macos.dmg, for Apple silicon and
 # Intel Macs, whose app carries the iOS kit for "Play on iPad"
 # (tools/player-kit/package-ios-kit.sh; checked by check-ios-kit.sh: an app
-# linked from it for a device, and for the Simulator, run there). On every push, as an artifact to check, checked on both
-# kinds of Mac (tools/player-kit/check-macos.sh); on a version tag (vX.Y.Z),
+# linked from it for a device, and for the Simulator, run there). On every
+# push, as an artifact to check, checked on both kinds of Mac
+# (tools/player-kit/check-macos.sh); on a version tag (vX.Y.Z),
 # attached to that tag's GitHub Release. No game data is used or included:
 # players lift the game's program from their own disc image, and compile it
 # with Apple's clang (the Command Line Tools), which the launcher offers to
@@ -58,6 +59,7 @@ jobs:
   # Xcode project (unsigned), and the Simulator's run there in its self test.
   ios-kit:
     runs-on: macos-15   # Apple silicon, Xcode 16 with the iOS SDK and Simulator
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -69,10 +71,10 @@ jobs:
           set -eu
           mkdir -p "$RUNNER_TEMP/tools/moltenvk-ios" "$RUNNER_TEMP/tools/moltenvk-all" && cd "$RUNNER_TEMP/tools"
           base="https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION"
-          curl -sSfL -o MoltenVK-ios.tar "$base/MoltenVK-ios.tar"
+          curl -sSfL --retry 3 --retry-all-errors -o MoltenVK-ios.tar "$base/MoltenVK-ios.tar"
           echo "$MOLTENVK_IOS_SHA256  MoltenVK-ios.tar" | shasum -a 256 -c
           tar xf MoltenVK-ios.tar -C moltenvk-ios MoltenVK/MoltenVK/static/MoltenVK.xcframework/ios-arm64/libMoltenVK.a
-          curl -sSfL -o MoltenVK-all.tar "$base/MoltenVK-all.tar"
+          curl -sSfL --retry 3 --retry-all-errors -o MoltenVK-all.tar "$base/MoltenVK-all.tar"
           echo "$MOLTENVK_ALL_SHA256  MoltenVK-all.tar" | shasum -a 256 -c
           tar xf MoltenVK-all.tar -C moltenvk-all MoltenVK/MoltenVK/static/MoltenVK.xcframework/ios-arm64_x86_64-simulator/libMoltenVK.a
           rm MoltenVK-ios.tar MoltenVK-all.tar
