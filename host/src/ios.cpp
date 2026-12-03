@@ -4,7 +4,9 @@
 #include <SDL3/SDL.h>
 #include <TargetConditionals.h>
 #include <execinfo.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <csignal>
 #include <cstdio>
@@ -90,8 +92,15 @@ void start() {
     // Nobody sees an app's stderr: it goes to the data folder, which the
     // Files app shows, for a report. (The self test's too: CI reads it from
     // the Simulator's app container.)
+    // (Not freopen: failing, it would close stderr all the same, and every later message
+    // would write to a closed stream. Opened first, then put under stderr's descriptor.
+    // From Billy Hatcher's host.)
     const std::string file = (data / "log.txt").string();
-    if (std::freopen(file.c_str(), "w", stderr)) std::setvbuf(stderr, nullptr, _IONBF, 0);
+    const int fd = open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    std::fflush(stderr);
+    if (dup2(fd, STDERR_FILENO) >= 0) std::setvbuf(stderr, nullptr, _IONBF, 0);
+    close(fd);
 }
 
 void tell(const char* title, const char* text) {

@@ -132,8 +132,9 @@ std::string AudioOut::keep_playing() {
     feeds_seen_ = feeds;
     const std::lock_guard lock(device_mutex_);
     // A long time since the last look: this thread didn't run either (the PC asleep): not the
-    // device's fault. No stream: push opens one again each second.
-    if (moved || since > 2'000'000'000 || !stream_) {
+    // device's fault. No stream: push opens one again each second. Paused (set_paused, an
+    // iPad app in the background): it isn't asked to play.
+    if (moved || since > 2'000'000'000 || !stream_ || paused_) {
         silent_ = 0;
         return {};
     }
