@@ -175,6 +175,11 @@ void progress() {
 #ifdef _WIN32
 // A crash in native code (no stop report): its code and, in bring-up builds, the game's last
 // noted instruction, before Windows ends the program.
+// The C runtime's own filter, which this one takes the place of: it is what turns an exception
+// nobody caught into std::terminate (and so into `terminated`'s line), so it is called on
+// (APB's crash.cpp found the filter without it ended the program before std::terminate ran).
+LPTOP_LEVEL_EXCEPTION_FILTER g_runtime_filter = nullptr;
+
 LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
 #ifdef QILIN_BRINGUP
     std::fprintf(stderr, "msr: crashed: exception %08lX at host %p; the game was at %08X\n",
@@ -184,7 +189,7 @@ LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
                  e->ExceptionRecord->ExceptionAddress);
 #endif
     std::fflush(stderr);
-    return EXCEPTION_CONTINUE_SEARCH;
+    return g_runtime_filter ? g_runtime_filter(e) : EXCEPTION_CONTINUE_SEARCH;
 }
 #else
 // The same on Linux and macOS, where a fault in native code otherwise ends the program with at
@@ -235,7 +240,7 @@ void crashed(int sig, siginfo_t* info, void*) {
 void report_crashes() {
     std::set_terminate(terminated);
 #ifdef _WIN32
-    SetUnhandledExceptionFilter(crashed);
+    if (const LPTOP_LEVEL_EXCEPTION_FILTER before = SetUnhandledExceptionFilter(crashed); before != crashed) g_runtime_filter = before;
 #else
     // A stack of its own for the handler on this thread, so a used-up stack can still be reported.
     static char stack[64u << 10];
