@@ -566,3 +566,35 @@ target_include_directories(qilin_tests PRIVATE dreamcast/src)
 target_compile_definitions(qilin_tests PRIVATE QILIN_TEST_FRAME_RATE)
 qilin_tool(qilin_tests)
 add_test(NAME qilin_tests COMMAND qilin_tests)
+
+# Lifted code, run, with no game files: small SH-4 and ARM programs written for the purpose
+# (recomp/tests/lift_programs.hpp) are lifted by this build's qilin at build time, compiled as
+# the game's lifted code is (the runtime's flags, and our warnings), and called by
+# qilin_lifted_test, which checks what they compute. After Toy Commander's qilin_lift_tests and
+# ApbArcade's lifter checks. Not when cross-compiling: the build runs qilin.
+if(NOT CMAKE_CROSSCOMPILING)
+    add_executable(qilin_lift_fixture recomp/tests/lift_fixture.cpp)
+    target_link_libraries(qilin_lift_fixture PRIVATE qilin_warnings)
+    qilin_tool(qilin_lift_fixture)
+    set(QILIN_LIFT_TEST_DIR ${CMAKE_BINARY_DIR}/lift_test)
+    # What the two lifters write for programs this small: one file of functions each.
+    set(QILIN_LIFT_TEST_SOURCES ${QILIN_LIFT_TEST_DIR}/lifted_000.cpp ${QILIN_LIFT_TEST_DIR}/table.cpp ${QILIN_LIFT_TEST_DIR}/stubs.cpp
+        ${QILIN_LIFT_TEST_DIR}/literals.cpp ${QILIN_LIFT_TEST_DIR}/arm_lifted_00.cpp ${QILIN_LIFT_TEST_DIR}/arm_table.cpp)
+    add_custom_command(
+        OUTPUT ${QILIN_LIFT_TEST_SOURCES} ${QILIN_LIFT_TEST_DIR}/functions.hpp ${QILIN_LIFT_TEST_DIR}/arm_functions.hpp
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${QILIN_LIFT_TEST_DIR}
+        COMMAND qilin_lift_fixture ${QILIN_LIFT_TEST_DIR}
+        COMMAND qilin lift ${QILIN_LIFT_TEST_DIR}/program_sh4.bin --out ${QILIN_LIFT_TEST_DIR} --test-program
+        COMMAND qilin armlift ${QILIN_LIFT_TEST_DIR}/program_arm.bin --out ${QILIN_LIFT_TEST_DIR}
+        DEPENDS qilin qilin_lift_fixture
+        COMMENT "Lifting the lifters' test programs" VERBATIM)
+    add_executable(qilin_lifted_test recomp/tests/lifted_test.cpp ${QILIN_LIFT_TEST_SOURCES}
+        recomp/runtime/dispatch.cpp recomp/runtime/system.cpp recomp/runtime/bus.cpp)
+    target_include_directories(qilin_lifted_test PRIVATE ${QILIN_LIFT_TEST_DIR} recomp/tests)
+    target_link_libraries(qilin_lifted_test PRIVATE qilin_runtime qilin_platform qilin_warnings Threads::Threads)
+    qilin_tool(qilin_lifted_test)
+    if(MSVC)
+        target_compile_options(qilin_lifted_test PRIVATE /wd4702)  # unreachable code after a call that never returns, as the game's
+    endif()
+    add_test(NAME qilin_lifted_test COMMAND qilin_lifted_test)
+endif()
