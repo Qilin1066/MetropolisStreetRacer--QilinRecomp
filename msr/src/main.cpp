@@ -45,6 +45,7 @@
 #include "video.hpp"
 #include "command_line.hpp"
 #include "path.hpp"
+#include "qilin/host/vulkan.hpp"
 #include "sha256.hpp"
 #include "sound_cpu.hpp"
 #include "system.hpp"
@@ -197,6 +198,8 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(crashed);
 #endif
+    // The host layer's fatal errors (Vulkan, SDL, the sound device) end the game as its own do.
+    qilin::host::set_fatal_handler([](const char* message) { rt::fatal("%s", message); });
     dreamcast::set_command_line(argc, argv);  // for the menu's "Restore and restart"
     Disc disc = read_disc(qilin::native_path(argv[1]));
     // The game this build was lifted from, and nothing else: lifted code is that file's.
