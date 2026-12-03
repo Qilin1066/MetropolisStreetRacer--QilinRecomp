@@ -16,6 +16,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ### Fixed
 - **The SH-4 timers count every tick.** A timer's count was worked out from whole microseconds of guest time, so at the fastest setting (12.5 MHz) it moved 12 or 13 ticks at a time; it is now the exact number of ticks in the nanoseconds passed (Toy Commander's fix). The timer interrupts are raised from the same count. Not checked with a game run.
+- **macOS: the game starts with MoltenVK's own library and no Vulkan loader**, which is what the macOS download's app carries. The loader's `VK_KHR_portability_enumeration` extension was always asked for, and instance creation fails where it isn't offered; it is now asked for only where it is (Toy Commander's and Punch-Out's fix). Not run on a Mac here.
 
 ## [0.10.1] - 2026-11-29
 
