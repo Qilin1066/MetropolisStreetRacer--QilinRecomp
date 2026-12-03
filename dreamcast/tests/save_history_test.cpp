@@ -77,7 +77,8 @@ int main() {
     std::vector<dreamcast::SaveBackup> list = dreamcast::save_backups(dir);
     check(list.size() == 5, "five copies kept");
     check(list.size() == 5 && read(list[0].file) == image("save 6") && read(list[4].file) == image("save 2"), "the newest first, the oldest two gone");
-    check(!list.empty() && list[0].label.rfind("Memory card / ", 0) == 0 && list[0].label.ends_with(" UTC"), "labelled with the save and the time");
+    check(!list.empty() && list[0].label.rfind("Memory card / ", 0) == 0 && list[0].label.size() == sizeof "Memory card / 2026-11-22 10:41:07" - 1 && !list[0].label.ends_with(" UTC"),
+          "labelled with the save and the computer's own time");
 
     // A restore of the oldest kept: at the next start, the present save kept first.
     check(dreamcast::request_save_restore(dir, list[4].file, error) && fs::exists(dir / "restore-save.txt"), "a restore asked for");
