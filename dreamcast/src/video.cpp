@@ -221,6 +221,8 @@ void start() {
     g_renderer = std::make_unique<renderer::Renderer>(g_display->gpu(), g_scale);
     g_renderer->set_anisotropy(g_settings.anisotropy);
     g_renderer->set_msaa(g_settings.msaa);
+    if (const size_t kept = g_renderer->keep_pipelines(g_data / "pipelines.bin"))
+        rt::log("renderer: %zu KB of pipelines from earlier runs", kept / 1024);
     set_texture_packs();
     if (!o.headless) {
         g_menu = std::make_unique<Menu>(*g_display, g_settings, g_data);
@@ -598,6 +600,7 @@ void apply_audio_settings(qilin::host::AudioOut& output) {
 void poll() {
     if (!g_display || std::this_thread::get_id() != g_thread) return;
     if (!g_display->poll()) {
+        if (g_renderer) g_renderer->save_pipelines();  // (nothing runs after _Exit)
         std::fflush(nullptr);
         std::_Exit(0);
     }

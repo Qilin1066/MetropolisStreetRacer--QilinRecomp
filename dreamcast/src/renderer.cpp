@@ -14,7 +14,9 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <chrono>
 #include <deque>
+#include <fstream>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -30,6 +32,23 @@
 #include "qilin/host/image.hpp"
 #include "shaders.inc"
 #include "texture.hpp"
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+#include <pthread/qos.h>
+#else
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace dreamcast::renderer {
 
@@ -192,6 +211,42 @@ bool pack_hash(const std::string& name, uint64_t& hash) {
 }
 
 namespace {
+
+// The pipeline cache's file: this header, then the driver's data. The data
+// is given back only to the device and driver that wrote it, and only whole
+// (the driver checks its own header too, but not every driver checks it well).
+constexpr char kCacheMagic[8] = {'Q', 'D', 'C', 'P', 'C', 'A', 'C', 'H'};
+constexpr uint32_t kCacheVersion = 1;
+struct CacheHeader {
+    char magic[8];
+    uint32_t version, vendor, device, driver;
+    uint8_t uuid[VK_UUID_SIZE];
+    uint64_t bytes, hash;
+};
+static_assert(sizeof(CacheHeader) == 56);
+CacheHeader cache_header(const VkPhysicalDeviceProperties& p, const uint8_t* data, size_t size) {
+    CacheHeader h{};
+    std::memcpy(h.magic, kCacheMagic, sizeof h.magic);
+    h.version = kCacheVersion, h.vendor = p.vendorID, h.device = p.deviceID, h.driver = p.driverVersion;
+    std::memcpy(h.uuid, p.pipelineCacheUUID, VK_UUID_SIZE);
+    h.bytes = size;
+    h.hash = 0xcbf29ce484222325ull;  // FNV-1a
+    for (size_t i = 0; i < size; ++i) h.hash = (h.hash ^ data[i]) * 0x100000001b3ull;
+    return h;
+}
+
+// The calling thread below the ones that pace frames: what it does only has
+// to be done eventually (Mario Kart Double Dash's priority.cpp, its
+// background level). Best effort.
+void lower_this_thread() {
+#if defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__APPLE__)
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#else
+    setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);  // (per thread on Linux)
+#endif
+}
 
 // The levels below a replacement's largest, each the average of 2x2 of the
 // one above (a side of 1 stays 1), after it in `px`.
@@ -376,6 +431,15 @@ struct Renderer::Impl {
     uint64_t remade = 1, volume_set_written = 0, sort_set_written = 0;
     VkImageView sort_set_view = VK_NULL_HANDLE;  // the frame buffer the sort's set names (both stay alive: a switch rewrites it)
     std::unordered_map<uint32_t, VkPipeline> pipelines;
+    // The driver's pipeline cache, kept on disk (keep_pipelines): written by
+    // `saver` a few seconds after new pipelines are made, never on the
+    // drawing thread, and at the end.
+    VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
+    std::filesystem::path cache_file;
+    std::thread saver;
+    std::mutex save_mutex, file_mutex;
+    std::condition_variable save_wake;
+    bool save_wanted = false, save_quit = false;
     std::unordered_map<uint32_t, VkSampler> samplers;
     std::unordered_map<uint64_t, Texture> textures;
     Texture white{};
@@ -439,6 +503,8 @@ struct Renderer::Impl {
     }
 
     void create() {
+        VkPipelineCacheCreateInfo cci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        check(vkCreatePipelineCache(gpu.device, &cci, nullptr, &pipeline_cache), "vkCreatePipelineCache");
         VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         pci.queueFamilyIndex = gpu.family;
@@ -543,7 +609,7 @@ struct Renderer::Impl {
         ci.stage.module = sort_module;
         ci.stage.pName = "main";
         ci.layout = sort_layout;
-        check(vkCreateComputePipelines(gpu.device, VK_NULL_HANDLE, 1, &ci, nullptr, &sort_pipeline), "vkCreateComputePipelines");
+        check(vkCreateComputePipelines(gpu.device, pipeline_cache, 1, &ci, nullptr, &sort_pipeline), "vkCreateComputePipelines");
         const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
         VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dpi.maxSets = 1;
@@ -693,9 +759,79 @@ struct Renderer::Impl {
         ci.pDynamicState = &dy;
         ci.layout = layout;
         VkPipeline p;
-        check(vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 1, &ci, nullptr, &p), "vkCreateGraphicsPipelines");
+        check(vkCreateGraphicsPipelines(gpu.device, pipeline_cache, 1, &ci, nullptr, &p), "vkCreateGraphicsPipelines");
         pipelines.emplace(key, p);
+        if (!cache_file.empty()) {  // (the saver writes it a little later)
+            const std::lock_guard g(save_mutex);
+            save_wanted = true;
+            save_wake.notify_all();
+        }
         return p;
+    }
+
+    // The pipeline cache from `file`, if this device and driver wrote it and
+    // it is whole (merged into the one in use), and the saver started.
+    size_t keep_pipelines(const std::filesystem::path& file) {
+        cache_file = file;
+        if (file.empty()) return 0;
+        std::vector<uint8_t> bytes;
+        if (std::ifstream in{file, std::ios::binary}) bytes.assign(std::istreambuf_iterator<char>(in), {});
+        size_t given = 0;
+        if (bytes.size() > sizeof(CacheHeader)) {
+            CacheHeader h;
+            std::memcpy(&h, bytes.data(), sizeof h);
+            const uint8_t* data = bytes.data() + sizeof h;
+            const size_t size = bytes.size() - sizeof h;
+            const CacheHeader want = cache_header(gpu.properties, data, size);
+            if (std::memcmp(&h, &want, sizeof h) == 0) {
+                VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+                ci.initialDataSize = size;
+                ci.pInitialData = data;
+                VkPipelineCache from = VK_NULL_HANDLE;
+                if (vkCreatePipelineCache(gpu.device, &ci, nullptr, &from) == VK_SUCCESS) {
+                    if (vkMergePipelineCaches(gpu.device, pipeline_cache, 1, &from) == VK_SUCCESS) given = size;
+                    vkDestroyPipelineCache(gpu.device, from, nullptr);
+                }
+            }
+        }
+        if (!saver.joinable()) saver = std::thread([this] { save_loop(); });
+        return given;
+    }
+    void save_loop() {
+        lower_this_thread();  // never ahead of a frame
+        std::unique_lock lock(save_mutex);
+        for (;;) {
+            save_wake.wait(lock, [&] { return save_wanted || save_quit; });
+            // A few seconds more: a new scene's pipelines come together, and are written once.
+            save_wake.wait_for(lock, std::chrono::seconds(2), [&] { return save_quit; });
+            if (save_quit) return;  // (the end writes it: destroy)
+            save_wanted = false;
+            lock.unlock();
+            save_pipelines();
+            lock.lock();
+        }
+    }
+    // Written whole or not at all: to a file beside it, then put in its place.
+    void save_pipelines() {
+        const std::lock_guard g(file_mutex);
+        if (cache_file.empty()) return;
+        size_t size = 0;
+        if (vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, nullptr) != VK_SUCCESS || size == 0) return;
+        std::vector<uint8_t> data(size);
+        const VkResult r = vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, data.data());
+        if (r != VK_SUCCESS && r != VK_INCOMPLETE) return;  // (VK_INCOMPLETE: it grew meanwhile; what was written is whole)
+        data.resize(size);
+        const CacheHeader h = cache_header(gpu.properties, data.data(), data.size());
+        std::filesystem::path part = cache_file;
+        part += ".part";
+        {
+            std::ofstream out(part, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(&h), sizeof h);
+            out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+            if (!out) return;
+        }
+        std::error_code e;
+        std::filesystem::rename(part, cache_file, e);  // replaces the old one, Windows too
     }
 
     VkSampler sampler(uint32_t bits) {
@@ -1601,6 +1737,15 @@ struct Renderer::Impl {
 
     void destroy() {
         loader.reset();  // its thread stopped (after what it's reading)
+        if (saver.joinable()) {
+            {
+                const std::lock_guard g(save_mutex);
+                save_quit = true;
+            }
+            save_wake.notify_all();
+            saver.join();
+        }
+        save_pipelines();
         wait();
         for (auto& [k, t] : textures) t.image.destroy(gpu);
         for (Texture& t : retired) t.image.destroy(gpu);
@@ -1627,6 +1772,7 @@ struct Renderer::Impl {
         depth.destroy(gpu), multisampled.destroy(gpu);
         vkDestroyFence(gpu.device, fence, nullptr);
         vkDestroyCommandPool(gpu.device, pool, nullptr);
+        vkDestroyPipelineCache(gpu.device, pipeline_cache, nullptr);
     }
 };
 
@@ -1641,6 +1787,8 @@ void Renderer::wait_texture_packs() {
     if (impl_->loader) impl_->loader->wait_idle();
 }
 unsigned Renderer::msaa() const { return impl_->samples; }
+size_t Renderer::keep_pipelines(const std::filesystem::path& file) { return impl_->keep_pipelines(file); }
+void Renderer::save_pipelines() { impl_->save_pipelines(); }
 void Renderer::set_per_pixel_sort(bool on) { impl_->per_pixel_sort = on; }
 std::vector<uint8_t> Renderer::read_back() { return impl_->read_back(); }
 Picture Renderer::picture(uint32_t frame_buffer) const { return impl_->picture(frame_buffer); }

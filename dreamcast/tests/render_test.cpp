@@ -7,9 +7,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <thread>
 #include <vector>
 
 #include "qilin/host/display.hpp"
@@ -635,6 +638,50 @@ int renderer() {
         r.set_texture_packs({}, {});
         r.draw(src);
         expect(r.read_back() == px, "texture packs: without them, the original again");
+        fs::remove_all(root, ec);
+    }
+
+    // The pipelines kept between runs: written by the saver thread a little
+    // after new ones are made, given back to a renderer on the same device
+    // and driver, not when damaged.
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path root = fs::temp_directory_path() / "qilin_render_test_pipelines";
+        fs::remove_all(root, ec);
+        fs::create_directories(root, ec);
+        const fs::path file = root / "pipelines.bin";
+        {
+            dreamcast::renderer::Renderer first(display.gpu(), 1);
+            expect(first.keep_pipelines(file) == 0, "pipelines: nothing to give back on the first run");
+            first.draw(src);
+            for (int i = 0; i < 100 && !fs::exists(file); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            expect(fs::exists(file), "pipelines: written by the saver thread, the drawing thread not waiting");
+            expect(first.read_back() == px, "pipelines: the picture as before");
+        }
+        const uintmax_t size = fs::file_size(file, ec);
+        expect(size > 56, "pipelines: the file has the driver's cache behind its header");
+        {
+            dreamcast::renderer::Renderer second(display.gpu(), 1);
+            expect(second.keep_pipelines(file) == size - 56, "pipelines: the driver's cache given back on the same device and driver");
+            second.draw(src);
+            expect(second.read_back() == px, "pipelines: the same picture from the cache's pipelines");
+            second.save_pipelines();
+        }
+        // Damaged (a byte of the driver's data, then of the header's device): not given back.
+        for (const uintmax_t spot : {size - 1, uintmax_t{12}}) {
+            {
+                std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
+                f.seekg(static_cast<std::streamoff>(spot));
+                const int c = f.get();
+                f.seekp(static_cast<std::streamoff>(spot));
+                f.put(static_cast<char>(c ^ 0x40));
+            }
+            dreamcast::renderer::Renderer third(display.gpu(), 1);
+            expect(third.keep_pipelines(file) == 0, spot == 12 ? "pipelines: another device's cache refused" : "pipelines: a damaged cache refused");
+            third.draw(src);
+            expect(third.read_back() == px, "pipelines: drawn as before without the cache");
+        }
         fs::remove_all(root, ec);
     }
     return 0;

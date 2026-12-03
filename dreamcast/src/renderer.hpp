@@ -144,6 +144,18 @@ public:
     // so the next render draws them (tests).
     void wait_texture_packs();
 
+    // The pipelines made, kept in `file` between runs (Vulkan's pipeline
+    // cache, behind a header of ours: the device and driver that wrote it,
+    // its length and hash; one another device or driver wrote, or a damaged
+    // one, is not given to the driver). Read now; written by a thread of its
+    // own, at a background priority, a few seconds after new pipelines are
+    // made, and when the renderer goes or save_pipelines() is called. The
+    // bytes given back to the driver (0: none). Empty: nothing kept.
+    size_t keep_pipelines(const std::filesystem::path& file);
+    // Written now, on the calling thread (the program's end: it ends with
+    // _Exit, and nothing after that runs).
+    void save_pipelines();
+
     // The frame buffer at an address as last drawn: null image if none has
     // been drawn there.
     Picture picture(uint32_t frame_buffer) const;
