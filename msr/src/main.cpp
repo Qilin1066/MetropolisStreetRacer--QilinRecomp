@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -45,6 +47,7 @@
 #include "video.hpp"
 #include "command_line.hpp"
 #include "path.hpp"
+#include "qilin/host/vulkan.hpp"
 #include "sha256.hpp"
 #include "sound_cpu.hpp"
 #include "system.hpp"
@@ -53,6 +56,8 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <csignal>
 #endif
 
 namespace rt = qilin::rt;
@@ -170,6 +175,11 @@ void progress() {
 #ifdef _WIN32
 // A crash in native code (no stop report): its code and, in bring-up builds, the game's last
 // noted instruction, before Windows ends the program.
+// The C runtime's own filter, which this one takes the place of: it is what turns an exception
+// nobody caught into std::terminate (and so into `terminated`'s line), so it is called on
+// (APB's crash.cpp found the filter without it ended the program before std::terminate ran).
+LPTOP_LEVEL_EXCEPTION_FILTER g_runtime_filter = nullptr;
+
 LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
 #ifdef QILIN_BRINGUP
     std::fprintf(stderr, "msr: crashed: exception %08lX at host %p; the game was at %08X\n",
@@ -179,9 +189,72 @@ LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
                  e->ExceptionRecord->ExceptionAddress);
 #endif
     std::fflush(stderr);
-    return EXCEPTION_CONTINUE_SEARCH;
+    return g_runtime_filter ? g_runtime_filter(e) : EXCEPTION_CONTINUE_SEARCH;
+}
+#else
+// The same on Linux and macOS, where a fault in native code otherwise ends the program with at
+// most the shell's "Segmentation fault" (after Mario Kart: Double Dash's crash handler). What it
+// does isn't async-signal-safe (formatting, stdio), but the program is ending either way: the
+// handler is in place once (SA_RESETHAND), so on its return the fault happens again with the
+// system's own action (a core file, where those are kept), as does a second fault in here.
+void crashed(int sig, siginfo_t* info, void*) {
+    const char* kind = sig == SIGSEGV ? "a segmentation fault"
+                       : sig == SIGBUS ? "a bus error"
+                       : sig == SIGILL ? "an illegal instruction"
+                       : sig == SIGFPE ? "an arithmetic fault"
+                                       : "an abort";
+#ifdef QILIN_BRINGUP
+    std::fprintf(stderr, "msr: crashed: %s (signal %d, address %p); the game was at %08X\n", kind, sig,
+                 info ? info->si_addr : nullptr, rt::g_pc);
+#else
+    std::fprintf(stderr, "msr: crashed: %s (signal %d, address %p)\n", kind, sig, info ? info->si_addr : nullptr);
+#endif
+    std::fflush(stderr);
 }
 #endif
+
+// An exception nothing caught (a std::filesystem_error, std::bad_alloc) on any thread: said, with
+// its text, before the program ends; without this it ends with nothing, or the C++ library's line.
+[[noreturn]] void terminated() {
+    const char* what = "an error nothing caught (std::terminate)";
+    std::string text;
+    if (const std::exception_ptr e = std::current_exception()) {
+        try {
+            std::rethrow_exception(e);
+        } catch (const std::exception& x) {
+            text = std::string("an exception nothing caught: ") + x.what();
+            what = text.c_str();
+        } catch (...) {
+            what = "an exception nothing caught";
+        }
+    }
+#ifdef QILIN_BRINGUP
+    std::fprintf(stderr, "msr: stopped: %s; the game was at %08X\n", what, rt::g_pc);
+#else
+    std::fprintf(stderr, "msr: stopped: %s\n", what);
+#endif
+    std::fflush(nullptr);
+    std::_Exit(70);
+}
+
+void report_crashes() {
+    std::set_terminate(terminated);
+#ifdef _WIN32
+    if (const LPTOP_LEVEL_EXCEPTION_FILTER before = SetUnhandledExceptionFilter(crashed); before != crashed) g_runtime_filter = before;
+#else
+    // A stack of its own for the handler on this thread, so a used-up stack can still be reported.
+    static char stack[64u << 10];
+    stack_t alternate{};
+    alternate.ss_sp = stack;
+    alternate.ss_size = sizeof stack;
+    sigaltstack(&alternate, nullptr);
+    struct sigaction action {};
+    action.sa_sigaction = crashed;
+    action.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
+    sigemptyset(&action.sa_mask);
+    for (const int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) sigaction(sig, &action, nullptr);
+#endif
+}
 
 }  // namespace
 
@@ -194,9 +267,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: msr <disc image (.cue, .gdi or .chd), or a folder of the extracted disc>\n");
         return 1;
     }
-#ifdef _WIN32
-    SetUnhandledExceptionFilter(crashed);
-#endif
+    report_crashes();
+    // The host layer's fatal errors (Vulkan, SDL, the sound device) end the game as its own do.
+    qilin::host::set_fatal_handler([](const char* message) { rt::fatal("%s", message); });
     dreamcast::set_command_line(argc, argv);  // for the menu's "Restore and restart"
     Disc disc = read_disc(qilin::native_path(argv[1]));
     // The game this build was lifted from, and nothing else: lifted code is that file's.

@@ -18,7 +18,7 @@ namespace dreamcast {
 
 struct SaveBackup {
     std::filesystem::path file;  // the copy, in save-backups/
-    std::string label;           // "Memory card / 2026-11-22 10:41:07 UTC"
+    std::string label;           // "Memory card / 2026-11-22 10:41:07" (the computer's own time)
 };
 
 // A flushed copy of `folder`/`name` into the history (nothing if the save

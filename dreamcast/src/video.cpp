@@ -20,6 +20,7 @@
 #include "game.hpp"
 #include "guest.hpp"
 #include "menu.hpp"
+#include "path.hpp"
 #include "pvr.hpp"
 #include "qilin/host/display.hpp"
 #include "qilin/host/audio.hpp"
@@ -128,7 +129,7 @@ void background(renderer::Source& src) {
 
 void shot(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h) {
     const std::string path = g_shot_folder + "/frame_" + std::to_string(g_pictures) + ".ppm";
-    std::FILE* f = std::fopen(path.c_str(), "wb");
+    std::FILE* f = qilin::open_utf8(path, "wb");
     if (!f) rt::fatal("can't write %s", path.c_str());
     std::fprintf(f, "P6\n%u %u\n255\n", w, h);
     std::vector<uint8_t> rgb(rgba.size() / 4 * 3);
@@ -138,7 +139,14 @@ void shot(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h) {
 }
 
 // The texture packs' folders, as the settings say: in the data folder.
+// Called each vblank (the menu may have changed them): only a change, or a
+// renderer it hasn't told yet, makes the paths.
 void set_texture_packs() {
+    static const void* told = nullptr;
+    static unsigned last = 0;
+    const unsigned now = (g_settings.texture_packs ? 1u : 0u) | (g_settings.dump_textures ? 2u : 0u);
+    if (told == g_renderer.get() && last == now) return;
+    told = g_renderer.get(), last = now;
     const std::filesystem::path folder = g_data / "textures";
     g_renderer->set_texture_packs(g_settings.texture_packs ? folder / "load" : std::filesystem::path{},
                                   g_settings.dump_textures ? folder / "dump" : std::filesystem::path{});
@@ -151,7 +159,8 @@ void start() {
     // A restore asked for from the menu: before anything reads the saves.
     if (std::string error; !apply_save_restore(g_data, error))
         rt::log("saves: the restore asked for wasn't done (%s); restore-save.txt is kept", error.c_str());
-    g_settings = load_settings(g_data);
+    std::vector<std::string> settings_problems;
+    g_settings = load_settings(g_data, &settings_problems);
     game::set_console(g_settings.language, g_settings.stereo);
     sound::set_device(g_settings.sound_device);
     // The game's own sound option writes the console's setting: keep it.
@@ -193,13 +202,18 @@ void start() {
     set_texture_packs();
     if (!o.headless) {
         g_menu = std::make_unique<Menu>(*g_display, g_settings, g_data);
+        if (!settings_problems.empty()) {  // (said on screen: few players read the game's messages)
+            std::string text;
+            for (const std::string& line : settings_problems) text += (text.empty() ? "" : "\n") + line;
+            g_menu->notify(text);
+        }
         g_menu->offer_frame_rates(game::frame_rate_choice());
         g_menu->set_running_scale(g_scale);
     }
     // QILIN_SHOT=<folder>[,<every>[,<from>-<to>]]: every <every>th picture (60), only from picture
     // <from> to <to> if given (a dense look at a moment without a shot of the whole run).
-    if (const char* s = std::getenv("QILIN_SHOT")) {
-        g_shot_folder = s;
+    if (const std::string shots = qilin::env_utf8("QILIN_SHOT"); !shots.empty()) {  // (a folder of any characters, on Windows too)
+        g_shot_folder = shots;
         if (const size_t comma = g_shot_folder.find(','); comma != std::string::npos) {
             char* end = nullptr;
             g_shot_every = std::strtoull(g_shot_folder.c_str() + comma + 1, &end, 10);
@@ -223,9 +237,8 @@ static void dump_ram_if_asked() {
     static std::string folder;
     static std::vector<uint64_t> at = [] {
         std::vector<uint64_t> v;
-        const char* s = std::getenv("QILIN_DUMP");
-        if (!s) return v;
-        std::string all = s;
+        const std::string all = qilin::env_utf8("QILIN_DUMP");
+        if (all.empty()) return v;
         const size_t comma = all.find(',');
         if (comma == std::string::npos) rt::fatal("QILIN_DUMP: <folder>,<picture>[,...]");
         folder = all.substr(0, comma);
@@ -240,7 +253,7 @@ static void dump_ram_if_asked() {
     const uint8_t* ram = rt::ram_range(0x8C000000u, 0x01000000u);
     if (!ram) rt::fatal("QILIN_DUMP: main RAM isn't mapped");
     const std::string path = folder + "/ram_" + std::to_string(g_pictures) + ".bin";
-    std::FILE* f = std::fopen(path.c_str(), "wb");
+    std::FILE* f = qilin::open_utf8(path, "wb");
     const bool written = f && std::fwrite(ram, 1, 0x01000000u, f) == 0x01000000u;
     if (!f || std::fclose(f) != 0 || !written) rt::fatal("QILIN_DUMP: cannot write %s", path.c_str());
 }
@@ -323,6 +336,15 @@ void render() {
     g_drawn = true;
 }
 
+// Full screen as last left (F11, Alt+Enter, the window manager), kept for the
+// next start: saved when it changes, not only when the menu closes (Mario
+// Kart: Double Dash's).
+static void keep_fullscreen() {
+    if (!g_display->take_fullscreen_changed() || g_display->fullscreen() == g_settings.fullscreen) return;
+    g_settings.fullscreen = g_display->fullscreen();
+    if (!save_settings(g_data, g_settings)) rt::log("settings: couldn't save full screen");
+}
+
 // The settings menu: once per vertical blank on the window's thread. While
 // it's open the game parks here, its time stopped, and the last picture is
 // shown again under the menu.
@@ -337,6 +359,7 @@ void run_menu() {
             std::fflush(nullptr);
             std::_Exit(0);
         }
+        keep_fullscreen();
         g_menu->tick();
         if (g_menu->quit_requested()) {
             rt::log("quit from the settings menu");
@@ -555,6 +578,7 @@ void poll() {
         std::fflush(nullptr);
         std::_Exit(0);
     }
+    keep_fullscreen();
 }
 
 }  // namespace dreamcast::video

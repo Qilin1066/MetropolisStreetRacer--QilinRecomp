@@ -165,12 +165,12 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
             const auto seconds = static_cast<std::time_t>(std::strtoll(stamp.c_str(), nullptr, 10) / 1000000);
             std::tm calendar{};
 #if defined(_WIN32)
-            gmtime_s(&calendar, &seconds);
+            localtime_s(&calendar, &seconds);
 #else
-            gmtime_r(&seconds, &calendar);
+            localtime_r(&seconds, &calendar);
 #endif
             char when[40]{};
-            std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S UTC", &calendar);
+            std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &calendar);
             out.push_back({it->path(), std::string(s.label) + " / " + when});
         }
     }

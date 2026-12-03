@@ -3,6 +3,7 @@
 // Exit 77 (skipped) where there's no Vulkan 1.3 device.
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 #include "qilin/host/display.hpp"
@@ -31,9 +32,31 @@ bool vulkan_13_device() {
     vkDestroyInstance(inst, nullptr);
     return ok;
 }
+// A failed call's message reaches the program's handler, names the result and
+// says what to do about a lost device (no device needed for this).
+bool fatal_message_names_the_result() {
+    struct Told {
+        std::string text;
+    };
+    qilin::host::set_fatal_handler([](const char* message) { throw Told{message}; });
+    bool ok = false;
+    try {
+        qilin::host::check(VK_ERROR_DEVICE_LOST, "vkQueueSubmit");
+    } catch (const Told& told) {
+        ok = told.text.find("vkQueueSubmit failed with VK_ERROR_DEVICE_LOST (-4)") != std::string::npos &&
+             told.text.find("update the graphics driver") != std::string::npos;
+        if (!ok) std::printf("vktest: a lost device's message was: %s%c", told.text.c_str(), 10);
+    }
+    qilin::host::set_fatal_handler(nullptr);
+    return ok;
+}
 }  // namespace
 
 int main() {
+    if (!fatal_message_names_the_result()) {
+        std::puts("vktest: FAILED: a failed Vulkan call's message");
+        return 1;
+    }
     if (!vulkan_13_device()) {
         std::puts("vktest: no Vulkan 1.3 device here: skipped");
         return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;  // CI under Xvfb and Mesa: a skip is a failure
