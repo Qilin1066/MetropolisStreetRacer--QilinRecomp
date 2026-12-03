@@ -65,11 +65,13 @@ controls (set by pressing them), the window, the picture, the refresh
 rate, enhancements and the Dreamcast's own settings (language, sound).
 Option+Return, or the window's green button: full screen. On a Mac
 keyboard F1 may need the fn key. A controller that rumbles plays the Jump
-Pack.
+Pack. F9 (fn+F9): captures the next pictures for a bug report, with the log
+and the settings, in one file in captures (in the folder below). Send it.
 
 Settings and memory-card saves are kept in ~/Library/Application
 Support/qilin/@GAME@, with the disc you chose, the build (work) and its cache
-of compiled files (build-cache).
+of compiled files (build-cache). The game's log is there too: @GAME@.log,
+and @GAME@.old.log the run before.
 
 
 What's in the app

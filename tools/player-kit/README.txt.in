@@ -52,9 +52,12 @@ Back + Start together, or F1 or Esc: the settings menu (the game pauses):
 controls (set by pressing them), the window, the picture, the refresh
 rate, enhancements and the Dreamcast's own settings (language, sound).
 Alt+Enter or F11: full screen. A controller that rumbles plays the Jump Pack.
+F9: captures the next pictures for a bug report, with the log and the
+settings, in one file in captures (in the folder below). Send it.
 
 Settings and memory-card saves are kept in %LOCALAPPDATA%\qilin\@GAME@, with
 the disc you chose and the build's cache of compiled files (build-cache).
+The game's log is there too: @GAME@.log, and @GAME@.old.log the run before.
 
 
 What's in here

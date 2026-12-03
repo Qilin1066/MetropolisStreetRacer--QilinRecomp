@@ -55,9 +55,9 @@ build-game/msr path/to/game.cue                            # or the extracted fo
 
 A controller, or the keyboard, is the pad on port A. Keys: Z X A S for A B X Y, Return for Start, I J K L for the d-pad, arrows for the stick, Q and W for the triggers; all can be rebound.
 
-- **F1** or **Esc** (controller: Back + Start): settings. **F3**: frame times. **F11** or **Alt+Enter**: full screen.
+- **F1** or **Esc** (controller: Back + Start): settings. **F3**: frame times. **F9**: capture the next frames for a bug report (with the log and the settings, one `.tar` in `captures` in the data folder: send it). **F11** or **Alt+Enter**: full screen.
 - The menu sets resolution, anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode. Presets: `original`, `low-end`, `desktop`.
-- `msr.ini`, the memory card and flash memory live in `%LOCALAPPDATA%\qilin\msr`, `~/Library/Application Support/qilin/msr` or `$XDG_DATA_HOME/qilin/msr` (default `~/.local/share/qilin/msr`); `QILIN_SAVE_DIR` overrides.
+- `msr.ini`, the memory card, flash memory, F9's captures and the log (`msr.log`, and `msr.old.log` the run before) live in `%LOCALAPPDATA%\qilin\msr`, `~/Library/Application Support/qilin/msr` or `$XDG_DATA_HOME/qilin/msr` (default `~/.local/share/qilin/msr`); `QILIN_SAVE_DIR` overrides.
 - The game's own Clock Settings screen comes up at every start: its races follow the time of day.
 
 Test runs: `QILIN_HEADLESS=1`, `QILIN_SHOT=<folder>,<every>[,<from>-<to>]` (PPM screenshots), `QILIN_PRESS` (scripted presses) and `QILIN_DUMP` (RAM dumps); syntax and a script to the first race in `docs/runtime.md`.

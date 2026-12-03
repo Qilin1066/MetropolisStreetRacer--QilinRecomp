@@ -43,7 +43,7 @@ std::string binding_text(const Binding& b);
 std::string binding_label(const Binding& b);
 // The pad buttons that can be bound, by the file's names.
 const char* pad_button_name(uint32_t bit);  // null if it isn't one
-// Keys kept for the program: Escape and F1 (the menu), F3 (frame times), F11 (full screen).
+// Keys kept for the program: Escape and F1 (the menu), F3 (frame times), F9 (a capture for a report), F11 (full screen).
 bool key_reserved(const std::string& name);
 
 // frame_rate's choices besides a number of pictures a second: the game's own rate, the display's

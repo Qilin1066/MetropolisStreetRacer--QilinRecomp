@@ -11,10 +11,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <ctime>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "qilin/host/audio.hpp"
+#include "qilin/host/capture.hpp"
 #include "system.hpp"
 
 #ifndef QILIN_VERSION
@@ -29,6 +32,8 @@ namespace {
 constexpr uint64_t kHintMs = 8000;     // how long the hint shows at the start
 constexpr uint64_t kCaptureMs = 6000;  // how long a control waits to be pressed
 constexpr const char* kHint = "F1 or Esc (controller: Back + Start): settings";
+constexpr uint64_t kBannerMs = 6000;    // how long a capture's file name shows
+constexpr unsigned kCaptureFrames = 4;  // F9: this many pictures in a row
 constexpr const char* kLanguages[] = {"", "English", "German", "French", "Spanish"};
 
 // ImGui's Vulkan backend loads its functions through volk's loader.
@@ -190,6 +195,13 @@ bool Menu::handle(const void* event) {
                     qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
                 return true;
             }
+            if (!e.key.repeat && e.key.key == SDLK_F9) {  // a capture of the next frames, for a report
+                if (!frames_wanted_) {
+                    frames_wanted_ = kCaptureFrames, frames_.clear();
+                    capture_asked_ms_ = SDL_GetTicks(), capture_asked_frame_ = frames_shown_;
+                }
+                return true;
+            }
             break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
             if (capture_ >= 0) break;
@@ -284,6 +296,16 @@ void Menu::tick() {
         io.ConfigFlags = (io.ConfigFlags | ImGuiConfigFlags_NavEnableGamepad) & ~ImGuiConfigFlags_NoMouse;
         wait_release_ = false;
     }
+    // F9 with the game parked under the menu: its picture, once. With the game
+    // showing no new frame a second after F9 (stuck: what a report most
+    // needs), the picture as it is, with the log so far.
+    if (frames_wanted_ && (open_ || (SDL_GetTicks() - capture_asked_ms_ > 1000 && frames_shown_ == capture_asked_frame_))) {
+        capture_stuck_ = !open_;
+        if (capture_stuck_) qilin::rt::log("F9: the game has shown no new frame since it was pressed: capturing the picture as it is");
+        take_capture_frame();
+        finish_capture();
+        capture_stuck_ = false;
+    }
     if (open_) {
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
@@ -320,6 +342,64 @@ void Menu::tick() {
 }
 
 bool Menu::frame_times_shown() const { return s_.performance_overlay; }
+
+void Menu::frame_shown() {
+    ++frames_shown_;
+    if (!ok_ || !frames_wanted_) return;
+    take_capture_frame();
+    if (--frames_wanted_ == 0) finish_capture();
+}
+
+void Menu::take_capture_frame() {
+    std::vector<uint8_t> rgba;
+    uint32_t w = 0, h = 0;
+    if (frame_source_ && frame_source_(rgba, w, h) && !rgba.empty()) frames_.push_back(host::png_rgb(rgba.data(), w, h));
+}
+
+// captures/capture-<date>-<time>.tar in the data folder: the pictures, the
+// log so far, the settings, and what the program knows of the machine (from
+// Mario Kart: Double Dash!!'s and Ridge Racer 7's).
+void Menu::finish_capture() {
+    frames_wanted_ = 0;
+    std::fflush(nullptr);  // the log, as far as it has got
+    char stamp[32] = "unknown";
+    const std::time_t now = std::time(nullptr);
+    if (const std::tm* local = std::localtime(&now)) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", local);
+    const std::filesystem::path dir = folder_ / "captures";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string name = std::string("capture-") + stamp;
+    const std::filesystem::path file = dir / (name + ".tar");
+    host::TarWriter tar(file);
+    for (size_t i = 0; i < frames_.size(); ++i)
+        tar.add(name + "/frame_" + std::to_string(i + 1) + ".png", frames_[i].data(), frames_[i].size());
+    const std::string settings = settings_text(s_);
+    tar.add(name + "/" QILIN_APP ".ini", settings.data(), settings.size());
+#if defined(QILIN_IOS)
+    tar.add_file(name + "/log.txt", folder_ / "log.txt");  // (stderr, there: host/src/ios.cpp)
+#else
+    tar.add_file(name + "/" QILIN_APP ".log", folder_ / QILIN_APP ".log");  // (the game's main.cpp)
+#endif
+    std::string info = std::string(QILIN_APP_TITLE " QilinRecomp ") + QILIN_VERSION + "\n";
+    info += "graphics device: " + display_.device_name() + "\n";
+    info += "internal resolution: " + std::to_string(running_scale_) + "x\n";
+    const host::FrameTimes::Summary ft = display_.frame_times().summary();
+    char line[192];
+    std::snprintf(line, sizeof line, "frame times: %.1f fps (%.2f ms), 1%% low %.1f, 0.1%% low %.1f, worst %.1f ms over %u frames\n", ft.fps,
+                  ft.average_ms, ft.low1_fps, ft.low01_fps, ft.worst_ms, unsigned(ft.frames));
+    info += line;
+    for (const std::string& detail : frame_details_) info += detail + "\n";
+    info += "frames captured: " + std::to_string(frames_.size()) +
+            (open_            ? " (the settings menu was open: the paused picture)\n"
+             : capture_stuck_ ? " (the game showed no new frame for a second after F9: stuck? the picture as it was)\n"
+                              : "\n");
+    info += "frames shown so far: " + std::to_string(frames_shown_) + "\n";
+    tar.add(name + "/info.txt", info.data(), info.size());
+    const bool ok = tar.close();
+    frames_.clear();
+    notify(ok ? "Captured for a report: " + qilin::utf8_path(file) : "The capture couldn't be written to " + qilin::utf8_path(file), kBannerMs);
+    qilin::rt::log("%s", banner_.c_str());
+}
 
 // F3: how evenly frames reach the screen, top left. The lows are the frame
 // rates of the slowest 1% and 0.1% of frames over the last 20 s.
@@ -469,7 +549,7 @@ void Menu::controls_page() {
         note_.clear();
     }
     ImGui::TextDisabled("An input on one control moves there from another.");
-    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F11 or Alt+Enter: full screen.");
+    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: capture frames for a report. F11 or Alt+Enter: full screen.");
 }
 
 void Menu::display_page() {

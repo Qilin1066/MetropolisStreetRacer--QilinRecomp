@@ -323,7 +323,7 @@ if(QILIN_HOST)
     qilin_fetch_file(${smaa}/LICENSE.txt smaa/LICENSE.txt 2b848b67ba50ac40b53e11cf1ccdaee2a190ca83b4652cba695a5f1ce81f52ae)
 
     add_library(qilin_host STATIC host/src/vulkan.cpp host/src/display.cpp host/src/audio.cpp host/src/paths.cpp host/src/image.cpp
-        host/src/fsr/fsr_constants.cpp)
+        host/src/fsr/fsr_constants.cpp host/src/capture.cpp)
     target_include_directories(qilin_host PUBLIC host/include PRIVATE host/src ${QILIN_THIRD_PARTY}/fsr1 ${QILIN_THIRD_PARTY}/smaa)
     target_compile_definitions(qilin_host PUBLIC QILIN_APP="msr" QILIN_APP_TITLE="Metropolis Street Racer")
     target_link_libraries(qilin_host PUBLIC qilin_volk PRIVATE SDL3::SDL3-static qilin_warnings)
@@ -384,6 +384,13 @@ if(QILIN_HOST)
     target_include_directories(dreamcast_save_history_test PRIVATE dreamcast/src recomp/runtime)
     target_link_libraries(dreamcast_save_history_test PRIVATE qilin_warnings qilin_file_store)
     add_test(NAME dreamcast_save_history_test COMMAND dreamcast_save_history_test)
+    # A capture's files, the PNG and tar writers (capture.cpp), read back by an
+    # independent reading of each format (from Ridge Racer 7's and Mario Kart: Double Dash!!'s).
+    add_executable(qilin_capture_test host/tests/capture_test.cpp host/src/capture.cpp)
+    target_include_directories(qilin_capture_test PRIVATE host/include)
+    target_link_libraries(qilin_capture_test PRIVATE qilin_warnings)
+    add_test(NAME qilin_capture_test COMMAND qilin_capture_test)
+
     add_executable(qilin_frame_times_test host/tests/frame_times_test.cpp)
     target_include_directories(qilin_frame_times_test PRIVATE host/include)
     target_link_libraries(qilin_frame_times_test PRIVATE qilin_warnings)

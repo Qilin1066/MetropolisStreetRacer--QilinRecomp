@@ -48,6 +48,7 @@ std::string g_shot_folder;
 uint64_t g_shot_every = 60, g_pictures = 0;
 uint64_t g_shot_from = 0, g_shot_to = UINT64_MAX;  // QILIN_SHOT's window of pictures
 uint32_t g_scale = 2, g_last_drawn = 0;
+uint32_t g_shown_width = 0, g_shown_height = 0;  // the last picture shown (F9's capture)
 bool g_drawn = false;  // a render since the last picture shown
 // The widening the screen asks for (screen_widening), kept by the window's
 // thread for the guest's.
@@ -233,6 +234,14 @@ void start() {
         }
         g_menu->offer_frame_rates(game::frame_rate_choice());
         g_menu->set_running_scale(g_scale);
+        // F9's pictures: the frame buffer drawn last, as QILIN_SHOT writes it,
+        // at the size it was shown (on the window's thread, as the menu runs).
+        g_menu->set_frame_source([](std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
+            if (!g_renderer || !g_shown_width) return false;
+            rgba = g_renderer->read_back();
+            width = g_shown_width, height = g_shown_height;
+            return !rgba.empty() && rgba.size() == size_t{width} * height * 4;
+        });
     }
     // QILIN_SHOT=<folder>[,<every>[,<from>-<to>]]: every <every>th picture (60), only from picture
     // <from> to <to> if given (a dense look at a moment without a shot of the whole run).
@@ -430,6 +439,8 @@ void vblank() {
     dump_ram_if_asked();
     // 4:3, widened as it was drawn: never stretched (a movie is never widened).
     g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / g_scale);
+    g_shown_width = p.width, g_shown_height = p.height;
+    if (g_menu) g_menu->frame_shown();  // (F9: a capture takes it)
 }
 
 void show(uint32_t width, uint32_t height, const uint8_t* rgba) {

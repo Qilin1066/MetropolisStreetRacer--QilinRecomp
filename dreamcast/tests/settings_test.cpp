@@ -133,6 +133,7 @@ int main() {
     }
     check(error_of("[controls]\nstart = key:F1\n").find("kept for the program") != std::string::npos, "F1 can't be bound");
     check(error_of("[controls]\nstart = key:escape\n").find("kept for the program") != std::string::npos, "nor Escape");
+    check(error_of("[controls]\nstart = key:F9\n").find("kept for the program") != std::string::npos, "nor F9 (a capture)");
     {
         tc::Settings s = d;
         s.preset = "desktop", s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = host::Scaling::integer;
