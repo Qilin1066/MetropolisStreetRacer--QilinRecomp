@@ -39,6 +39,18 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 option(QILIN_WERROR "Treat warnings in our own code as errors" OFF)
+
+# Sanitizers (GCC and Clang): -DQILIN_SANITIZE=address,undefined builds everything with them,
+# and the first report stops the program (CI's sanitizer jobs; Mario Kart: Double Dash's
+# option). Never for the game or the player kit: development and tests.
+set(QILIN_SANITIZE "" CACHE STRING "Sanitizers to build with, e.g. address,undefined (GCC, Clang)")
+if(QILIN_SANITIZE)
+    if(MSVC)
+        message(FATAL_ERROR "QILIN_SANITIZE is for GCC and Clang")
+    endif()
+    add_compile_options(-fsanitize=${QILIN_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=${QILIN_SANITIZE})
+endif()
 option(QILIN_REQUIRE_LAUNCHER_TESTS "Require the launcher's build test (CI): a native build, not a cross-compile" OFF)
 
 # ---- Warnings for our own targets ----
@@ -342,7 +354,14 @@ if(QILIN_HOST)
     add_executable(qilin_audio_callback_test host/tests/audio_callback_test.cpp)
     target_link_libraries(qilin_audio_callback_test PRIVATE qilin_host SDL3::SDL3-static qilin_warnings)
     add_test(NAME qilin_audio_callback_test COMMAND qilin_audio_callback_test)
-    set_tests_properties(qilin_audio_callback_test PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_AUDIO_DEVICE_SAMPLE_FRAMES=128" TIMEOUT 25)
+    set_tests_properties(qilin_audio_callback_test PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_AUDIO_DEVICE_SAMPLE_FRAMES=128" TIMEOUT 40)
+    # Extra environment for the tests that draw (VAR=value;...). CI's sanitizer run preloads the
+    # Vulkan driver, so the loader's dlclose at vkDestroyInstance doesn't unmap it before the leak
+    # check, which then can't name (or suppress) what the driver keeps.
+    set(QILIN_GRAPHICS_TEST_ENV "" CACHE STRING "Extra environment for the tests that draw (VAR=value;...)")
+    if(QILIN_GRAPHICS_TEST_ENV)
+        set_property(TEST qilin_vktest qilin_padtest dreamcast_render_test APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
+    endif()
 
     # The downloads' launcher, `Play Metropolis Street Racer` (Windows: .exe;
     # macOS: the app's program), which reads kit/game.txt
@@ -415,6 +434,9 @@ function(qilin_player_kit)
     endif()
     if(QILIN_WATCH)
         message(FATAL_ERROR "the player kit is a release build: configure it with -DQILIN_WATCH=OFF")
+    endif()
+    if(QILIN_SANITIZE)
+        message(FATAL_ERROR "the player kit is a release build: configure it without QILIN_SANITIZE")
     endif()
     set(kit_archive "${CMAKE_BINARY_DIR}/kit/libmsr_kit.a")
     set(mri "CREATE ${kit_archive}\n")
