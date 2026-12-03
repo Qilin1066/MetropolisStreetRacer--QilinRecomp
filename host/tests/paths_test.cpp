@@ -39,6 +39,18 @@ int main() {
     check(qilin::host::atomic_write(folder / "msr.ini", "msaa = 4\n"), "write a settings file there");
     check(qilin::host::read_file(folder / "msr.ini", bytes) && bytes == "msaa = 4\n", "read it back");
 
+    // The development switches that name a file (QILIN_SHOT, QILIN_DUMP, QILIN_WAV, QILIN_PHYSICS_LOG)
+    // read the environment and open their files the same way: every character kept.
+    check(qilin::env_utf8("QILIN_SAVE_DIR") == qilin::utf8_path(dir), "an environment variable's text is read as UTF-8");
+    check(qilin::env_utf8("QILIN_NOT_SET_ANYWHERE").empty(), "one that isn't set is empty");
+    const std::string shot = qilin::utf8_path(folder / "frame_1.ppm");
+    if (std::FILE* f = qilin::open_utf8(shot, "wb")) {
+        check(std::fputs("P6", f) >= 0 && std::fclose(f) == 0, "write a file named in UTF-8");
+        check(qilin::host::read_file(folder / "frame_1.ppm", bytes) && bytes == "P6", "it is in the folder with that name");
+    } else {
+        check(false, "open a file named in UTF-8");
+    }
+
     fs::remove_all(dir.parent_path().parent_path(), ec);
     if (failures) return 1;
     std::puts("paths: ok");

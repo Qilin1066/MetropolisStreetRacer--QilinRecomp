@@ -29,6 +29,7 @@
 
 #include "clock.hpp"
 #include "gdrom.hpp"
+#include "path.hpp"
 #include "qilin/host/audio.hpp"
 #include "system.hpp"
 
@@ -339,9 +340,9 @@ void set_device(std::string name) { g_device_name = std::move(name); }
 void start() {
     const char* headless = std::getenv("QILIN_HEADLESS");
     if (!(headless && *headless && *headless != '0')) g_device = std::make_unique<qilin::host::AudioOut>(g_device_name);
-    if (const char* path = std::getenv("QILIN_WAV")) {
-        g_wav = std::fopen(path, "wb");
-        if (!g_wav) rt::fatal("QILIN_WAV: cannot write %s", path);
+    if (const std::string path = qilin::env_utf8("QILIN_WAV"); !path.empty()) {  // (any characters, on Windows too)
+        g_wav = qilin::open_utf8(path, "wb");
+        if (!g_wav) rt::fatal("QILIN_WAV: cannot write %s", path.c_str());
         wav_header();
     }
     std::thread([] {
