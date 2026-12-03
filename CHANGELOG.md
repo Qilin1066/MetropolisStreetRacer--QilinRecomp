@@ -11,6 +11,9 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Changed
+- **`fipr` and `ftrv` sum their four products in double and round once**, Toy Commander's definitions, which its `tools/dcref` measured against Flycast over random operands (they agree on every input without a denormal). They had been the provisional model, single-precision multiplies and adds in sequence as QEMU's helpers do, which differs in the last bits and loses a small term beside two large ones that cancel. The game's transforms go through `ftrv`, so positions can differ in their last bits from earlier builds (a `QILIN_PHYSICS_LOG` taken before this is not comparable). Flycast is an emulator, not a console: still to confirm on the hardware. Not checked with a game run.
+
 ### Fixed
 - **The SH-4 timers count every tick.** A timer's count was worked out from whole microseconds of guest time, so at the fastest setting (12.5 MHz) it moved 12 or 13 ticks at a time; it is now the exact number of ticks in the nanoseconds passed (Toy Commander's fix). The timer interrupts are raised from the same count. Not checked with a game run.
 
