@@ -11,6 +11,9 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Fixed
+- **The SH-4 timers count every tick.** A timer's count was worked out from whole microseconds of guest time, so at the fastest setting (12.5 MHz) it moved 12 or 13 ticks at a time; it is now the exact number of ticks in the nanoseconds passed (Toy Commander's fix). The timer interrupts are raised from the same count. Not checked with a game run.
+
 ## [0.10.1] - 2026-11-29
 
 ### Added
