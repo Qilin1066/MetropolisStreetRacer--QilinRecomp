@@ -26,6 +26,8 @@
 //                                                       addresses in each device, by function
 //   qilin fpmode  <1ST_READ.BIN> [--list]               floating-point mode (FPSCR.PR/SZ/FR) proof: what is
 //                                                       unproven (exit 3 if anything is)
+//   qilin lift    <program> --out <dir> --test-program  the same for a program that isn't the game (the
+//                                                       lifter's own tests: recomp/tests/lift_programs.hpp)
 //   qilin lift    <MSR.BIN> --out <dir>                 lifts every function it can to C++ (for the
 //                                                       differential test and, later, the game build)
 //   qilin trial   <1ST_READ.BIN> --base addr            what exploring addr as a function finds, and
@@ -96,7 +98,7 @@ int usage() {
                "  qilin armlift <driver> --out <dir>\n"
                "  qilin hardware <1ST_READ.BIN> [--list]\n"
                "  qilin fpmode  <1ST_READ.BIN> [--list]\n"
-               "  qilin lift    <MSR.BIN> --out <dir>\n"
+               "  qilin lift    <MSR.BIN> --out <dir> [--test-program]\n"
                "  qilin --version\n");
     return 2;
 }
@@ -107,6 +109,7 @@ struct Args {
     std::vector<std::string> files;  // extract --file: the disc's paths, '/' between folders
     uint32_t base = 0;
     bool list = false;
+    bool test_program = false;  // lift: a program that isn't the game (no known-build facts)
 };
 
 uint32_t parse_u32(std::string_view s) {
@@ -137,6 +140,7 @@ Args parse_args(std::span<char*> argv) {
         else if (arg == "--ip") a.ip = value();
         else if (arg == "--file") a.files.push_back(value());
         else if (arg == "--list") a.list = true;
+        else if (arg == "--test-program") a.test_program = true;
         else if (arg.starts_with("-")) throw Failure{std::format("unknown option {}", arg)};
         else if (a.input.empty()) a.input = arg;
         else throw Failure{std::format("unexpected argument {}", arg)};
@@ -384,7 +388,10 @@ constexpr size_t rt_frame_steps = 16;
 int cmd_lift(const Args& a) {
     if (!a.out_dir) throw Failure{"lift needs --out <dir>"};
     const BootFile boot = must(BootFile::load(native_path(a.input)), a.input);
-    const KnownBuild* build = known_build(boot.sha256);
+    // --test-program: the lifter's tests lift small programs of their own, which have none of the
+    // facts a known build of the game has (no setjmp, wait loops, replaced or wrapped functions).
+    static constexpr KnownBuild kTestProgram{};
+    const KnownBuild* build = a.test_program ? &kTestProgram : known_build(boot.sha256);
     if (!build) throw Failure{std::format("{}: not a supported program (SHA-256 {})", a.input, boot.sha256)};
     Cfg cfg(boot);
     cfg.run();
