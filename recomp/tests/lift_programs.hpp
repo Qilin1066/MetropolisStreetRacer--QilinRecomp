@@ -29,7 +29,7 @@ class Sh4Asm {
 public:
     void w(unsigned word) { words_.push_back(static_cast<uint16_t>(word)); }
     // An instruction with register fields: base | n << 8 | m << 4.
-    void nm(unsigned base, unsigned n, unsigned m) { w(base | n << 8 | m << 4); }
+    void nm(unsigned base, unsigned rn, unsigned rm) { w(base | rn << 8 | rm << 4); }
     void n(unsigned base, unsigned reg) { w(base | reg << 8); }
     void label(const std::string& name) { labels_[name] = here(); }
     void function(const std::string& name) {

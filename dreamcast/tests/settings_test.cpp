@@ -239,12 +239,11 @@ int main() {
                   return tc::parse_settings(std::string(std::istreambuf_iterator<char>(in), {}), reread, e) && same(reread, kept);
               }(),
               "and <game>.ini is written back clean");
-        // A folder nothing can be written in (here: "inside" a file): the defaults, and the game goes on.
-        { std::ofstream(dir / "not-a-folder") << "x"; }
+        // A folder nothing can be written in (here: one that isn't there): the defaults, and the game goes on.
         problems.clear();
-        const tc::Settings unwritable = tc::load_settings(dir / "not-a-folder", &problems);
+        const tc::Settings unwritable = tc::load_settings(dir / "no-such-folder", &problems);
         check(same(unwritable, d) && !problems.empty(), "a folder that can't be written: the defaults, without stopping, and said");
-        check(!tc::save_settings(dir / "not-a-folder", kept), "and saving there says it failed");
+        check(!tc::save_settings(dir / "no-such-folder", kept), "and saving there says it failed");
         std::filesystem::remove_all(dir);
     }
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");
