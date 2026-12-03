@@ -364,6 +364,9 @@ void start() {
                 block.swap(g_out);
                 g_out.clear();
             }
+            // A sound device that stopped asking for sound (unplugged): the system's default instead.
+            if (g_device)
+                if (const std::string note = g_device->keep_playing(); !note.empty()) rt::log("%s", note.c_str());
             if (block.empty()) continue;
             if (g_device) g_device->push(block.data(), block.size() / 2, kRate);
             if (g_wav) {

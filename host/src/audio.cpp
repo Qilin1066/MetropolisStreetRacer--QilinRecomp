@@ -74,7 +74,7 @@ bool AudioOut::try_open() {
     const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, static_cast<int>(rate_)};
     // The device asked for, by name; the default (and SDL then follows the system's) otherwise.
     SDL_AudioDeviceID id = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
-    if (!device_.empty()) {
+    if (!device_.empty() && !fallback_) {
         int n = 0;
         if (SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&n)) {
             for (int i = 0; i < n; ++i)
@@ -114,8 +114,46 @@ bool AudioOut::try_open() {
 
 AudioOut::~AudioOut() { const std::lock_guard lock(device_mutex_); close(); }
 
+// A device that has stopped asking for sound (its callback silent for a
+// second while the program ran) was unplugged or lost (a Bluetooth headset
+// gone, a USB card pulled, the driver restarted): SDL moves a stream on the
+// default device by itself, but one on a device chosen by name just goes
+// quiet, and no SDL call fails. Here it moves to the system's default (Mario
+// Kart: Double Dash's); nothing stops the game.
+std::string AudioOut::keep_playing() {
+    const uint64_t now = SDL_GetTicksNS();
+    if (now - checked_ns_ < 500'000'000) return {};
+    const uint64_t since = now - checked_ns_;
+    checked_ns_ = now;
+    const uint64_t feeds = feeds_.load(std::memory_order_relaxed);
+    const bool moved = feeds != feeds_seen_;
+    feeds_seen_ = feeds;
+    const std::lock_guard lock(device_mutex_);
+    // A long time since the last look: this thread didn't run either (the PC asleep): not the
+    // device's fault. No stream: push opens one again each second.
+    if (moved || since > 2'000'000'000 || !stream_) {
+        silent_ = 0;
+        return {};
+    }
+    if (++silent_ < 2) return {};
+    silent_ = 0;
+    const std::string was = device_.empty() || fallback_ || device_missing_ ? std::string("the system's default sound device")
+                                                                            : "the sound device \"" + device_ + "\"";
+    close();
+    fallback_ = true;
+    retry_at_ = {};
+    if (!try_open()) return "sound: " + was + " stopped, and no other could be opened: silent until one can be";
+    return "sound: " + was + " stopped (unplugged?): now on the system's default device";
+}
+
+void AudioOut::stop_device_for_test() {
+    const std::lock_guard lock(device_mutex_);
+    if (stream_) SDL_PauseAudioStreamDevice(stream_);
+}
+
 // The device's thread: SDL needs `bytes` more of the stream's own format.
 void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
+    feeds_.fetch_add(1, std::memory_order_relaxed);  // (alive: keep_playing)
     if (bytes <= 0) return;
     const size_t frames = (static_cast<size_t>(bytes) + 3) / 4;
     feeding_.resize(frames * 2);
