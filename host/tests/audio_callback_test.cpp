@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <atomic>
 #include <cstdio>
+#include <string>
 #include <thread>
 #include <vector>
 int main() {
@@ -54,6 +55,54 @@ int main() {
         }
         out.push(nullptr, 0, 0);
     }
-    std::puts("outage recovery, subsystem ownership, concurrent callbacks, formats, volume and shutdown: passed");
+    {
+        // A device that stops asking for sound (unplugged) is left for the default, while the game pushes on.
+        AudioOut out;
+        std::vector<int16_t> samples(160 * 2, 1000);
+        std::atomic<bool> stop{false};
+        std::string note;
+        std::atomic<bool> early{false}, replaced{false};
+        // keep_playing is the pushing thread's, as in the game.
+        std::thread producer([&] {
+            for (int i = 0; i < 240 && note.empty(); ++i) {  // 1.2 s of a live device
+                out.push(samples.data(), 160, 32000);
+                note = out.keep_playing();
+                SDL_Delay(5);
+            }
+            early.store(!note.empty());
+            if (early.load()) return;
+            out.stop_device_for_test();
+            for (int i = 0; i < 800 && note.empty(); ++i) {
+                out.push(samples.data(), 160, 32000);
+                note = out.keep_playing();
+                SDL_Delay(5);
+            }
+            replaced.store(note.find("now on") != std::string::npos);
+            out.take_stats();
+            while (!stop.load()) {
+                out.push(samples.data(), 160, 32000);
+                SDL_Delay(5);
+            }
+        });
+        SDL_Delay(100);
+        for (int i = 0; i < 700 && !early.load() && !replaced.load(); ++i) SDL_Delay(10);
+        SDL_Delay(300);
+        stop.store(true);
+        producer.join();
+        if (early.load()) {
+            std::printf("FAIL a playing device was taken for lost: %s%c", note.c_str(), 10);
+            return 1;
+        }
+        if (!replaced.load()) {
+            std::printf("FAIL a silent device wasn't replaced (%s)%c", note.c_str(), 10);
+            return 1;
+        }
+        const auto stats = out.take_stats();
+        if (stats.callbacks == 0 || stats.pushes == 0) {
+            std::printf("FAIL the new device doesn't play: callbacks=%u pushes=%u%c", stats.callbacks, stats.pushes, 10);
+            return 1;
+        }
+    }
+    std::puts("outage recovery, subsystem ownership, concurrent callbacks, formats, volume, shutdown and a device that stops: passed");
     return 0;
 }
