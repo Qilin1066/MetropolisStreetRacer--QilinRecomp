@@ -4,6 +4,31 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 
 > **No game data is included, and none ever will be.** You need your own copy of the game: the North American disc (`MK-51012`, `V1.010`), as a Redump-style `.cue` with its `.bin` tracks, a `.gdi` or a `.chd`. The tools read the disc image, or its extracted files, from a path you give them.
 
+## Features
+
+### Picture
+
+- **Higher resolution** — 1 to 8 times the Dreamcast's 640 by 480, or chosen to match the screen
+- **Anti-aliasing** — MSAA at 2x, 4x or 8x and SMAA, on their own or together
+- **AMD FSR 1** — upscaling with adjustable sharpening where the picture is shown larger than it is drawn
+- **Anisotropic filtering** — 2x to 16x, for sharper roads and walls at a slant
+- **Texture packs** — replacement PNGs at any size; the game's own textures can be saved out to make one
+- **A CRT look** — raster lines and phosphor stripes, each adjustable
+- **Presets** — original, low-end (a Raspberry Pi 4-class board) and desktop
+
+### Performance
+
+- **High frame rates** — races at 60, 120, 144, 165 or 240 frames a second (any rate up to 1000), the display's own or unlimited, instead of the console's 30; the cars' physics still runs at the original's step, so lap times are the same
+- **Low latency** — vsync with at most one picture waiting, or vsync off; even frames on 144 Hz-class displays (120 Hz in full screen) and G-Sync, FreeSync and VRR support
+
+### Play
+
+- **Controller and keyboard** — any gamepad, with the Jump Pack as rumble and its strength adjustable; every control rebindable in the game
+- **Settings menu in the game** — F1, Esc or Back + Start
+- **Save history** — a copy of the memory card is kept before each save, and the menu puts an earlier one back
+- **Windows, Linux and macOS** — on x86-64 and ARM64 (a Raspberry Pi 4 or 5 included), with a launcher that builds the game from your disc; and the iPad, built and installed from the Mac
+- **Bug reports in one key** — F9 captures the next pictures, the log and the settings into one file
+
 ## Status
 
 The game boots through its title cards to the title screen and the attract demo, and from there through a new game, player details and a memory-card save to the first race (San Francisco, Fisherman's Wharf), which runs at a steady 30 frames a second, as on the console, or at a higher rate (60, 144, the display's or unlimited: `frame_rate` in the settings menu's Display page) with the cars' physics still the original's, and drives. No whole lap has been played yet.
