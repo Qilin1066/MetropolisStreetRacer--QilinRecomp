@@ -1,4 +1,4 @@
-// Bulk writes for the PowerVR2's linear and interleaved memory views.
+// Bulk transfers for the PowerVR2's linear and interleaved memory views.
 #pragma once
 
 #include <algorithm>
@@ -8,6 +8,30 @@
 namespace dreamcast::detail {
 
 constexpr uint32_t kVramSize = 8u << 20, kVramBank = kVramSize / 2, kVramPageShift = 12;
+
+// Texture fetches interleave one word from each bank. Split the transfer at
+// the wrap so the aligned pairs use two contiguous source streams.
+inline void read_vram64_block(const uint8_t* vram, uint32_t offset, uint8_t* out, uint32_t size) {
+    const auto piece = [vram](uint32_t at, uint8_t* dst, uint32_t count) {
+        const auto byte = [vram](uint32_t i) {
+            return vram[(i & 4u) * (kVramBank / 4) + (i >> 3) * 4 + (i & 3u)];
+        };
+        uint32_t i = 0;
+        for (; i < count && ((at + i) & 7u); ++i) dst[i] = byte(at + i);
+        const uint8_t* bank0 = vram + ((at + i) >> 3) * 4;
+        const uint8_t* bank1 = bank0 + kVramBank;
+        for (; i + 8 <= count; i += 8) {
+            std::memcpy(dst + i, bank0, 4);
+            std::memcpy(dst + i + 4, bank1, 4);
+            bank0 += 4;
+            bank1 += 4;
+        }
+        for (; i < count; ++i) dst[i] = byte(at + i);
+    };
+    const uint32_t first = std::min(size, kVramSize - offset);
+    piece(offset, out, first);
+    if (first < size) piece(0, out + first, size - first);
+}
 
 // A block wholly inside one address view. The device's word path handles
 // wrapping, partial words and bank alignment outside these cases.

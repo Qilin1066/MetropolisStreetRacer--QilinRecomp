@@ -68,6 +68,17 @@ void decoder() {
         expect(out[9] == 0xFFFF00FFu, "RGB565: red and blue full, opaque");  // R=255, G=0, B=255, A=255 (bytes R,G,B,A)
         expect(out[0] == 0xFF000000u, "RGB565: black, opaque");
     }
+    {
+        // The stride is 32 texels, even though each output row is 64 pixels.
+        tex::Params p{tcw(tex::kRgb565, false) | (1u << 25), 64, 8, 1};
+        std::vector<uint8_t> d(tex::bytes(p), 0);
+        d[2 * 31] = 0x1F;  // blue at the right edge of the stored first row
+        d[2 * 32] = 0xE0, d[2 * 32 + 1] = 0x07;  // green at the start of the second row
+        std::vector<uint32_t> out(p.width * p.height);
+        tex::decode(p, d.data(), out.data());
+        expect(out[31] == 0xFFFF0000u && out[32] == 0u && out[63] == 0u && out[64] == 0xFF00FF00u,
+               "RGB565 stride: the missing texels are transparent and the next row starts at the source stride");
+    }
     // ARGB1555, twiddled: texel (1,0) is stored third; alpha from bit 15.
     {
         tex::Params p;
@@ -136,6 +147,16 @@ void decoder() {
         std::vector<uint32_t> out(64);
         tex::decode(p, d.data(), out.data());
         expect(out[0] == 0xFFFFFFFFu && out[9] == 0xFFFFFFFFu && out[2] == 0xFF000000u, "VQ: one 2x2 block");
+    }
+    // VQ's smallest mip level uses only the first texel of its selected block.
+    {
+        tex::Params p{tcw(tex::kRgb565, true) | (3u << 30), 8, 8};
+        std::vector<uint8_t> d(tex::bytes(p), 0);
+        d[2048] = 255;
+        d[255 * 8] = 0x00, d[255 * 8 + 1] = 0xF8;
+        uint32_t out = 0;
+        tex::decode_level(p, d.data(), 3, &out);
+        expect(out == 0xFF0000FFu, "VQ mip-mapped: the 1x1 level uses the chosen block's first texel");
     }
 }
 
