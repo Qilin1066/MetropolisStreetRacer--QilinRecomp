@@ -19,7 +19,7 @@ inline bool write_vram_block(uint8_t* vram, uint64_t* pages, uint64_t generation
         std::fill(pages + (at >> kVramPageShift), pages + ((at + count - 1) >> kVramPageShift) + 1, generation);
     };
     if (address & 0x01000000u) {
-        if (size & 3u) return false;
+        if ((start | size) & 3u) return false;
         std::memcpy(vram + start, bytes, size);
         mark(start, size);
         return true;
