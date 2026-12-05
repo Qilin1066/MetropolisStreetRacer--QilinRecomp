@@ -418,6 +418,8 @@ uint32_t reg_read(uint32_t a, unsigned n) {
     }
     if (n != 4 || (a & 3u)) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     auto held = sound::lock();
+    // The monitor registers report the live channel (sound.hpp); the rest read back as written.
+    if (const uint32_t off = a - kRegLo; off == 0x2810u || off == 0x2814u) return sound::monitor(off);
     uint32_t v;
     std::memcpy(&v, g_regs + (a - kRegLo), 4);
     return v;

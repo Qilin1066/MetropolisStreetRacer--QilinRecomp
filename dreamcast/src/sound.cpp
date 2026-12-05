@@ -70,7 +70,8 @@ constexpr int kStepMin = 127, kStepMax = 24576;
 
 struct Channel {
     bool on = false, ended = false;
-    uint32_t start = 0;  // the start address, latched at key on
+    bool looped = false;  // LP: passed its loop end since 0x2810 was last read
+    uint32_t start = 0;   // the start address, latched at key on
     unsigned format = 0;
     uint32_t index = 0;  // the sample `now` is (CA)
     double frac = 0;     // how far from `before` to `now`
@@ -120,6 +121,7 @@ void advance(Channel& c, uint32_t base) {
     const uint32_t lsa = reg(base + 8), lea = reg(base + 12);
     c.before = c.now;
     if (c.index >= lea) {
+        c.looped = true;
         if (!(reg(base) & 0x200u)) {
             c.ended = true;
             c.now = 0;
@@ -300,6 +302,20 @@ uint32_t position(unsigned channel) {
 bool finished(unsigned channel) {
     sync();
     return g_ch[channel & 63u].on && g_ch[channel & 63u].ended;
+}
+
+// A driver streaming through a looping channel (MSR's music: CRI ADX into a
+// ring in sound RAM) reads how far the channel has played here to know when
+// to refill; without it the ring's first part plays over and over.
+uint32_t monitor(uint32_t offset) {
+    sync();
+    Channel& c = g_ch[(reg(0x280C) >> 8) & 63u];
+    if (offset == 0x2814) return c.index & 0xFFFFu;
+    // No envelope is modelled: a sounding channel is at full level (EG 0,
+    // attack), a silent one released at the bottom (SGC 3, EG 0x1FFF).
+    uint32_t v = c.on && !c.ended ? 0u : (3u << 13 | 0x1FFFu);
+    if (c.looped) v |= 0x8000u, c.looped = false;
+    return v;
 }
 
 void cd_play(unsigned first, unsigned last, uint32_t repeats) {

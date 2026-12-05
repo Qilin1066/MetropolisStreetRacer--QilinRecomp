@@ -38,6 +38,9 @@ void sync();          // render up to the present guest time
 void key_execute();   // KYONEX written: each channel keyed on or off by its KYONB
 uint32_t position(unsigned channel);  // the sample a channel plays (its CA)
 bool finished(unsigned channel);      // a channel without a loop has played to its loop end
+// The chip's monitor: 0x2810 (LP bit 15, cleared by the read; SGC bits 14-13;
+// EG bits 12-0) and 0x2814 (CA) of the channel 0x280C's MSLC (bits 13-8) selects.
+uint32_t monitor(uint32_t offset);
 
 // CD audio, with the lock held. Play tracks `first` to `last` (from the
 // first's index 1 to the last's end), `repeats` more times (15: for ever).
