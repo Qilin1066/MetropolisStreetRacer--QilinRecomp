@@ -343,6 +343,13 @@ std::string g_device_name;  // set_device's
 void set_device(std::string name) { g_device_name = std::move(name); }
 
 void start() {
+    // The sound starts now, not at guest time 0: the time before (MSR's intro
+    // movie, played first) had no sound of the chip's, and rendering it all
+    // at once held the mixer for a moment, only to cut it as too far ahead.
+    {
+        auto held = lock();
+        g_rendered = samples_at(guest_ns(), kRate);
+    }
     const char* headless = std::getenv("QILIN_HEADLESS");
     if (!(headless && *headless && *headless != '0')) g_device = std::make_unique<qilin::host::AudioOut>(g_device_name);
     if (const std::string path = qilin::env_utf8("QILIN_WAV"); !path.empty()) {  // (any characters, on Windows too)
@@ -352,6 +359,9 @@ void start() {
     }
     std::thread([] {
         std::vector<int16_t> block;
+        const char* stats_env = std::getenv("QILIN_SOUND_STATS");
+        const bool stats_always = stats_env && *stats_env && *stats_env != '0';
+        auto next_stats = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         for (;;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             {
@@ -376,6 +386,16 @@ void start() {
             // A sound device that stopped asking for sound (unplugged): the system's default instead.
             if (g_device)
                 if (const std::string note = g_device->keep_playing(); !note.empty()) rt::log("%s", note.c_str());
+            // Every 10 s, in the log when the sound didn't flow evenly (ran dry or
+            // was cut for being too far ahead), or always with QILIN_SOUND_STATS.
+            if (g_device && std::chrono::steady_clock::now() >= next_stats) {
+                next_stats += std::chrono::seconds(10);
+                const auto s = g_device->take_stats();
+                if (s.empty || s.dropped || s.open_failures || stats_always)
+                    rt::log("sound: %u pushes, queued %.1f ms on average (most %.1f), speed %.4f; ran dry %u times in %u requests; "
+                            "%u cuts (%.1f ms) for being ahead",
+                            s.pushes, s.average_ms, s.max_ms, s.ratio, s.empty, s.callbacks, s.dropped, s.dropped_ms);
+            }
             if (block.empty()) continue;
             if (g_device) g_device->push(block.data(), block.size() / 2, kRate);
             if (g_wav) {
