@@ -11,6 +11,15 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-05
+
+### Fixed
+- **The music plays through** where it stuttered, repeating its first fifth of a second, and changed track every few seconds: the game streams its music (CRI ADX) through a ring of about 186 ms in sound RAM and refills it as the sound driver reports the music channel moving on, which it reads from the sound chip's monitor registers (0x2810: the loop-end flag, cleared by the read, and the envelope; 0x2814: the position) for the channel 0x280C selects. They now report the live channel; before, they read back as last written, so the ring was never refilled.
+- **No hitch as the game starts after the intro movie**: the chip's sound starts from its own start, where it first rendered the whole movie's length of silence at once (about 95 s) and then cut it as too far ahead.
+
+### Added
+- **The log says when the sound didn't flow evenly**: every 10 s in which the output ran dry or was cut for being too far ahead gets a line in `msr.log` (how much was queued, the playback speed, how often it ran dry, what was cut); `QILIN_SOUND_STATS=1` writes the line every 10 s regardless.
+
 ## [0.11.0] - 2026-12-04
 
 ### Added
