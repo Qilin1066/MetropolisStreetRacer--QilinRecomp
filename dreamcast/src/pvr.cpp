@@ -4,6 +4,7 @@
 // behaviour (starting a render, the list initialisation, the display, the
 // interrupt status, DMA) get it as the bring-up reaches them.
 #include "pvr.hpp"
+#include "pvr_vram.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -244,6 +245,7 @@ void vram_write(uint32_t a, uint32_t v, unsigned n) {
 }
 void vram_block(uint32_t a, const uint8_t* data, unsigned n) {
     ++g_writes;
+    if (detail::write_vram_block(g_vram, g_page_written, g_writes, a, data, n)) return;
     for (unsigned k = 0; k < n; k += 4) {
         const uint32_t at = vram_offset(a + k, 4);
         std::memcpy(g_vram + at, data + k, 4);

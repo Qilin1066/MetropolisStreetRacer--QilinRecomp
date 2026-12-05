@@ -165,6 +165,11 @@ target_compile_definitions(qilin PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
 # down (qilin_launcher_program, where SDL3 and Dear ImGui are known). Its
 # build test runs the real build with stand-in children, and qilin's identify.
 enable_testing()
+
+add_executable(dreamcast_pvr_vram_test dreamcast/tests/pvr_vram_test.cpp)
+target_include_directories(dreamcast_pvr_vram_test PRIVATE dreamcast/src)
+target_link_libraries(dreamcast_pvr_vram_test PRIVATE qilin_warnings)
+add_test(NAME dreamcast_pvr_vram_test COMMAND dreamcast_pvr_vram_test)
 if(QILIN_REQUIRE_LAUNCHER_TESTS AND CMAKE_CROSSCOMPILING)
     message(FATAL_ERROR "the launcher's build test needs a native build")
 endif()

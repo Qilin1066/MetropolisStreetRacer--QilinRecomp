@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Changed
+
+- PowerVR DMA writes now copy linear VRAM in one operation or put interleaved words straight into their two banks. Each transfer marks its affected texture-cache pages once.
+
 ## [0.11.1] - 2026-12-05
 
 ### Fixed
