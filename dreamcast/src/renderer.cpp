@@ -29,6 +29,7 @@
 
 #include "guest.hpp"
 #include "path.hpp"
+#include "qilin/host/file_store.hpp"
 #include "qilin/host/image.hpp"
 #include "shaders.inc"
 #include "texture.hpp"
@@ -805,7 +806,6 @@ struct Renderer::Impl {
             // A few seconds more: a new scene's pipelines come together, and are written once.
             save_wake.wait_for(lock, std::chrono::seconds(2), [&] { return save_quit; });
             if (save_quit) return;  // (the end writes it: destroy)
-            save_wanted = false;
             lock.unlock();
             save_pipelines();
             lock.lock();
@@ -814,24 +814,29 @@ struct Renderer::Impl {
     // Written whole or not at all: to a file beside it, then put in its place.
     void save_pipelines() {
         const std::lock_guard g(file_mutex);
-        if (cache_file.empty()) return;
-        size_t size = 0;
-        if (vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, nullptr) != VK_SUCCESS || size == 0) return;
-        std::vector<uint8_t> data(size);
-        const VkResult r = vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, data.data());
-        if (r != VK_SUCCESS && r != VK_INCOMPLETE) return;  // (VK_INCOMPLETE: it grew meanwhile; what was written is whole)
-        data.resize(size);
-        const CacheHeader h = cache_header(gpu.properties, data.data(), data.size());
-        std::filesystem::path part = cache_file;
-        part += ".part";
         {
-            std::ofstream out(part, std::ios::binary | std::ios::trunc);
-            out.write(reinterpret_cast<const char*>(&h), sizeof h);
-            out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-            if (!out) return;
+            const std::lock_guard lock(save_mutex);
+            if (!save_wanted || cache_file.empty()) return;
+            // New pipelines can request a second save while this one writes.
+            save_wanted = false;
         }
-        std::error_code e;
-        std::filesystem::rename(part, cache_file, e);  // replaces the old one, Windows too
+        if (write_pipeline_cache()) return;
+        const std::lock_guard lock(save_mutex);
+        save_wanted = true;
+        save_wake.notify_one();
+    }
+
+    bool write_pipeline_cache() {
+        size_t size = 0;
+        if (vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, nullptr) != VK_SUCCESS || size == 0) return false;
+        std::string data;
+        if (size > data.max_size() - sizeof(CacheHeader)) return false;
+        data.resize(sizeof(CacheHeader) + size);
+        auto* payload = reinterpret_cast<uint8_t*>(data.data() + sizeof(CacheHeader));
+        if (vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, payload) != VK_SUCCESS) return false;
+        const CacheHeader h = cache_header(gpu.properties, payload, size);
+        std::memcpy(data.data(), &h, sizeof h);
+        return qilin::host::atomic_write(cache_file, {data.data(), sizeof h + size});
     }
 
     VkSampler sampler(uint32_t bits) {

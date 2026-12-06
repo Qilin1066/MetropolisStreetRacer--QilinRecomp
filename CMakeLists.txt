@@ -371,7 +371,7 @@ if(QILIN_HOST)
     # The texture decoder and the renderer, without the game.
     add_executable(dreamcast_render_test dreamcast/tests/render_test.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp)
     target_include_directories(dreamcast_render_test PRIVATE dreamcast/src recomp/runtime)
-    target_link_libraries(dreamcast_render_test PRIVATE qilin_host qilin_warnings)
+    target_link_libraries(dreamcast_render_test PRIVATE qilin_host qilin_file_store qilin_warnings)
     add_test(NAME dreamcast_render_test COMMAND dreamcast_render_test)
     set_tests_properties(dreamcast_render_test PROPERTIES SKIP_RETURN_CODE 77)
     # The settings file's reader and writer, and the saves' history.
