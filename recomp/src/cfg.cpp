@@ -872,12 +872,18 @@ void Cfg::run() {
     tried_.clear();
     rejected_.clear();
     add_start(boot_.entry(), Origin::Entry);
+    const auto seed = [&] { return seed_literals() || seed_data_pointers() || seed_gaps() || seed_stubs(); };
     for (;;) {
         explore_all();
-        if (seed_literals()) continue;
-        if (seed_data_pointers()) continue;
-        if (seed_gaps()) continue;
-        if (!seed_stubs()) break;
+        if (seed()) continue;
+        // A trial depends on the current function boundaries and on which of its
+        // targets are known. Later discoveries can split a function and make a
+        // previously rejected candidate valid (MSR's Street Racing callback).
+        // Keep the cache while discovery progresses, then retry against the
+        // settled graph. Any new starts require explore_all before trying again.
+        tried_.clear();
+        rejected_.clear();
+        if (!seed()) break;
     }
     // A start that later evidence put inside this function's old range moved
     // its bound; explore_all has redone those. Starts with no function left

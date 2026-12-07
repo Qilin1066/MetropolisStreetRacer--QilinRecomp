@@ -6,6 +6,8 @@
 #include <bit>
 #include <atomic>
 #include <cstring>
+#include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -27,6 +29,8 @@
 #include "adx.hpp"
 #include "launcher.hpp"
 #include "frame_rate.hpp"
+#include "rtc.hpp"
+#include "bus.hpp"
 #ifdef QILIN_TEST_FRAME_RATE
 #include "game.hpp"
 #include "clock.hpp"
@@ -499,6 +503,28 @@ void test_cfg() {
         CHECK(fns4.contains(B + 0x1C) && fns4.at(B + 0x1C).origin == Origin::Gap);
         CHECK(fns4.contains(B + 0x10) && fns4.at(B + 0x10).falls_into == B + 0x16 && fns4.at(B + 0x10).end == B + 0x16);
         CHECK(cfg4.coverage().unknown == 0);
+    }
+
+    // A callback rejected before another callback reveals a shared tail entry
+    // must be reconsidered. The first callback is too long to be an entry stub.
+    {
+        const BootFile late = program({
+            /* 00 */ 0xD103, 0x410B, 0x0009, 0xD203, 0xD303, 0x000B, 0x0009, 0x0000,
+            /* 10 */ 0x0020, 0x8C01, 0x0030, 0x8C01, 0x0050, 0x8C01, 0xFFFF, 0xFFFF,
+            /* 20 X */ 0x4F22, 0xE001, 0x4F26,
+            /* 26 Y */ 0xE002, 0x000B, 0x0009, 0xFFFF, 0xFFFF,
+            /* 30 A */ 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+            /* 40 */ 0xAFF1, 0x0009, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+            /* 50 B */ 0x4F22, 0xBFE8, 0x0009, 0x4F26, 0x000B, 0x0009,
+        });
+        Cfg cfg_late(late);
+        cfg_late.run();
+        const auto& found = cfg_late.functions();
+        CHECK(found.size() == 5);
+        CHECK(found.contains(B + 0x26));
+        CHECK(found.contains(B + 0x30));
+        if (found.contains(B + 0x30)) CHECK(found.at(B + 0x30).tails.at(B + 0x40) == B + 0x26);
+        CHECK(std::ranges::find(cfg_late.rejected(), B + 0x30) == cfg_late.rejected().end());
     }
 
     // Floating-point mode: FPSCR's PR, SZ and FR followed through the function.
@@ -1909,7 +1935,65 @@ extern const JumpSiteEntry g_jump_sites[] = {{jumps::kSite, nullptr}, {threads::
 extern const size_t g_jump_site_count = 3;
 }  // namespace qilin::rt
 
+void test_rtc() {
+    namespace rt = qilin::rt;
+    constexpr uint32_t base = 0xA0710000u;
+    msr::map_rtc();
+    const auto read_time = [&] {
+        for (;;) {
+            const uint32_t high = rt::bus_read(base, 4), low = rt::bus_read(base + 4, 4);
+            if (rt::bus_read(base, 4) == high) return high << 16 | low;
+        }
+    };
+    const auto near = [&](uint32_t expected) { CHECK(read_time() - expected <= 1u); };
+    // Use zones on both sides of UTC. Restore the process's timezone before
+    // the other tests run.
+    const char* old_tz = std::getenv("TZ");
+    const bool had_tz = old_tz != nullptr;
+    const std::string saved_tz = old_tz ? old_tz : "";
+    const auto zone = [](const char* value) {
+#ifdef _WIN32
+        _putenv_s("TZ", value ? value : "");
+        _tzset();
+#else
+        if (value) setenv("TZ", value, 1);
+        else unsetenv("TZ");
+        tzset();
+#endif
+    };
+    for (const auto [name, offset] : {std::pair{"EST5", -5 * 3600}, {"JST-9", 9 * 3600}}) {
+        zone(name);
+        near(static_cast<uint32_t>(std::time(nullptr) + 631152000 + offset));
+    }
+    zone(had_tz ? saved_tz.c_str() : nullptr);
+    const uint32_t original = read_time();
+    CHECK(rt::bus_read(base + 8, 4) == 0);
+    rt::bus_write(base + 8, 2, 4);  // only bit 0 enables writes
+    rt::bus_write(base, 0, 4);
+    rt::bus_write(base + 4, 0, 4);
+    near(original);  // disabled writes do nothing
+
+    const auto set_time = [&](uint32_t value, bool low_first) {
+        rt::bus_write(base + 8, 1, 4);
+        if (low_first) rt::bus_write(base + 4, value & 0xFFFFu, 4);
+        rt::bus_write(base, value >> 16, 4);
+        if (!low_first) rt::bus_write(base + 4, value & 0xFFFFu, 4);
+        near(value);
+    };
+    set_time(0x90001234u, true);  // the game's low-then-high sequence
+    set_time(0x90005678u, true);  // another adjustment, same high half
+    set_time(0x90015678u, true);  // cross a high-half boundary
+    set_time(0x80002345u, false); // high-then-low works too
+    rt::bus_write(base, 0xFFFF8000u, 4);
+    rt::bus_write(base + 4, 0xFFFF2345u, 4);
+    near(0x80002345u);  // only the low 16 bits of each register are used
+    set_time(original, true);
+    rt::bus_write(base + 8, 0, 4);
+    rt::unmap_all();
+}
+
 int main() {
+    test_rtc();
     test_sha256();
     test_decoder();
     test_ip_bin();

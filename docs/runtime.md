@@ -147,7 +147,7 @@ The presses that get there from a fresh save folder, with `QILIN_SHOT=<folder>,6
 
 Switches for such runs: `QILIN_PRESS` (`<button>@<picture>` a press of ten pictures, `@<first>-<last>/<every>` repeated, `@<first>+<pictures>` held); `QILIN_SHOT=<folder>[,<every>[,<from>-<to>]]` (the last only between two pictures); `QILIN_DUMP=<folder>,<picture>[,...]` writes main RAM (16 MB from `0x8C000000`) to `ram_<picture>.bin` when that picture is shown, for comparing the game's state between pictures (each dump takes a moment, which shifts the pictures after it). At 60 a second (`frame_rate = 60`) the race's pictures come twice as often: the same script with the right trigger held from picture 6099 (`rt@6099+3600`) presses it at the same moment.
 
-Clock Settings, at every start, is the game's own screen: its races follow the real time of day, and it asks the player to check the local time each time.
+Clock Settings, at every start, is the game's own screen: its races follow the real time of day, and it asks the player to check the local time each time. The RTC starts from the host's local calendar, not UTC. Each half-register updates its own 16 bits while writes are enabled: the game's `syRtcSetDate` writes the low half first (`0x8C121CC8`), then the high half (`0x8C121CD6`). Requiring the opposite order corrupted adjustments (issue #3). The tests cover both orders, repeated adjustments, a high-half boundary and timezones either side of UTC. In a headless Windows game run, one-frame presses changed seconds, minutes and hours by one each; a normal ten-frame press also changed seconds by one. Before the fix, a single seconds adjustment changed about 09:28 to 01:49.
 
 ## Frame rate
 

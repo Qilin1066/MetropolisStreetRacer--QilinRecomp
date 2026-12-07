@@ -29,6 +29,8 @@
 //          claimed bytes: the pointer and the boundary together;
 //        - the first unclaimed word after a function and its pool (the
 //          next function, when nothing reached calls it by a constant).
+//      Once discovery settles, retry rejected candidates against the new
+//      boundaries and known targets; repeat if that reveals more functions.
 //   3. Accounting: every byte from the first function to the end of the
 //      last is code, literal, jump table, padding or unknown.
 //

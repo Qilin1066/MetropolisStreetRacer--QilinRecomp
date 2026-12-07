@@ -39,7 +39,7 @@ The game boots through its title cards to the title screen and the attract demo,
 |---|---|
 | Disc reader (Redump CUE + BIN, GDI, CHD; ISO 9660), IP.BIN and boot-file loader | ✅ every raw sector's address checked; the launcher and the game recognised by SHA-256 |
 | SH-4 decoder (all 209 forms of the SH7091) | ✅ 0 unexplained differences with GNU binutils over all 65,536 words and every word of the game |
-| Function discovery and control flow | ✅ 5,309 functions, 25 jump tables, 99.9% of bytes accounted for (870 unknown) |
+| Function discovery and control flow | ✅ 5,314 functions, 25 jump tables, 99.9% of bytes accounted for (760 unknown) |
 | Floating-point mode analysis | ✅ 1,497 of 1,507 functions proven; the other 10 read the mode at run time |
 | Lifter (SH-4 → C++) | ✅ every function; the generated code builds warning-free under GCC 14, Clang 19 and MSVC 19.44 |
 | Differential test against QEMU's SH-4 | 🔨 0 failures; 5,241 of 5,252 functions conclusive in the v0.9.0 run (`docs/recompiler-core.md`) |

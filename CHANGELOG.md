@@ -11,6 +11,14 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-07
+
+### Fixed
+
+- **Street Racing no longer stops on a missing function:** function discovery now retries candidates after later discoveries change their boundaries or reveal their callees, recovering the menu callback missed by the original analysis.
+- **Clock Settings adjusts correctly and starts at the computer's local time:** the clock accepts the game's low-half-first writes and updates both halves independently, instead of mixing in a stale high half. Previously, even a single adjustment could change the time by hours, and the initial clock used UTC.
+- Fixes [issue #3](https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues/3). Thanks to **fransisigoswho** for the report and crash log.
+
 ## [0.11.2] - 2026-12-07
 
 - Ported Road Rage cache-persistence handling: checked synced replacement preserves the previous cache on failure, pending writes retry without another pipeline, and shader compilation during a save remains pending.
