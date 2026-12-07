@@ -46,7 +46,10 @@ std::expected<std::vector<std::string>, std::string> read_lines(const std::files
     std::ifstream f(path, std::ios::binary);
     if (!f) return fail("cannot open " + utf8_path(path));
     std::vector<std::string> lines;
-    for (std::string line; std::getline(f, line);) lines.push_back(trim(std::move(line)));
+    for (std::string line; std::getline(f, line);) {
+        if (lines.empty() && line.starts_with("\xEF\xBB\xBF")) line.erase(0, 3);
+        lines.push_back(trim(std::move(line)));
+    }
     if (f.bad()) return fail("cannot read " + utf8_path(path));
     return lines;
 }
@@ -516,6 +519,17 @@ std::expected<void, std::string> read_stored(const GdRom& disc, GdReader& r, uin
 }  // namespace
 
 std::expected<std::vector<int16_t>, std::string> GdRom::read_audio(uint32_t sector, uint32_t count) const {
+    // Validate the whole request before reserving samples: guest counts can be malformed.
+    const uint64_t end = uint64_t(sector) + count;
+    if (end > (uint64_t{1} << 32)) return fail("audio read crosses the sector address space");
+    for (uint64_t at = sector; at < end;) {
+        const GdTrack* track = nullptr;
+        for (const auto& candidate : tracks)
+            if (at >= candidate.start && at < uint64_t(candidate.start) + candidate.sectors) track = &candidate;
+        if (!track) return fail("sector " + std::to_string(at) + " is not on the disc");
+        if (track->data) return fail("sector " + std::to_string(at) + " is in data track " + std::to_string(track->number));
+        at = std::min(end, uint64_t(track->start) + track->sectors);
+    }
     std::vector<int16_t> out;
     out.reserve(size_t{count} * (kRawSector / 2));
     uint8_t raw[kRawSector];

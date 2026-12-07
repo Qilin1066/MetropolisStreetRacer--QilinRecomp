@@ -2,7 +2,7 @@
 
 #include <array>
 #include <fstream>
-#include <iterator>
+#include <system_error>
 
 #include "path.hpp"
 #include "sha256.hpp"
@@ -128,10 +128,21 @@ const KnownBuild* known_build(std::string_view sha256_hex) {
 }
 
 std::expected<BootFile, std::string> BootFile::load(const std::filesystem::path& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return fail("cannot open " + utf8_path(path));
-    const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
-    if (f.bad()) return fail("cannot read " + utf8_path(path));
+    const std::string shown = utf8_path(path);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) return fail("not a regular boot file: " + shown);
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return fail("cannot open " + shown);
+    const std::streamoff size = f.tellg();
+    if (size < 0) return fail("cannot measure " + shown);
+    if (size == 0) return fail("not a boot file: empty");
+    constexpr uint64_t room = uint64_t(kRamBase) + kRamSize - kBootFileAddress;
+    if (static_cast<uint64_t>(size) > room) return fail("not a boot file: larger than the available Dreamcast RAM");
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    f.seekg(0);
+    f.read(reinterpret_cast<char*>(bytes.data()), size);
+    if (!f) return fail("cannot read the complete boot file: " + shown);
+    if (f.peek() != std::char_traits<char>::eof() || f.bad()) return fail("boot file changed while being read: " + shown);
     return parse(bytes);
 }
 
