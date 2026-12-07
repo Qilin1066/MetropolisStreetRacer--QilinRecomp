@@ -149,7 +149,7 @@ Releases are tagged `vX.Y.Z` on GitHub, and every release is recorded in [`CHANG
 
 ## Licence
 
-This project's own code and documentation are under the [GNU General Public License, version 3](LICENSE) (GPL-3.0): you may use, share, change and sell it, but anything you distribute that is built from it must come with its full source under the same licence. Third-party libraries (zlib, MIT, Apache-2.0) and the GNU Unifont glyphs standing in for the boot ROM's font are listed with their licences in [`THIRD_PARTY.md`](THIRD_PARTY.md).
+All rights reserved. No license is granted for this project's own code or documentation. Previously released versions remain subject to the licenses under which they were distributed. Third-party libraries (zlib, MIT, Apache-2.0) and the GNU Unifont glyphs standing in for the boot ROM's font are listed with their licences in [`THIRD_PARTY.md`](THIRD_PARTY.md).
 
 The game itself is Sega's and Bizarre Creations' and is not covered by anything here: you need your own copy, and nothing built from it may be shared.
 
