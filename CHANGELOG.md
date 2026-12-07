@@ -11,7 +11,13 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-07
+
 - Ported Road Rage cache-persistence handling: checked synced replacement preserves the previous cache on failure, pending writes retry without another pipeline, and shader compilation during a save remains pending.
+
+### Changed
+
+- Updated the project code and documentation notices to all rights reserved.
 
 ## [0.11.1] - 2026-12-05
 
