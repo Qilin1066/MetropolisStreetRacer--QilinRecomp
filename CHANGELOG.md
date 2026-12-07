@@ -11,9 +11,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-07
+
 ### Fixed
 
 - **ARM64 Linux startup compatibility (#4):** use the generic ARM64 CPU target when compiling the game and linking its C++ support libraries, avoiding optional instructions enabled by native CPU-model detection on Snapdragon systems. Release checks run the compiled program and linked runtime under an emulated Cortex-A53 without SVE/LSE, verify that unsupported SVE really faults, and check that CPU/link flag changes rebuild an existing installation safely.
+- Thanks to **foldfree** for reporting the Snapdragon/ArmadaOS startup crash in [issue #4](https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues/4).
 
 ## [0.11.3] - 2026-12-07
 
