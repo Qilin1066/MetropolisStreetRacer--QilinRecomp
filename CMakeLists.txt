@@ -170,6 +170,13 @@ if(QILIN_REQUIRE_LAUNCHER_TESTS AND CMAKE_CROSSCOMPILING)
 endif()
 set(QILIN_LAUNCHER_QILIN qilin)
 include(tools/player-kit/launcher/launcher.cmake)
+if(TARGET qilin_launcher_stub)
+    add_executable(msr_arm64_upgrade_test tools/player-kit/arm64_upgrade_test.cpp)
+    target_link_libraries(msr_arm64_upgrade_test PRIVATE qilin_launcher_core qilin_warnings)
+    qilin_tool(msr_arm64_upgrade_test)
+    add_test(NAME msr_arm64_upgrade_test COMMAND msr_arm64_upgrade_test "$<TARGET_FILE:qilin_launcher_stub>")
+    set_tests_properties(msr_arm64_upgrade_test PROPERTIES TIMEOUT 120)
+endif()
 
 # ---- What lifted code runs on: header-only, plus the dispatch table lookup ----
 add_library(qilin_runtime INTERFACE)
@@ -518,9 +525,13 @@ function(qilin_player_kit)
         set(kit_system_libraries -lm -ldl -lpthread -lrt)
         set(kit_ldflags "-O2")
         set(kit_icon "")
-        # For the player's processor: x86-64's -march, ARM's -mcpu.
+        # Keep ARM64 portable, as the packaged runtime is. Native CPU-model
+        # detection can enable SVE on Snapdragon cores whose firmware/kernel
+        # does not expose it. Zig also builds C++ support libraries at link
+        # time, so the same target must be passed to both commands (#4).
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
-            set(kit_native "native = -mcpu=native\n")
+            set(kit_native "native = -mcpu=generic\n")
+            string(APPEND kit_ldflags " -mcpu=generic")
         else()
             set(kit_native "native = -march=native\n")
         endif()

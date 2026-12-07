@@ -12,6 +12,9 @@
 # lifted code), which runs as far as its usage; the recompiler starts, reads
 # a stand-in program and keeps the identify contract; and the launcher, the recompiler and that program need nothing newer
 # than the given glibc, and no C++ or SDL library from the system.
+# QILIN_ARM64_BASELINE_TEST=1 also runs both programs under QEMU's Cortex-A53
+# (without SVE/LSE), so an ARM build runner's extensions cannot hide a bad
+# CPU target in the player's compile or the C++ libraries built at link time.
 set -eu
 tarball=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 floor=${2:-2.35}
@@ -77,6 +80,12 @@ static std::expected<int, std::string> half(int n) {
     return n / 2;
 }
 int main() {
+#if defined(__aarch64__) && defined(__ARM_FEATURE_SVE)
+    // Exercise the compiler's advertised instruction set even if this small
+    // test's loops would not otherwise be vectorised. This must not reach an
+    // ARM64 player whose CPU/kernel does not provide SVE (MSR issue #4).
+    asm volatile("cntb x9" ::: "x9");
+#endif
     std::vector<std::thread> pool;
     std::atomic<int> sum{0};
     for (int i = 0; i < 4; ++i) pool.emplace_back([&sum, i] { sum += i; });
@@ -107,6 +116,32 @@ code=$?
 set -e
 [ "$code" -eq 1 ] && grep -q '^usage: ' run.txt || { cat run.txt; fail "the stand-in game ended with $code, not its usage"; }
 echo "kit link: ok ($(du -h "$exe" | cut -f1))"
+
+if [ "${QILIN_ARM64_BASELINE_TEST:-0}" = 1 ]; then
+    command -v qemu-aarch64 >/dev/null || fail "ARM64 baseline check needs qemu-aarch64"
+    # A negative control proves that the emulator really rejects the extension
+    # implicated in #4; merely running on a modern ARM build runner cannot.
+    cat > sve-control.cpp <<'EOF'
+int main() { asm volatile("cntb x9" ::: "x9"); return 0; }
+EOF
+    # shellcheck disable=SC2086
+    "$zig" c++ $cxxflags -mcpu=cortex_x3 -c sve-control.cpp -o sve-control.o
+    # shellcheck disable=SC2086
+    "$zig" c++ $ldflags -o sve-control sve-control.o $libs
+    set +e
+    (ulimit -c 0; qemu-aarch64 -cpu cortex-a53 ./sve-control) > sve-control.txt 2>&1
+    code=$?
+    set -e
+    [ "$code" -eq 132 ] || { cat sve-control.txt; fail "SVE negative control ended with $code instead of SIGILL (132)"; }
+    echo "baseline ARM64 negative control: unsupported SVE is rejected"
+    [ "$(qemu-aarch64 -cpu cortex-a53 ./hello)" = "hello 48 odd" ] || fail "compiled C++ program does not run on baseline ARM64"
+    set +e
+    qemu-aarch64 -cpu cortex-a53 "./$exe" > baseline-run.txt 2>&1
+    code=$?
+    set -e
+    [ "$code" -eq 1 ] && grep -q '^usage: ' baseline-run.txt || { cat baseline-run.txt; fail "baseline ARM64 game startup ended with $code, not its usage"; }
+    echo "baseline ARM64: compiled C++ and linked runtime run without SVE/LSE"
+fi
 
 # The recompiler starts and reads a program (a stand-in: not a supported build).
 "$kit/qilin" --version
