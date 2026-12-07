@@ -1961,7 +1961,7 @@ void test_rtc() {
         tzset();
 #endif
     };
-    for (const auto [name, offset] : {std::pair{"EST5", -5 * 3600}, {"JST-9", 9 * 3600}}) {
+    for (const auto& [name, offset] : {std::pair{"EST5", -5 * 3600}, {"JST-9", 9 * 3600}}) {
         zone(name);
         near(static_cast<uint32_t>(std::time(nullptr) + 631152000 + offset));
     }
