@@ -102,7 +102,7 @@ jobs:
       # zig; and qilin's own tests (identify, the disc reader) with it.
       - name: Launcher and recompiler tests (zig)
         run: |
-          cmake --build build-player-kit-linux --target qilin_launcher_test qilin_launcher_build_test qilin_launcher_stub msr_arm64_upgrade_test qilin_tests --parallel
+          cmake --build build-player-kit-linux --target qilin_launcher_cleanup_test qilin_launcher_test qilin_launcher_build_test qilin_launcher_stub msr_arm64_upgrade_test qilin_tests --parallel
           ctest --test-dir build-player-kit-linux -R 'qilin_launcher|msr_arm64_upgrade|qilin_tests' --output-on-failure
       - name: Smoke test (the unpacked download)
         env:
