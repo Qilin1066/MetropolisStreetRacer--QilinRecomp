@@ -36,6 +36,8 @@ struct Stop {
 // Sound RAM: 2 MB from address 0, seen four times up to 0x7FFFFF. The sound
 // chip's registers from 0x800000 (64 KB): the runtime's (aica), through hooks.
 inline uint8_t* g_ram = nullptr;
+inline uint32_t (*g_ram_read)(uint32_t offset, unsigned size) = nullptr;
+inline void (*g_ram_write)(uint32_t offset, uint32_t v, unsigned size) = nullptr;
 inline uint32_t (*g_reg_read)(uint32_t offset, unsigned size) = nullptr;
 inline void (*g_reg_write)(uint32_t offset, uint32_t v, unsigned size) = nullptr;
 inline uint32_t g_pc = 0;  // the instruction of the access, for reports (set by the lifted code before each)
@@ -43,19 +45,32 @@ constexpr uint32_t kRamMask = 0x1FFFFFu, kRegBase = 0x800000u, kRegEnd = 0x81000
 
 inline uint32_t ld(uint32_t a, unsigned n) {
     if (a < kRegBase) {
+        const uint32_t offset = a & kRamMask;
+        if (n > kRamMask + 1 - offset) {
+            uint32_t v = 0;
+            for (unsigned i = 0; i < n; ++i) v |= ld((offset + i) & kRamMask, 1) << (8 * i);
+            return v;
+        }
+        if (g_ram_read) return g_ram_read(offset, n);
         uint32_t v = 0;
-        std::memcpy(&v, g_ram + (a & kRamMask), n);
+        std::memcpy(&v, g_ram + offset, n);
         return v;
     }
-    if (a + n <= kRegEnd && g_reg_read) return g_reg_read(a - kRegBase, n);
+    if (a < kRegEnd && n <= kRegEnd - a && g_reg_read) return g_reg_read(a - kRegBase, n);
     stop(Stop::Memory, g_pc, a);
 }
 inline void st(uint32_t a, uint32_t v, unsigned n) {
     if (a < kRegBase) {
-        std::memcpy(g_ram + (a & kRamMask), &v, n);
+        const uint32_t offset = a & kRamMask;
+        if (n > kRamMask + 1 - offset) {
+            for (unsigned i = 0; i < n; ++i) st((offset + i) & kRamMask, (v >> (8 * i)) & 0xFFu, 1);
+            return;
+        }
+        if (g_ram_write) return g_ram_write(offset, v, n);
+        std::memcpy(g_ram + offset, &v, n);
         return;
     }
-    if (a + n <= kRegEnd && g_reg_write) return g_reg_write(a - kRegBase, v, n);
+    if (a < kRegEnd && n <= kRegEnd - a && g_reg_write) return g_reg_write(a - kRegBase, v, n);
     stop(Stop::Memory, g_pc, a);
 }
 // A word load from an unaligned address gives the aligned word rotated, on this core.

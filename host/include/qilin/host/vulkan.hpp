@@ -50,6 +50,8 @@ struct Gpu {
     float max_anisotropy = 1.0f;
     // Stores and atomics in fragment shaders (the renderer's per-pixel lists), where the device has them.
     bool fragment_atomics = false;
+    // Optional: fragment coverage after early depth/stencil tests, for MSAA transparency lists.
+    bool post_depth_coverage = false;
     // Multisampling: the most samples a pixel the device renders colour,
     // depth and stencil with together (1, 2, 4, 8; every 1.3 device has 4).
     uint32_t max_samples = 1;

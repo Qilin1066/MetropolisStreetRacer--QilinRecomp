@@ -12,8 +12,8 @@ void start_interrupts();
 // An event was raised: have the next poll look.
 void interrupt_pending();
 // The vertical blank's rate, in blanks a second of guest time (60, the
-// console's); 0 or less: a blank at every service, a millisecond apart, for a
-// game that takes them as fast as it can draw. Any thread.
+// console's). A rate of zero selects the 1 ms period used by unlimited
+// mode. Any thread.
 void set_blank_rate(double hz);
 
 }  // namespace dreamcast

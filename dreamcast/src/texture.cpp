@@ -126,6 +126,40 @@ void twiddle_tables(uint32_t w, uint32_t h, uint32_t* cols, uint32_t* rows) {
     for (uint32_t y = 0; y < h; ++y) rows[y] = spread(y, 0) + (h > w ? (y / m) * m * m : 0u);
 }
 
+namespace {
+
+template <class Fetch>
+void decode_twiddled(uint32_t w, uint32_t h, uint32_t* out, Fetch fetch) {
+    uint32_t cols[kMaxSide], rows[kMaxSide];
+    twiddle_tables(w, h, cols, rows);
+    if ((w & 3u) || (h & 3u)) {
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) out[y * w + x] = fetch(cols[x] + rows[y]);
+        return;
+    }
+
+    // All 16 texels of a 4x4 Morton tile are contiguous. Decode four
+    // raster rows together, with the high bits of the input address shared.
+    const auto row = [&](uint32_t* dst, uint32_t i) {
+        dst[0] = fetch(i);
+        dst[1] = fetch(i + 2);
+        dst[2] = fetch(i + 8);
+        dst[3] = fetch(i + 10);
+    };
+    for (uint32_t y = 0; y < h; y += 4) {
+        for (uint32_t x = 0; x < w; x += 4) {
+            uint32_t* dst = out + y * w + x;
+            const uint32_t i = cols[x] + rows[y];
+            row(dst, i);
+            row(dst + w, i + 1);
+            row(dst + w * 2, i + 4);
+            row(dst + w * 3, i + 5);
+        }
+    }
+}
+
+}  // namespace
+
 uint32_t bytes(const Params& p) {
     const uint32_t fmt = format(p.tcw);
     if (fmt == kBump || fmt == 7u) unsupported(p);
@@ -158,20 +192,29 @@ void decode_level(const Params& p, const uint8_t* data, uint32_t level, uint32_t
     if (vq(p.tcw)) {
         // The codebook: 256 blocks of four 16-bit texels, in twiddled order
         // ((0,0), (0,1), (1,0), (1,1) as x, y).
-        uint32_t book[256][4];
-        for (uint32_t e = 0; e < 256; ++e)
-            for (uint32_t k = 0; k < 4; ++k) book[e][k] = texel16(fmt, rd16(data, e * 4 + k));
         if (w == 1) {  // a block's first texel
-            out[0] = book[d[0]][0];
+            out[0] = texel16(fmt, rd16(data, d[0] * 4u));
             return;
         }
         if (w > 2 * kMaxSide || h > 2 * kMaxSide) unsupported(p);
+        uint32_t book[256][4];  // two complete raster rows per entry
+        with_texel16(fmt, [&](auto conv) {
+            for (uint32_t e = 0; e < 256; ++e) {
+                const uint32_t i = e * 4;
+                book[e][0] = conv(rd16(data, i));
+                book[e][1] = conv(rd16(data, i + 2));
+                book[e][2] = conv(rd16(data, i + 1));
+                book[e][3] = conv(rd16(data, i + 3));
+            }
+        });
         uint32_t cols[kMaxSide], rows[kMaxSide];
         twiddle_tables(w / 2, h / 2, cols, rows);
         for (uint32_t y = 0; y < h; y += 2)
             for (uint32_t x = 0; x < w; x += 2) {
                 const uint32_t* b = book[d[cols[x / 2] + rows[y / 2]]];
-                out[y * w + x] = b[0], out[(y + 1) * w + x] = b[1], out[y * w + x + 1] = b[2], out[(y + 1) * w + x + 1] = b[3];
+                uint32_t* dst = out + y * w + x;
+                std::memcpy(dst, b, 2 * sizeof(uint32_t));
+                std::memcpy(dst + w, b + 2, 2 * sizeof(uint32_t));
             }
         return;
     }
@@ -179,21 +222,17 @@ void decode_level(const Params& p, const uint8_t* data, uint32_t level, uint32_t
         if (!p.palette) unsupported(p);
         const uint32_t base = palette_base(p.tcw), half = level_start(p, w) & 1u;  // a 4-bit level that starts at a high nibble
         if (w > kMaxSide || h > kMaxSide) unsupported(p);
-        uint32_t cols[kMaxSide], rows[kMaxSide];
-        twiddle_tables(w, h, cols, rows);
         // The entries this texture can use, converted once.
         uint32_t lut[256];
         const uint32_t entries = fmt == kPalette8 ? 256u : 16u;
         for (uint32_t n = 0; n < entries; ++n) lut[n] = palette_entry(p, base + n);
         if (fmt == kPalette8) {
-            for (uint32_t y = 0; y < h; ++y)
-                for (uint32_t x = 0; x < w; ++x) out[y * w + x] = lut[d[cols[x] + rows[y]]];
+            decode_twiddled(w, h, out, [&](uint32_t i) { return lut[d[i]]; });
         } else {
-            for (uint32_t y = 0; y < h; ++y)
-                for (uint32_t x = 0; x < w; ++x) {
-                    const uint32_t i = cols[x] + rows[y] + half;
-                    out[y * w + x] = lut[(d[i / 2] >> ((i & 1u) * 4)) & 15u];
-                }
+            decode_twiddled(w, h, out, [&](uint32_t i) {
+                i += half;
+                return lut[(d[i / 2] >> ((i & 1u) * 4)) & 15u];
+            });
         }
         return;
     }
@@ -209,17 +248,19 @@ void decode_level(const Params& p, const uint8_t* data, uint32_t level, uint32_t
     }
     if (twiddled(p.tcw)) {
         if (w > kMaxSide || h > kMaxSide) unsupported(p);
-        uint32_t cols[kMaxSide], rows[kMaxSide];
-        twiddle_tables(w, h, cols, rows);
         with_texel16(fmt, [&](auto conv) {
-            for (uint32_t y = 0; y < h; ++y)
-                for (uint32_t x = 0; x < w; ++x) out[y * w + x] = conv(rd16(d, cols[x] + rows[y]));
+            decode_twiddled(w, h, out, [&](uint32_t i) { return conv(rd16(d, i)); });
         });
         return;
     }
+    const uint32_t visible = std::min(w, row);
     with_texel16(fmt, [&](auto conv) {
-        for (uint32_t y = 0; y < h; ++y)
-            for (uint32_t x = 0; x < w; ++x) out[y * w + x] = x < row ? conv(rd16(d, y * row + x)) : 0u;
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint8_t* src = d + y * row * 2;
+            uint32_t* dst = out + y * w;
+            for (uint32_t x = 0; x < visible; ++x) dst[x] = conv(rd16(src, x));
+            if (visible < w) std::fill(dst + visible, dst + w, 0u);
+        }
     });
 }
 

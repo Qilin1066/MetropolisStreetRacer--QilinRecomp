@@ -24,5 +24,25 @@ int main(int argc,char** argv) {
     check("plain.gdi",gdi,true);check("plain.cue",cue,true);
     check("bom.gdi","\xEF\xBB\xBF"+gdi,true);check("bom.cue","\xEF\xBB\xBF"+cue,true);
     check("inner.gdi","\n\xEF\xBB\xBF"+gdi,false);check("inner.cue","\n\xEF\xBB\xBF"+cue,false);
+    check("far.gdi","4"+gdi.substr(1) + "4 4294967295 4 2352 one.bin 0\n",false);
+    check("bad-keyword.cue","REMARK invalid\n"+cue,false);
+    check("bad-track.cue",std::string(cue).replace(cue.find("TRACK"),5,"TRACKED"),false);
+    check("extra-track-field.cue",std::string(cue).replace(cue.find("MODE1/2352"),10,"MODE1/2352 extra"),false);
+    check("bad-quote.gdi",std::string(gdi).replace(gdi.find("one.bin"),7,"\"one.bin"),false);
+    check("large.gdi",gdi+std::string(1024*1024, '\n'),false);
+    {
+        std::ofstream shared(root/"shared.bin",std::ios::binary);
+        shared.put(11);
+        shared.seekp(2352);
+        shared.put(22);
+        shared.seekp(4703);
+        shared.put(0);
+    }
+    check("shared.gdi","3\n1 0 4 2352 shared.bin 0\n2 1 0 2352 shared.bin 2352\n3 45000 4 2352 three.bin 0\n",true);
+    if (const auto shared = qilin::GdRom::open(root/"shared.gdi")) {
+        if (shared->tracks[0].sectors != 1 || shared->tracks[1].sectors != 1) ++failed;
+        const auto track = shared->read_audio(1, 1);
+        if (!track || track->front() != 22) ++failed;
+    }
     return failed?1:0;
 }

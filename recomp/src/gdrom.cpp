@@ -1,11 +1,14 @@
 #include "gdrom.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <sstream>
+#include <set>
 #include <system_error>
 
 #include <libchdr/chd.h>
@@ -22,6 +25,8 @@ constexpr uint32_t kRawHeader = 16;  // sync (12), address (3), mode (1)
 constexpr uint32_t kIsoFirstDescriptor = 16;
 constexpr size_t kMaxFiles = 100000;
 constexpr unsigned kMaxDepth = 8;  // ISO 9660 level 1 and 2 allow 8 directory levels
+constexpr uint32_t kMaxDiscSectors = 600000;
+constexpr size_t kMaxTracks = 99;
 
 std::unexpected<std::string> fail(std::string message) { return std::unexpected(std::move(message)); }
 
@@ -32,40 +37,45 @@ std::string trim(std::string s) {
     return s.substr(i);
 }
 
-std::expected<uint32_t, std::string> number(const std::string& s, const std::string& what) {
-    if (s.empty() || s.size() > 9) return fail(what + ": \"" + s + "\" isn't a number");
-    uint32_t v = 0;
-    for (char c : s) {
-        if (c < '0' || c > '9') return fail(what + ": \"" + s + "\" isn't a number");
-        v = v * 10 + static_cast<uint32_t>(c - '0');
-    }
+template <typename UInt = uint32_t>
+std::expected<UInt, std::string> number(const std::string& s, const std::string& what) {
+    UInt v = 0;
+    const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || end != s.data() + s.size()) return fail(what + ": \"" + s + "\" isn't a number in range");
     return v;
 }
 
 std::expected<std::vector<std::string>, std::string> read_lines(const std::filesystem::path& path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) return fail("cannot open " + utf8_path(path));
+    const auto length = f.tellg();
+    if (length < 0 || length > 1024 * 1024) return fail(utf8_path(path) + ": track sheet is too large or unreadable");
+    std::string text(static_cast<size_t>(length), '\0');
+    if (!f.seekg(0) || !f.read(text.data(), static_cast<std::streamsize>(text.size())))
+        return fail("cannot read " + utf8_path(path));
+    if (text.find('\0') != std::string::npos) return fail(utf8_path(path) + ": NUL in track sheet");
+    std::istringstream contents(std::move(text));
     std::vector<std::string> lines;
-    for (std::string line; std::getline(f, line);) {
+    for (std::string line; std::getline(contents, line);) {
         if (lines.empty() && line.starts_with("\xEF\xBB\xBF")) line.erase(0, 3);
         lines.push_back(trim(std::move(line)));
     }
-    if (f.bad()) return fail("cannot read " + utf8_path(path));
     return lines;
 }
 
 // A track's size in sectors, from its file.
-std::expected<void, std::string> measure(GdTrack& t) {
+std::expected<void, std::string> measure(GdTrack& t, std::optional<uint64_t> end = std::nullopt) {
     std::error_code ec;
     const std::string name = utf8_path(t.file);
     const uint64_t bytes = std::filesystem::file_size(t.file, ec);
     if (ec) return fail("cannot open " + name);
-    if (bytes < t.file_offset) return fail(name + ": shorter than the track's offset in it");
-    const uint64_t size = bytes - t.file_offset;
+    const uint64_t limit = end.value_or(bytes);
+    if (limit > bytes || limit < t.file_offset) return fail(name + ": shorter than the track's extent in it");
+    const uint64_t size = limit - t.file_offset;
     if (size == 0 || size % t.sector_size)
         return fail(name + ": its size isn't a whole number of " + std::to_string(t.sector_size) +
                     "-byte sectors");
-    if (size / t.sector_size > 600000) return fail(name + ": larger than a GD-ROM");
+    if (size / t.sector_size > kMaxDiscSectors) return fail(name + ": larger than a GD-ROM");
     t.sectors = static_cast<uint32_t>(size / t.sector_size);
     return {};
 }
@@ -80,34 +90,36 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     std::filesystem::path file;
     for (const std::string& line : *lines) {
         if (line.empty()) continue;
-        if (line.starts_with("REM")) {
+        const std::string_view word = std::string_view(line).substr(0, line.find_first_of(" \t"));
+        if (word == "REM") {
             const std::string remark = trim(line.substr(3));
             if (remark == "SINGLE-DENSITY AREA") have_area = true, high_density = false;
             else if (remark == "HIGH-DENSITY AREA") have_area = true, high_density = true;
             continue;
         }
-        if (line.starts_with("FILE")) {
+        if (word == "FILE") {
             const size_t open = line.find('"'), close = line.rfind('"');
-            if (open == std::string::npos || close == open) return fail(where + ": FILE without a quoted name");
+            if (open == std::string::npos || close <= open + 1 || !trim(line.substr(4, open - 4)).empty())
+                return fail(where + ": FILE without a quoted name");
             if (trim(line.substr(close + 1)) != "BINARY") return fail(where + ": only BINARY files are supported");
             if (!file_used) return fail(where + ": a FILE without a TRACK");
             file = image.parent_path() / native_path(line.substr(open + 1, close - open - 1));
             file_used = false;
             continue;
         }
-        if (line.starts_with("TRACK")) {
+        if (word == "TRACK") {
             if (!have_area)
                 return fail(where + ": no \"REM SINGLE-DENSITY AREA\" / \"REM HIGH-DENSITY AREA\" remarks: "
                                     "not a Redump GD-ROM cue sheet");
             if (file_used) return fail(where + ": more than one TRACK in a FILE (Redump has one file a track)");
             std::istringstream words(line);
-            std::string keyword, num, mode;
-            words >> keyword >> num >> mode;
+            std::string keyword, num, mode, extra;
+            if (!(words >> keyword >> num >> mode) || (words >> extra)) return fail(where + ": malformed TRACK line");
             GdTrack t;
             auto n = number(num, where + ": track number");
             if (!n) return std::unexpected(n.error());
             t.number = *n;
-            if (t.number != disc.tracks.size() + 1) return fail(where + ": tracks out of order");
+            if (t.number != disc.tracks.size() + 1 || t.number > kMaxTracks) return fail(where + ": invalid track number");
             t.high_density = high_density;
             t.file = file;
             if (mode == "AUDIO") t.data = false, t.sector_size = kRawSector;
@@ -121,12 +133,12 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             else t.start = high_density ? kHighDensityStart : 0;
             if (previous && previous->high_density && !high_density)
                 return fail(where + ": single-density track after the high-density area");
+            if (uint64_t(t.start) + t.sectors > kMaxDiscSectors) return fail(where + ": track runs past the disc's end");
             disc.tracks.push_back(std::move(t));
             file_used = true;
             continue;
         }
-        if (line.starts_with("INDEX") || line.starts_with("PREGAP") || line.starts_with("POSTGAP") ||
-            line.starts_with("FLAGS") || line.starts_with("CATALOG") || line.starts_with("ISRC"))
+        if (word == "INDEX" || word == "PREGAP" || word == "POSTGAP" || word == "FLAGS" || word == "CATALOG" || word == "ISRC")
             continue;  // positions inside a track: not needed, the file holds the whole track
         return fail(where + ": unexpected line \"" + line + "\"");
     }
@@ -143,6 +155,7 @@ std::expected<GdRom, std::string> open_gdi(const std::filesystem::path& image) {
     if (lines->empty()) return fail(where + ": empty");
     auto count = number((*lines)[0], where + ": track count");
     if (!count) return std::unexpected(count.error());
+    if (*count > kMaxTracks) return fail(where + ": too many tracks for a GD-ROM");
     if (*count != lines->size() - 1) return fail(where + ": the track count doesn't match the lines that follow");
     GdRom disc;
     for (size_t i = 1; i < lines->size(); ++i) {
@@ -160,16 +173,18 @@ std::expected<GdRom, std::string> open_gdi(const std::filesystem::path& image) {
         std::string name = trim(rest.substr(0, last_space));
         const std::string offset = rest.substr(last_space + 1);
         if (name.size() >= 2 && name.front() == '"' && name.back() == '"') name = name.substr(1, name.size() - 2);
-        if (name.empty()) return fail(where + ": malformed track line \"" + line + "\"");
+        if (name.empty() || name.find('"') != std::string::npos || name.find('\0') != std::string::npos)
+            return fail(where + ": malformed track file name");
 
         GdTrack t;
         const auto n = number(num, where + ": track number");
         const auto s = number(start, where + ": track start");
         const auto ty = number(type, where + ": track type");
         const auto ss = number(sector_size, where + ": sector size");
-        const auto off = number(offset, where + ": file offset");
-        for (const auto* v : {&n, &s, &ty, &ss, &off})
+        const auto off = number<uint64_t>(offset, where + ": file offset");
+        for (const auto* v : {&n, &s, &ty, &ss})
             if (!*v) return std::unexpected(v->error());
+        if (!off) return std::unexpected(off.error());
         t.number = *n;
         if (t.number != disc.tracks.size() + 1) return fail(where + ": tracks out of order");
         t.start = *s;
@@ -180,12 +195,21 @@ std::expected<GdRom, std::string> open_gdi(const std::filesystem::path& image) {
         if (!t.data && *ss != kRawSector) return fail(where + ": audio track " + num + " isn't 2352 bytes a sector");
         t.sector_size = *ss;
         t.file_offset = *off;
-        t.file = image.parent_path() / native_path(name);
+        t.file = (image.parent_path() / native_path(name)).lexically_normal();
         t.high_density = t.start >= kHighDensityStart;
-        if (auto ok = measure(t); !ok) return std::unexpected(ok.error());
-        if (!disc.tracks.empty() && t.start < disc.tracks.back().end())
-            return fail(where + ": track " + num + " starts before the track before it ends");
         disc.tracks.push_back(std::move(t));
+    }
+    for (size_t i = 0; i < disc.tracks.size(); ++i) {
+        GdTrack& track = disc.tracks[i];
+        std::optional<uint64_t> end;
+        for (const GdTrack& other : disc.tracks)
+            if (other.file == track.file && other.file_offset > track.file_offset && (!end || other.file_offset < *end))
+                end = other.file_offset;
+        if (auto ok = measure(track, end); !ok) return std::unexpected(ok.error());
+        if (uint64_t(track.start) + track.sectors > kMaxDiscSectors)
+            return fail(where + ": track " + std::to_string(track.number) + " runs past the disc's end");
+        if (i && track.start < disc.tracks[i - 1].end())
+            return fail(where + ": track " + std::to_string(track.number) + " overlaps the previous track");
     }
     return disc;
 }
@@ -288,7 +312,8 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
             }
             break;
         }
-        meta[std::min<size_t>(length, sizeof meta - 1)] = 0;
+        if (i >= kMaxTracks || length >= sizeof meta) return fail(name + ": too many tracks or oversized track metadata");
+        meta[length] = 0;
         unsigned n = 0, frames = 0, pad = 0, pregap = 0, postgap = 0;
         char type[32] = {}, subtype[32] = {}, pgtype[32] = {}, pgsub[32] = {};
         if (std::sscanf(meta, "TRACK:%u TYPE:%31s SUBTYPE:%31s FRAMES:%u PAD:%u PREGAP:%u PGTYPE:%31s PGSUB:%31s POSTGAP:%u", &n, type, subtype,
@@ -302,13 +327,16 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
         else if (kind == "MODE1") t.data = true, t.sector_size = kSectorData;
         else if (kind == "MODE1_RAW") t.data = true, t.sector_size = kRawSector;
         else return fail(name + ": track " + std::to_string(n) + " is " + type + ", which is not supported");
-        if (frames == 0 || frames > 600000) return fail(name + ": track " + std::to_string(n) + " has " + std::to_string(frames) + " frames");
+        if (frames == 0 || frames > kMaxDiscSectors) return fail(name + ": track " + std::to_string(n) + " has " + std::to_string(frames) + " frames");
         t.high_density = n >= 3;
         if (n == 3) next = kHighDensityStart;
         // A pregap is either in the track's frames ('V' types) or not stored.
         const bool stored = pgtype[0] == 'V';
         if (stored && pregap >= frames) return fail(name + ": track " + std::to_string(n) + "'s pregap is longer than it");
-        t.start = next + (stored ? 0 : pregap);
+        const uint64_t start = uint64_t(next) + (stored ? 0 : pregap);
+        if (start + frames + postgap > kMaxDiscSectors || frame > UINT32_MAX)
+            return fail(name + ": track " + std::to_string(n) + " runs past the disc's end");
+        t.start = static_cast<uint32_t>(start);
         t.sectors = frames;
         t.chd_frame = static_cast<uint32_t>(frame);
         frame += uint64_t{frames} + pad;
@@ -332,14 +360,12 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
     for (size_t i = 1; i < disc.tracks.size(); ++i) {
         const GdTrack& a = disc.tracks[i - 1];
         const GdTrack& b = disc.tracks[i];
-        if (a.high_density == b.high_density && b.start < a.end())
+        if (b.start < a.end())
             return fail(name + ": tracks " + std::to_string(a.number) + " and " + std::to_string(b.number) + " overlap");
-        if (b.end() > 600000) return fail(name + ": track " + std::to_string(b.number) + " runs past a GD-ROM's end");
+        if (b.end() > kMaxDiscSectors) return fail(name + ": track " + std::to_string(b.number) + " runs past a GD-ROM's end");
     }
     return disc;
 }
-
-unsigned from_bcd(uint8_t b) { return (b >> 4) * 10u + (b & 15u); }
 
 // One directory record of an ISO 9660 directory.
 struct Record {
@@ -369,6 +395,7 @@ std::expected<void, std::string> walk(const GdRom& disc, uint32_t sector, uint32
     std::vector<uint8_t> dir(size);
     if (auto ok = disc.read(sector, size / kSectorData, dir); !ok) return std::unexpected(ok.error());
     std::vector<Record> subdirectories;
+    std::set<std::string, std::less<>> names;
     for (size_t pos = 0; pos < dir.size();) {
         const size_t length = dir[pos];
         if (length == 0) {  // records don't cross sectors: the rest of this one is padding
@@ -392,6 +419,10 @@ std::expected<void, std::string> walk(const GdRom& disc, uint32_t sector, uint32
         if (const size_t semi = rec.name.find(';'); semi != std::string::npos) rec.name.resize(semi);
         if (!rec.directory && rec.name.ends_with('.')) rec.name.pop_back();
         if (!safe_name(rec.name)) return fail("ISO 9660: a name in \"" + prefix + "\" isn't usable as a file name");
+        std::string folded = rec.name;
+        for (char& c : folded)
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        if (!names.insert(std::move(folded)).second) return fail("ISO 9660: duplicate name " + prefix + rec.name);
         if (rec.directory) {
             subdirectories.push_back(std::move(rec));
         } else {
@@ -432,6 +463,7 @@ std::expected<GdRom, std::string> GdRom::open(const std::filesystem::path& image
         return fail(where + ": track 3 isn't a data track at sector 45000: not a GD-ROM");
     if (disc->tracks[0].high_density || disc->tracks[1].high_density)
         return fail(where + ": tracks 1 and 2 aren't the single-density area: not a GD-ROM");
+    if (disc->tracks[1].end() > first.start) return fail(where + ": density areas overlap");
     return disc;
 }
 
@@ -439,6 +471,27 @@ namespace {
 // Positions `r` at sector `s` of the track holding it, opening the track's file only when it is
 // another file and seeking only when the read isn't of the next sector.
 enum class Seek { ok, nowhere, wrong_kind, cannot_open };
+const GdTrack* track_at(const std::vector<GdTrack>& tracks, uint64_t sector) {
+    const auto after = std::upper_bound(tracks.begin(), tracks.end(), sector,
+        [](uint64_t s, const GdTrack& track) { return s < track.start; });
+    if (after == tracks.begin()) return nullptr;
+    const GdTrack& track = *std::prev(after);
+    return sector < uint64_t(track.start) + track.sectors ? &track : nullptr;
+}
+
+std::expected<void, std::string> check_range(const GdRom& disc, uint32_t sector, uint32_t count, bool data) {
+    const uint64_t end = uint64_t(sector) + count;
+    if (end > (uint64_t{1} << 32)) return fail("read crosses the sector address space");
+    for (uint64_t at = sector; at < end;) {
+        const GdTrack* track = track_at(disc.tracks, at);
+        if (!track) return fail("sector " + std::to_string(at) + " is not on the disc");
+        if (track->data != data)
+            return fail("sector " + std::to_string(at) + " is in " + (track->data ? "data" : "audio") +
+                        " track " + std::to_string(track->number));
+        at = std::min(end, uint64_t(track->start) + track->sectors);
+    }
+    return {};
+}
 // A .chd's reader opens the image once and reads it by frame (read_stored).
 Seek seek(const GdRom& disc, GdReader& r, uint32_t s, bool data) {
     const std::vector<GdTrack>& tracks = disc.tracks;
@@ -497,7 +550,20 @@ std::string source(const GdRom& disc, const GdReader& r) {
     return r.track < disc.tracks.size() ? utf8_path(disc.tracks[r.track].file.filename()) : std::string("the image");
 }
 
-// Sector `s` as stored (its track's sector_size bytes) into `out`, from where seek put `r`.
+// The reader already points at s and the run stays within this file track.
+std::expected<void, std::string> read_file_sectors(const GdRom& disc, GdReader& reader, uint32_t s, uint32_t count, uint8_t* out) {
+    const auto bytes = static_cast<std::streamsize>(uint64_t{count} * disc.tracks[reader.track].sector_size);
+    reader.file.read(reinterpret_cast<char*>(out), bytes);
+    if (!reader.file) {
+        const std::string file = source(disc, reader);
+        reader.close();
+        return fail("cannot read sectors starting at " + std::to_string(s) + " from " + file);
+    }
+    reader.next = s + count;
+    return {};
+}
+
+// Sector s as stored (its track's sector_size bytes) into out, from where seek put r.
 std::expected<void, std::string> read_stored(const GdRom& disc, GdReader& r, uint32_t s, uint8_t* out) {
     const GdTrack& t = disc.tracks[r.track];
     if (r.chd) {
@@ -507,38 +573,21 @@ std::expected<void, std::string> read_stored(const GdRom& disc, GdReader& r, uin
         }
         return {};
     }
-    r.file.read(reinterpret_cast<char*>(out), t.sector_size);
-    if (!r.file) {
-        const std::string file = source(disc, r);
-        r.close();
-        return fail("cannot read sector " + std::to_string(s) + " from " + file);
-    }
-    r.next = s + 1;
-    return {};
+    return read_file_sectors(disc, r, s, 1, out);
 }
 }  // namespace
 
 std::expected<std::vector<int16_t>, std::string> GdRom::read_audio(uint32_t sector, uint32_t count) const {
     // Validate the whole request before reserving samples: guest counts can be malformed.
-    const uint64_t end = uint64_t(sector) + count;
-    if (end > (uint64_t{1} << 32)) return fail("audio read crosses the sector address space");
-    for (uint64_t at = sector; at < end;) {
-        const GdTrack* track = nullptr;
-        for (const auto& candidate : tracks)
-            if (at >= candidate.start && at < uint64_t(candidate.start) + candidate.sectors) track = &candidate;
-        if (!track) return fail("sector " + std::to_string(at) + " is not on the disc");
-        if (track->data) return fail("sector " + std::to_string(at) + " is in data track " + std::to_string(track->number));
-        at = std::min(end, uint64_t(track->start) + track->sectors);
-    }
+    if (auto range = check_range(*this, sector, count, false); !range) return std::unexpected(range.error());
     std::vector<int16_t> out;
     out.reserve(size_t{count} * (kRawSector / 2));
     uint8_t raw[kRawSector];
     for (uint32_t n = 0; n < count; ++n, ++sector) {
-        const std::string name = "sector " + std::to_string(sector);
         switch (seek(*this, audio_, sector, false)) {
         case Seek::ok: break;
-        case Seek::nowhere: return fail(name + " is not on the disc");
-        case Seek::wrong_kind: return fail(name + " is in data track " + std::to_string(track_number(tracks, sector)));
+        case Seek::nowhere: return fail("sector " + std::to_string(sector) + " is not on the disc");
+        case Seek::wrong_kind: return fail("sector " + std::to_string(sector) + " is in data track " + std::to_string(track_number(tracks, sector)));
         case Seek::cannot_open: {
             const std::string file = chd.empty() ? utf8_path(tracks[audio_.track].file) : utf8_path(chd);
             audio_.close();
@@ -557,8 +606,11 @@ std::expected<std::vector<int16_t>, std::string> GdRom::read_audio(uint32_t sect
 
 std::expected<void, std::string> GdRom::read(uint32_t sector, uint32_t count, std::span<uint8_t> out) const {
     if (out.size() != uint64_t(count) * kSectorData) return fail("GdRom::read: buffer size doesn't match the count");
-    uint8_t raw[kRawSector];
-    for (uint32_t i = 0; i < count; ++i) {
+    if (count > 1)
+        if (auto range = check_range(*this, sector, count, true); !range) return std::unexpected(range.error());
+    constexpr uint32_t kRawBatch = 16;
+    uint8_t raw[kRawBatch * kRawSector];
+    for (uint32_t i = 0; i < count;) {
         const uint32_t s = sector + i;
         switch (seek(*this, data_, s, true)) {
         case Seek::ok: break;
@@ -573,26 +625,27 @@ std::expected<void, std::string> GdRom::read(uint32_t sector, uint32_t count, st
         }
         const GdTrack& track = tracks[data_.track];
         uint8_t* dest = out.data() + size_t(i) * kSectorData;
-        if (track.sector_size == kSectorData) {
-            if (auto ok = read_stored(*this, data_, s, dest); !ok) return std::unexpected(ok.error());
-            continue;
+        // CHD's reader already caches an entire hunk. For track files,
+        // read contiguous sectors in one call and keep raw validation per sector.
+        uint32_t run = data_.chd ? 1u : std::min(count - i, track.end() - s);
+        if (track.sector_size != kSectorData) run = std::min(run, kRawBatch);
+        uint8_t* const stored = track.sector_size == kSectorData ? dest : raw;
+        const auto ok = data_.chd ? read_stored(*this, data_, s, stored) : read_file_sectors(*this, data_, s, run, stored);
+        if (!ok) return std::unexpected(ok.error());
+        if (stored == raw) {
+            for (uint32_t k = 0; k < run; ++k) {
+                const uint8_t* block = raw + size_t{k} * kRawSector;
+                const auto address = header_address(block);
+                if (block[15] != 1 || address != s + k) {
+                    const std::string name = "sector " + std::to_string(s + k) + " (track " + std::to_string(track.number) + ")";
+                    data_.close();
+                    if (!address || block[15] != 1) return fail(name + " has an invalid Mode 1 sector header");
+                    return fail(name + " carries the address of sector " + std::to_string(*address));
+                }
+                std::memcpy(dest + size_t{k} * kSectorData, block + kRawHeader, kSectorData);
+            }
         }
-        if (auto ok = read_stored(*this, data_, s, raw); !ok) return std::unexpected(ok.error());
-        // A raw sector says what it is and where it is: check both,
-        // which also proves the track layout worked out above.
-        static constexpr uint8_t kSync[12] = {0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0};
-        const std::string name = "sector " + std::to_string(s) + " (track " + std::to_string(track.number) + ")";
-        std::string wrong;
-        if (std::memcmp(raw, kSync, sizeof kSync) != 0) wrong = name + " has no sync pattern";
-        else if (raw[15] != 1) wrong = name + " isn't a Mode 1 sector";
-        else if (const uint32_t address = (from_bcd(raw[12]) * 60 + from_bcd(raw[13])) * 75 + from_bcd(raw[14]); address != s + 150)
-            wrong = name + " carries the address of sector " + std::to_string(int64_t(address) - 150) +
-                    ": the image's track layout isn't what it says";
-        if (!wrong.empty()) {
-            data_.close();
-            return fail(wrong);
-        }
-        std::memcpy(dest, raw + kRawHeader, kSectorData);
+        i += run;
     }
     return {};
 }
@@ -623,6 +676,8 @@ std::expected<std::vector<GdFile>, std::string> GdRom::files() const {
 
 std::expected<std::vector<uint8_t>, std::string> GdRom::read_file(const GdFile& file) const {
     const auto sectors = static_cast<uint32_t>((uint64_t(file.size) + kSectorData - 1) / kSectorData);
+    if (auto range = check_range(*this, file.sector, sectors, true); !range)
+        return fail(range.error() + " (" + file.path + ")");
     std::vector<uint8_t> data(size_t(sectors) * kSectorData);
     if (sectors)
         if (auto ok = read(file.sector, sectors, data); !ok) return std::unexpected(ok.error() + " (" + file.path + ")");

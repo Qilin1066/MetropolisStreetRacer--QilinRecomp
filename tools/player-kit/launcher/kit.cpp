@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
+#include <limits>
 #include <mutex>
 #if defined(_WIN32)
 #include <process.h>
@@ -92,6 +93,7 @@ std::expected<std::vector<std::string>, std::string> expand_command(const Kit& k
         if (!expanded) return std::unexpected(expanded.error());
         out.push_back(std::move(*expanded));
     }
+    if (out.front().empty()) return std::unexpected("the command's executable is empty");
     return out;
 }
 
@@ -111,8 +113,9 @@ std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::pat
         k.top = k.top.parent_path().parent_path();
         k.kit = k.top / "Contents" / "Resources" / "kit";
     }
-    const auto about_text = read_file(k.kit / "game.txt");
-    if (!about_text) return std::unexpected(std::string("This download has no kit/game.txt. Unpack the whole download, then start Play from its folder."));
+    const auto about_text = read_file(k.kit / "game.txt", 1024 * 1024);
+    if (!about_text) return std::unexpected("Couldn't read kit/game.txt (" + about_text.error() + "). Unpack the download again.");
+    if (about_text->find('\0') != std::string::npos) return bad_kit("contains a NUL byte");
     k.about = parse_settings(*about_text);
     const auto has = [&](std::string_view key) { return k.about.find(key) != k.about.end(); };
     const auto get = [&](std::string_view key, std::string_view fallback = {}) {
@@ -132,6 +135,7 @@ std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::pat
     k.release_asset_prefix = get("release_asset_prefix", k.package + "-");
     k.compiler_path = get("compiler", "toolchain/bin/x86_64-w64-mingw32-clang++.exe");
     k.compiler_args = split_flags(get("compiler_args"), "");
+    if (k.compiler_path.empty()) return bad_kit("has an empty compiler path");
     if (!plain_name(k.game) || k.title.empty() || !plain_name(k.exe) || k.build.empty())
         return bad_kit("is incomplete (it needs game, title, exe and build)");
 
@@ -164,7 +168,7 @@ std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::pat
             const std::string_view n = std::string_view(key).substr(5);
             int number = 0;
             const auto [p, ec] = std::from_chars(n.data(), n.data() + n.size(), number);
-            if (ec != std::errc{} || p != n.data() + n.size() || number < 1 || number > kMaxSteps)
+            if (ec != std::errc{} || p != n.data() + n.size() || number < 1 || number > kMaxSteps || n != std::to_string(number))
                 return bad_kit("has " + key + " (steps are step.1 to step." + std::to_string(kMaxSteps) + ")");
         }
     if (k.steps.empty()) k.steps.push_back(std::string(kDefaultStep));
@@ -204,9 +208,11 @@ std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::pat
                                     {"cache_mb", &k.cache_mb}})
         if (!number(key, *into)) return bad_kit("says " + std::string(key) + " = " + get(key) + " (a number of megabytes)");
 
-    const auto version = read_file(k.kit / "VERSION");
+    const auto version = read_file(k.kit / "VERSION", 1024);
     if (!version) return std::unexpected(std::string("This download has no kit/VERSION. Unpack the download again."));
     k.version = std::string(trim(*version));
+    if (k.version.empty() || k.version.find_first_of("\r\n") != std::string::npos || k.version.find('\0') != std::string::npos)
+        return std::unexpected("This download's kit/VERSION must contain one nonempty line.");
 
     if (!user.empty()) {
         k.user = user;
@@ -232,15 +238,23 @@ std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::pat
 }
 
 std::expected<std::string, std::string> read_file(const fs::path& path) {
+    return read_file(path, std::numeric_limits<size_t>::max());
+}
+
+std::expected<std::string, std::string> read_file(const fs::path& path, size_t limit) {
     std::error_code ec;
     if (!fs::is_regular_file(path, ec)) return std::unexpected("can't open " + show(path));
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::unexpected("can't open " + show(path));
     std::string text;
     char buffer[8192];
-    while (f.read(buffer, sizeof buffer)) text.append(buffer, sizeof buffer);
+    do {
+        f.read(buffer, sizeof buffer);
+        const auto count = static_cast<size_t>(f.gcount());
+        if (count > limit - text.size()) return std::unexpected(show(path) + " exceeds the size limit");
+        text.append(buffer, count);
+    } while (f);
     if (f.bad() || !f.eof()) return std::unexpected("can't read " + show(path));
-    text.append(buffer, static_cast<std::size_t>(f.gcount()));
     return text;
 }
 
@@ -302,9 +316,17 @@ std::expected<std::string, std::string> sha256_file(const fs::path& path) {
 
 std::string tail(const fs::path& path, int lines) {
     if (lines <= 0) return {};
-    const auto text = read_file(path);
-    if (!text) return {};
-    std::string_view s = trim(*text);
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) return {};
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    const auto length = f.tellg();
+    if (length < 0) return {};
+    const auto bytes = std::min<std::streamoff>(static_cast<std::streamoff>(length), 256 * 1024);
+    const auto first = length - bytes;
+    std::string text(static_cast<size_t>(bytes), '\0');
+    if (!f.seekg(first) || !f.read(text.data(), static_cast<std::streamsize>(text.size()))) return {};
+    std::string_view s = text;
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.remove_suffix(1);
     std::size_t at = s.size();
     for (int n = 0; n < lines && at > 0; ++n) {
         const std::size_t nl = s.rfind('\n', at - 1);
@@ -314,7 +336,7 @@ std::string tail(const fs::path& path, int lines) {
         }
         at = nl;
     }
-    if (at > 0) ++at;  // past the newline
+    if (at < s.size() && s[at] == '\n') ++at;
     std::string out(s.substr(at));
     std::erase(out, '\r');
     return out;

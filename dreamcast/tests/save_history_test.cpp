@@ -120,6 +120,11 @@ int main() {
     const auto before = read(card);
     const auto broken = dir / "save-backups" / "memory_card_a1.bin.history" / "99999999999999999999-000000.bak";
     write(broken, "truncated");
+    check(dreamcast::backup_save(dir, "memory_card_a1.bin", error), "a backup can be made beside a damaged snapshot");
+    size_t good_cards = 0;
+    for (const auto& entry : dreamcast::save_backups(dir))
+        if (entry.label.starts_with("Memory card / ")) ++good_cards;
+    check(good_cards == 5, "a damaged snapshot doesn't use one of the five usable backup slots");
     check(!dreamcast::request_save_restore(dir, broken, error) && read(card) == before,
           "truncated backup cannot replace the working memory card");
     write(dir / "restore-save.txt", "memory_card_a1.bin.history/" + broken.filename().string() + "\n");

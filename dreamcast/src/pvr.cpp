@@ -18,6 +18,7 @@
 #include "sh4.hpp"
 #include "ta.hpp"
 #include "video.hpp"
+#include "vram_layout.hpp"
 
 namespace dreamcast {
 
@@ -64,6 +65,12 @@ uint32_t read(uint32_t a, unsigned n) {
 void vram_block(uint32_t a, const uint8_t* data, unsigned n);
 uint32_t vram_read(uint32_t a, unsigned n);
 
+bool main_dma_span(uint32_t address, uint32_t bytes) {
+    const uint32_t physical = address & 0x1FFFFFFFu;
+    return (physical & 3u) == 0 && physical >= 0x0C000000u && physical < 0x10000000u
+        && bytes <= 0x10000000u - physical;
+}
+
 // The tile accelerator's texture path, 0x11000000-0x11FFFFFF (and through
 // channel 2's DMA): the lower half goes to video memory by the path LMMODE0
 // (0x005F6884) chooses, the upper half by LMMODE1 (0x005F6888); 0 is the
@@ -95,7 +102,7 @@ constexpr uint32_t kC2Dstat = 0x005F6800u, kC2Dlen = 0x005F6804u, kC2Dst = 0x005
 void dma_to_chip() {
     const Dma2 ch = dma_channel2();
     const uint32_t to = reg(kC2Dstat), bytes = reg(kC2Dlen);
-    if (ch.chcr != 0x12C1u || !(ch.dmaor & 1u) || bytes == 0 || bytes % 32 || ch.dmatcr * 32 != bytes)
+    if (ch.chcr != 0x12C1u || !(ch.dmaor & 1u) || bytes == 0 || bytes % 32 || ch.dmatcr != bytes / 32 || !main_dma_span(ch.sar, bytes))
         throw rt::Stop{rt::Stop::Unsupported, 0, ch.chcr};
     // Where it goes: 0x10000000-0x10FFFFFF the tile accelerator (its
     // parameter stream, then the YUV converter), 0x11000000-0x11FFFFFF
@@ -104,12 +111,13 @@ void dma_to_chip() {
     const bool to_ta = area == 0, to_texture = (area & 0x03000000u) == 0x01000000u;
     if (!to_ta && !to_texture) throw rt::Stop{rt::Stop::Unsupported, 0, to};
     uint8_t block[32];
-    const uint8_t* from = rt::ram_range(ch.sar, bytes);  // the source as host memory, when it is all RAM
+    const uint32_t source = 0xA0000000u | (ch.sar & 0x1FFFFFFFu);
+    const uint8_t* from = rt::ram_range(source, bytes);  // the source as host memory, when it is all RAM
     for (uint32_t k = 0; k < bytes; k += 32) {
         const uint8_t* b = from ? from + k : block;
         if (!from)
             for (uint32_t i = 0; i < 32; i += 4) {
-                const uint32_t w = rt::ld32(ch.sar + k + i);
+                const uint32_t w = rt::ld32(source + k + i);
                 std::memcpy(block + i, &w, 4);
             }
         if (to_ta) ta::feed(b, 32);
@@ -131,18 +139,24 @@ constexpr uint32_t kPdstap = 0x005F7C00u, kPdstar = 0x005F7C04u, kPdlen = 0x005F
 void pvr_dma() {
     const uint32_t to = reg(kPdstap), ram = reg(kPdstar), bytes = reg(kPdlen);
     const bool from_vram = reg(kPddir) & 1u;
-    if (!(reg(kPden) & 1u) || (reg(kPdtsel) & 1u) || bytes == 0 || bytes % 32 || (to & 0x1C000000u) != 0x04000000u)
+    const uint32_t vram = to & 0x1FFFFFFFu;
+    if (!(reg(kPden) & 1u) || (reg(kPdtsel) & 1u) || bytes == 0 || bytes % 32 || (vram & 3u)
+        || vram < 0x04000000u || vram >= 0x08000000u || bytes > 0x08000000u - vram)
         throw rt::Stop{rt::Stop::Unsupported, 0, to};
-    if (!rt::in_ram(0xA0000000u | (ram & 0x1FFFFFFFu)) || !rt::in_ram(0xA0000000u | ((ram + bytes - 1) & 0x1FFFFFFFu)))
-        throw rt::Stop{rt::Stop::Unsupported, 0, ram};
-    uint8_t* mem = rt::g_mem + (0x8C000000u | (ram & 0x00FFFFFFu));
-    if (from_vram)
-        for (uint32_t k = 0; k < bytes; k += 4) {
-            const uint32_t w = vram_read(to + k, 4);
-            std::memcpy(mem + k, &w, 4);
-        }
-    else
+    if (!main_dma_span(ram, bytes)) throw rt::Stop{rt::Stop::Unsupported, 0, ram};
+    const uint32_t address = 0xA0000000u | (ram & 0x1FFFFFFFu);
+    if (from_vram) {
+        for (uint32_t k = 0; k < bytes; k += 4) rt::st32(address + k, vram_read(to + k, 4));
+    } else if (const uint8_t* mem = rt::ram_range(address, bytes)) {
         vram_block(to, mem, bytes);
+    } else {
+        // Main RAM repeats every 16 MB. Preserve checked accesses and split
+        // transfers crossing a mirror boundary into the bus's native words.
+        for (uint32_t k = 0; k < bytes; k += 4) {
+            const uint32_t word = rt::ld32(address + k);
+            vram_block(to + k, reinterpret_cast<const uint8_t*>(&word), 4);
+        }
+    }
     reg(kPdst) = 0;
     raise_event(11);
 }
@@ -159,14 +173,15 @@ void g2_dma(uint32_t base) {
     const uint32_t g2 = reg(base), ram = reg(base + 4), len = reg(base + 8);
     const uint32_t bytes = len & 0x7FFFFFFFu;
     const bool to_ram = reg(base + 0x0C) & 1u;
-    if (!(reg(base + 0x14) & 1u) || bytes == 0 || bytes % 32 || (g2 & 0x1FFFFFFFu) < 0x00700000u ||
-        (g2 & 0x1FFFFFFFu) + bytes > 0x01000000u) {
+    const uint32_t chip = g2 & 0x1FFFFFFFu;
+    const bool in_registers = chip >= 0x00700000u && chip < 0x00710000u && bytes <= 0x00710000u - chip;
+    const bool in_sound_ram = chip >= 0x00800000u && chip < 0x00A00000u && bytes <= 0x00A00000u - chip;
+    if (!(reg(base + 0x14) & 1u) || bytes == 0 || bytes % 32 || (chip & 3u) || (!in_registers && !in_sound_ram)) {
         std::fprintf(stderr, "G2 DMA %u: STAG %08X STAR %08X LEN %08X DIR %u TSEL %u EN %u: a transfer the port doesn't do\n",
                 (base - kG2Lo) / 0x20u, g2, ram, len, reg(base + 0x0C), reg(base + 0x10), reg(base + 0x14));
         throw rt::Stop{rt::Stop::Unsupported, 0, g2};
     }
-    if (!rt::in_ram(0xA0000000u | (ram & 0x1FFFFFFFu)) || !rt::in_ram(0xA0000000u | ((ram + bytes - 1) & 0x1FFFFFFFu)))
-        throw rt::Stop{rt::Stop::Unsupported, 0, ram};
+    if (!main_dma_span(ram, bytes)) throw rt::Stop{rt::Stop::Unsupported, 0, ram};
     const uint32_t from = 0xA0000000u | ((to_ram ? g2 : ram) & 0x1FFFFFFFu);
     const uint32_t dest = 0xA0000000u | ((to_ram ? ram : g2) & 0x1FFFFFFFu);
     // From RAM (sound samples, the driver): one block to the sound chip's memory, which takes
@@ -210,6 +225,13 @@ void write(uint32_t a, uint32_t v, unsigned n) {
     case kStatusExternal: external_status() &= ~v; return;  // what was raised meanwhile, then the acknowledgement
     case kStatusNormal:
     case kStatusError: reg(a) &= ~v; return;
+    case 0x005F6920u: case 0x005F6924u: case 0x005F6928u:
+    case 0x005F6930u: case 0x005F6934u: case 0x005F6938u:
+        if (reg(a) != v) {
+            reg(a) = v;
+            interrupt_pending();  // an already latched event may now be enabled
+        }
+        return;
     default: reg(a) = v; return;
     }
 }
@@ -218,12 +240,12 @@ void write(uint32_t a, uint32_t v, unsigned n) {
 // 0x07000000) has the banks one after the other; the 64-bit view
 // (0x04000000, and 0x06000000), which the texture hardware reads, has them
 // interleaved every 4 bytes. Kept in the 32-bit view's order.
-uint8_t g_vram[8u << 20];
+uint8_t g_vram[vram_layout::total_bytes];
 uint32_t vram_offset(uint32_t a, unsigned n) {
     const uint32_t off = a & 0x007FFFFFu;
     uint32_t linear;
     if (a & 0x01000000u) linear = off;  // the 32-bit view
-    else linear = ((off & 4u) << 20) | ((off >> 1) & 0x003FFFFCu) | (off & 3u);  // the 64-bit view
+    else linear = vram_layout::linear_offset(off);
     if ((linear & 0x3FFFFFu) + n > 0x400000u && !(a & 0x01000000u)) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     if (linear + n > sizeof g_vram) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     return linear;
@@ -233,21 +255,37 @@ uint32_t vram_read(uint32_t a, unsigned n) {
     std::memcpy(&v, g_vram + vram_offset(a, n), n);
     return v;
 }
-// When each 4 KB page was last written (vram64_generation).
-constexpr uint32_t kPageShift = 12;
-uint64_t g_page_written[sizeof g_vram >> kPageShift];
+vram_layout::WriteGenerations g_vram_generations;
 uint64_t g_writes = 0;
+
 void vram_write(uint32_t a, uint32_t v, unsigned n) {
     const uint32_t at = vram_offset(a, n);
     std::memcpy(g_vram + at, &v, n);
-    g_page_written[at >> kPageShift] = ++g_writes;
-}
-void vram_block(uint32_t a, const uint8_t* data, unsigned n) {
     ++g_writes;
-    for (unsigned k = 0; k < n; k += 4) {
-        const uint32_t at = vram_offset(a + k, 4);
-        std::memcpy(g_vram + at, data + k, 4);
-        g_page_written[at >> kPageShift] = g_writes;
+    g_vram_generations.mark(at, n, g_writes);
+}
+
+void vram_block(uint32_t a, const uint8_t* data, unsigned n) {
+    if ((a & 3u) || (n & 3u)) throw rt::Stop{rt::Stop::Unsupported, 0, a};
+    ++g_writes;
+    for (unsigned k = 0; k < n;) {
+        const uint32_t address = a + k;
+        const uint32_t at = vram_offset(address, 4);
+        if ((address & 0x01000007u) == 0 && n - k >= 8) {
+            const uint32_t offset = address & (vram_layout::total_bytes - 1);
+            const uint32_t pairs = std::min(n - k, vram_layout::total_bytes - offset) / 8;
+            const uint32_t other = at + vram_layout::bank_bytes;
+            vram_layout::scatter_pairs(data + k, g_vram + at, g_vram + other, pairs);
+            g_vram_generations.mark(at, pairs * 4, g_writes);
+            g_vram_generations.mark(other, pairs * 4, g_writes);
+            k += pairs * 8;
+        } else {
+            const uint32_t run = (address & 0x01000000u)
+                ? std::min(n - k, vram_layout::total_bytes - at) : 4u;
+            std::memcpy(g_vram + at, data + k, run);
+            g_vram_generations.mark(at, run, g_writes);
+            k += run;
+        }
     }
 }
 
@@ -271,26 +309,11 @@ const uint8_t* vram() { return g_vram; }
 // as on the console.
 void vram64_read(uint32_t offset, uint8_t* out, uint32_t n) {
     if (offset >= sizeof g_vram || n > sizeof g_vram) throw rt::Stop{rt::Stop::Unsupported, 0, offset};
-    // Four bytes at a time: each aligned four of the 64-bit view are together in one bank.
-    for (uint32_t k = 0; k < n;) {
-        const uint32_t off = (offset + k) & (sizeof g_vram - 1);
-        const uint32_t run = std::min(4u - (off & 3u), n - k);
-        std::memcpy(out + k, g_vram + (((off & 4u) << 20) | ((off >> 1) & 0x003FFFFCu) | (off & 3u)), run);
-        k += run;
-    }
+    vram_layout::read(g_vram, offset, out, n);
 }
 uint64_t vram64_generation(uint32_t offset, uint32_t n) {
     if (offset >= sizeof g_vram || n > sizeof g_vram) throw rt::Stop{rt::Stop::Unsupported, 0, offset};
-    if (n > sizeof g_vram - offset) {  // wraps (vram64_read)
-        const uint32_t first_part = static_cast<uint32_t>(sizeof g_vram) - offset;
-        return std::max(vram64_generation(offset, first_part), vram64_generation(0, n - first_part));
-    }
-    // The range is half as long in each bank.
-    const uint32_t first = (offset >> 1) >> kPageShift, last = ((offset + n + 7u) >> 1) >> kPageShift;
-    constexpr uint32_t kBankPages = (4u << 20) >> kPageShift;
-    uint64_t newest = 0;
-    for (uint32_t p = first; p <= last && p < kBankPages; ++p) newest = std::max({newest, g_page_written[p], g_page_written[kBankPages + p]});
-    return newest;
+    return g_vram_generations.interleaved(offset, n);
 }
 
 uint32_t pvr_register(uint32_t a) {

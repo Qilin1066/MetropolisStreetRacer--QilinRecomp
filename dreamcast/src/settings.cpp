@@ -375,7 +375,6 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         if (c == kControlCount)
             return fail("'" + name + "' isn't a control (a b x y start up down left right stick_up stick_down stick_left stick_right l r), rumble, rumble_strength, volume mute_unfocused or sound_device");
         if (seen[c]) return fail("'" + name + "' is set twice");
-        seen[c] = true;
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
         std::istringstream items(value);
         for (std::string item; std::getline(items, item, ',');) {
@@ -386,6 +385,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             list.push_back(b);
         }
         s.controls[c] = std::move(list);
+        seen[c] = true;
         return true;
       };
         if (!one()) {
@@ -504,8 +504,8 @@ std::string settings_text(const Settings& s) {
         "mute_unfocused = " + b(s.mute_unfocused) + "\n"
         "# The playback device, by name (empty: the system's default, followed when it changes), from the next start.\n"
         "sound_device = " + q(s.sound_device) + "\n"
-        "# The Dreamcast controller on port A. A gamepad's left stick and triggers work its stick and triggers\n"
-        "# in full; the inputs below press its buttons, its stick all the way or its triggers all the way in.\n"
+        "# The Dreamcast controller on port A. A gamepad's left stick and triggers are analogue.\n"
+        "# Binding Pad LT or Pad RT to a Dreamcast trigger routes its full range there. Digital bindings press all the way.\n"
         "# Each control takes a list of inputs, separated by commas; an empty list leaves it unused. The\n"
         "# settings menu's Controls page sets them by pressing them.\n"
         "#   pad:<button>  a gamepad's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back Guide\n"

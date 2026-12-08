@@ -38,9 +38,9 @@ exception or stops elsewhere), or the original finishes and the lifted code
 doesn't, that is a failure.
 
 Floating point. The harness is built with QILIN_REFERENCE_QEMU, which gives
-the lifted code QEMU 8.2's two differences from the hardware (denormalised
-inputs aren't flushed; the halves of a 64-bit fmov are the other way round in
-memory), so that everything else can be compared. QEMU 8.2 can't run fipr,
+the lifted code QEMU 8.2's floating-point behaviour where it differs from
+hardware. It preserves denormalised inputs, reverses the halves of a 64-bit
+fmov in memory, and converts NaN to INT32_MAX in ftrc. QEMU 8.2 can't run fipr,
 ftrv, fsca or fsrra (it refuses the first two in single precision, the
 reverse of the manual, and doesn't have the others): a trial that reaches one
 is inconclusive. FPSCR's flag and cause bits aren't modelled by the lifted

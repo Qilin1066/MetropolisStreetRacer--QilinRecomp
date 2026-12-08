@@ -6,6 +6,12 @@
 #include <thread>
 #include <vector>
 #include "clock.hpp"
+#include "interrupt_clock.hpp"
+
+namespace {
+dreamcast::InterruptClock* deadline_clock = nullptr;
+std::atomic<unsigned> notifications{0};
+}
 
 int main() {
     using namespace std::chrono_literals;
@@ -52,6 +58,33 @@ int main() {
     check(dreamcast::samples_at(maximum, 44100) ==
           813501413650591ull,
           "full timestamp range at the audio sample rate");
+    {
+        using Clock = dreamcast::InterruptClock;
+        const auto wait_for_notification = [](unsigned count) {
+            const auto end = std::chrono::steady_clock::now() + 2s;
+            while (notifications.load() < count && std::chrono::steady_clock::now() < end)
+                std::this_thread::sleep_for(1ms);
+            return notifications.load() == count;
+        };
+        Clock scheduler([] { ++notifications; });
+        deadline_clock = &scheduler;
+        dreamcast::set_guest_clock_waker([] { deadline_clock->clock_changed(); });
+        dreamcast::pause_guest_time(true);
+        const auto now = dreamcast::guest_ns();
+        scheduler.schedule(Clock::Source::blank, now + 10'000'000);
+        scheduler.schedule(Clock::Source::timer, now);
+        scheduler.schedule(Clock::Source::timer, Clock::no_deadline);
+        std::this_thread::sleep_for(20ms);
+        check(notifications.load() == 0, "paused guest deadlines do not expire");
+        dreamcast::pause_guest_time(false);
+        check(wait_for_notification(1), "resuming rearms the video deadline");
+        scheduler.schedule(Clock::Source::timer, dreamcast::guest_ns() + 1'000'000'000);
+        scheduler.schedule(Clock::Source::timer, dreamcast::guest_ns());
+        check(wait_for_notification(2), "earlier timer deadline wakes the scheduler");
+        std::this_thread::sleep_for(5ms);
+        check(notifications.load() == 2, "consumed deadlines do not wake the guest again");
+        dreamcast::set_guest_clock_waker(nullptr);
+    }
     std::printf("clock_test: %u failures\n", failures.load());
     return failures.load() ? 1 : 0;
 }

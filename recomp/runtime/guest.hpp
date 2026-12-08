@@ -310,11 +310,11 @@ inline void st32(uint32_t a, uint32_t v) {
 // and cause bits aren't kept (nothing in the game reads them back for a
 // decision); a mode the helpers don't implement stops (lds_fpscr).
 //
-// QILIN_REFERENCE_QEMU builds the two behaviours in which QEMU 8.2's SH-4,
-// the differential test's reference, differs from the hardware, so the rest
-// can be compared with it: denormalised inputs aren't flushed, and the two
-// halves of a 64-bit fmov are the other way round in memory
-// (docs/recompiler-core.md). Never in a game build.
+// QILIN_REFERENCE_QEMU uses QEMU 8.2's SH-4 behaviour where it differs from
+// hardware, so the differential test can compare everything else. QEMU
+// preserves denormalised inputs, reverses the halves of a 64-bit fmov in
+// memory, and converts NaN to INT32_MAX in FTRC (docs/recompiler-core.md).
+// Never defined in a game build.
 
 inline constexpr uint32_t kFpscrDn = 1u << 18, kFpscrPr = 1u << 19, kFpscrSz = 1u << 20, kFpscrFr = 1u << 21;
 inline constexpr uint32_t kDefaultNan = 0x7FBFFFFFu;
@@ -370,12 +370,20 @@ inline uint64_t dmul(uint64_t n, uint64_t m) { return out(f64(in(n)) * f64(in(m)
 inline uint64_t dsqrt(uint64_t n) { return out(std::sqrt(f64(in(n)))); }
 inline uint32_t dcmp_eq(uint64_t n, uint64_t m) { return f64(in(n)) == f64(in(m)); }
 inline uint32_t dcmp_gt(uint64_t n, uint64_t m) { return f64(in(n)) > f64(in(m)); }
-// float: FPUL as a signed integer. ftrc: toward zero, saturating; NaN gives 0x7FFFFFFF.
+// FLOAT interprets FPUL as signed. FTRC truncates toward zero and saturates.
 inline uint32_t float_s(uint32_t fpul) { return b32(static_cast<float>(static_cast<int32_t>(fpul))); }
 inline uint64_t float_d(uint32_t fpul) { return b64(static_cast<double>(static_cast<int32_t>(fpul))); }
 inline uint32_t ftrc(double v) {
-    if (v != v || v >= 2147483648.0) return 0x7FFFFFFFu;
+    if (v != v) {
+#ifdef QILIN_REFERENCE_QEMU
+        return 0x7FFFFFFFu;
+#else
+        // With invalid-operation traps disabled, the SH-4 returns INT32_MIN.
+        return 0x80000000u;
+#endif
+    }
     if (v <= -2147483649.0) return 0x80000000u;
+    if (v >= 2147483648.0) return 0x7FFFFFFFu;
     return static_cast<uint32_t>(static_cast<int32_t>(v));
 }
 inline uint32_t ftrc_s(uint32_t n) { return ftrc(f32(in(n))); }
@@ -393,16 +401,26 @@ inline uint32_t fcnvds(uint64_t n) { return out(static_cast<float>(f64(in(n))));
 // thread runs at a time.
 inline constexpr unsigned kFrameSteps = 16;
 inline double g_frame_share = 1.0;
+// The nominal share reconstructs the game's unscaled step. The elapsed
+// share apportions it by the same time the race's physics uses.
+inline double g_frame_elapsed_share = -1.0;
+inline double g_frame_step_total[kFrameSteps] = {};
+
+inline void reset_frame_steps() {
+    g_frame_elapsed_share = -1.0;
+    for (double& total : g_frame_step_total) total = 0.0;
+}
+
 inline uint32_t frame_step(unsigned site, uint32_t n) {
     const double share = g_frame_share;
     if (share == 1.0) return ftrc_s(n);
-    static double total[kFrameSteps] = {};  // the game's steps shared out so far, the whole numbers given
     const double whole = static_cast<int32_t>(ftrc(static_cast<double>(f32(in(n)) * static_cast<float>(1.0 / share))));
     const auto toward_zero = [](double v) { return v >= 0 ? std::floor(v + 1e-6) : std::ceil(v - 1e-6); };
-    const double before = toward_zero(total[site]);
-    total[site] += whole * share;
-    const double after = toward_zero(total[site]);
-    if (std::fabs(total[site]) > 1e6) total[site] -= after;  // keep the fraction; the whole numbers are given
+    double& total = g_frame_step_total[site];
+    const double before = toward_zero(total);
+    total += whole * (g_frame_elapsed_share >= 0 ? g_frame_elapsed_share : share);
+    const double after = toward_zero(total);
+    if (std::fabs(total) > 1e6) total -= after;  // keep the fraction
     return static_cast<uint32_t>(static_cast<int64_t>(after - before));
 }
 
@@ -552,11 +570,11 @@ inline void poll_irq(Context& c, uint32_t r15) {
     g_irq_service(c);
 }
 // A wait loop's head (KnownBuild::idle): only an interrupt can end the loop, so with none
-// pending the host thread waits for one to be raised (wake_idle), at most a millisecond, then
-// polls. Guest time is the host's, so the game sees no difference; the host's CPU isn't burnt.
+// pending, the runtime waits for an interrupt. The video and timer deadlines
+// wake it even while the game is parked.
 void idle_wait();
-// Called whenever g_irq_pending is set: ends an idle_wait at once.
-void wake_idle();
+// Ask the guest thread to service interrupts at its next poll and wake it if parked.
+void request_irq_poll();
 #ifndef QILIN_CHECKED_MEMORY
 #define QILIN_IDLE(r15)                                                                                    \
     do {                                                                                                   \

@@ -59,6 +59,7 @@ int main() {
     check(io::read_file(card, bytes) && bytes.size() == image.size() &&
           std::equal(image.begin(), image.end(), bytes.begin(), [](uint8_t a, char b) { return a == static_cast<uint8_t>(b); }), "packet leaves surrounding card data unchanged");
     check(!io::write_range(card, image.data(), image.size(), image.size() - 1, 2), "invalid packet range rejected");
+    check(!io::write_range(card, nullptr, image.size(), 0, 128), "a missing VMU image buffer is rejected");
     check(io::atomic_write(card, "short") && !io::write_range(card, image.data(), image.size(), 0, 128) &&
           io::read_file(card, bytes) && bytes == "short", "a malformed existing card is not overwritten");
     check(!io::write_range(blocked, image.data(), image.size(), 0, 128) && fs::is_directory(blocked), "an unopenable existing card is not truncated");

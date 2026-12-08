@@ -71,11 +71,16 @@ std::string error_of(const std::string& text) {
 
 int main() {
     using namespace dreamcast::video;
+    const auto repeat = press_timing("0-18446744073709551615/20");
+    check(repeat && repeat->active(8) && !repeat->active(19) && repeat->active(UINT64_MAX - 15), "a full-width repeat stays bounded");
+    const auto held = press_timing("18446744073709551614+4");
+    check(held && held->active(UINT64_MAX) && !held->active(0), "a hold cannot wrap to frame zero");
+    check(!press_timing("10-1/20") && !press_timing("18446744073709551616") && !press_timing("1+0"), "invalid scripted input is rejected");
     const auto screen = screen_size("1280x960");
     check(screen && screen->width == 1280 && screen->height == 960, "read the complete headless screen size");
     check(!screen_size("1280x960extra") && !screen_size("4294967424x960") && !screen_size("1280x+960"),
           "reject a malformed or overflowing headless screen size");
-    check(render_scale("8") == 8 && !render_scale("2x") && !render_scale("-1") && !render_scale("4294967298"),
+    check(render_scale("8") == 8u && !render_scale("2x") && !render_scale("-1") && !render_scale("4294967298"),
           "read the render scale without accepting trailing text or wrapping");
     check(!capture_options("shots,-1", true) && !capture_options("shots,12x", false) &&
               !capture_options("shots,18446744073709551616", true) && !capture_options(",10", false),
@@ -229,6 +234,10 @@ int main() {
         check(errors.size() == 5 && errors[0].rfind("line 3: vsync is true or false", 0) == 0, "and each mistake is told with its line: five of them");
         check(error_of("[console]\nlanguage = 9\n").rfind("line 2: language is 1 (English)", 0) == 0, "one sentence for one mistake");
         check(error_of("[display]\nmsaa = 16\n").rfind("line 2: msaa is 1, 2, 4 or 8", 0) == 0, "for msaa too");
+        errors.clear();
+        const tc::Settings corrected = tc::parse_settings_keeping_going("[controls]\na = bad\na = key:W\n", errors);
+        check(errors.size() == 1 && corrected.controls[tc::kCtlA].size() == 1 && corrected.controls[tc::kCtlA][0].key == "W",
+              "an invalid binding does not hide a later valid one");
     }
     {
         // The file with mistakes: the game starts, the file as it was is kept beside it, and a clean one written.

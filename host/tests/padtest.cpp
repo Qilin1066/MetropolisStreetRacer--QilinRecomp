@@ -13,6 +13,10 @@
 
 #include "qilin/host/display.hpp"
 
+// The test links pinned SDL statically. Set SDL's focus state without
+// depending on whether the desktop grants this process foreground activation.
+extern "C" bool SDL_SetKeyboardFocus(SDL_Window* window);
+
 namespace {
 int g_failures = 0;
 void check(bool ok, const char* what) {
@@ -80,12 +84,20 @@ int main() {
     {
         qilin::host::Display d(o);  // SDL_Init again: counted, harmless
 
+        auto* const window = static_cast<SDL_Window*>(d.sdl_window());
+        d.poll();
+        check(SDL_SetKeyboardFocus(window) && d.focused(), "test window has SDL keyboard focus");
         namespace h = qilin::host;
         check(reaches(d, 0), "connected before the window: nothing held");
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, true);
         check(reaches(d, h::kPadA), "A (south) reaches the game: the pad was opened at start-up");
         check(d.pad_state(0).connected && (d.pad_state(0).buttons & h::kPadA) && !d.pad_state(1).connected,
               "the first controller to press a button is port A's");
+        check(SDL_SetKeyboardFocus(nullptr), "remove SDL keyboard focus");
+        d.poll();
+        check(!d.focused() && d.buttons() == 0 && d.pad_state(0).connected && d.pad_state(0).buttons == 0,
+              "an unfocused window suppresses input and keeps the assigned pad");
+        check(SDL_SetKeyboardFocus(window) && reaches(d, h::kPadA), "a held button returns when the game regains focus");
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, false);
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_EAST, true);
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true);
@@ -156,6 +168,27 @@ int main() {
         SDL_CloseJoystick(j3); SDL_CloseJoystick(j4); SDL_CloseJoystick(jw);
         SDL_CloseJoystick(jo);
 
+        // Exercise the window-backed Vulkan path while this test owns a window.
+        // Hiding a window must not count attempted uploads as presented frames.
+        const uint8_t pixel[] = {0, 128, 255, 255};
+        const auto show_pixel = [&] {
+            for (int i = 0; i < 12; ++i) {
+                d.poll();
+                d.present(1, 1, pixel, 16.0f / 9.0f, 0);
+                if (d.take_present_stats().presents) return true;
+                SDL_Delay(5);
+            }
+            return false;
+        };
+        check(show_pixel(), "the Vulkan window accepts a frame");
+        check(SDL_HideWindow(window), "hide the Vulkan window");
+        d.poll();
+        const auto frames = d.frame_times().size();
+        d.present(1, 1, pixel, 16.0f / 9.0f, 0);
+        check(d.take_present_stats().presents == 0 && d.frame_times().size() == frames, "hidden frames do not count");
+        check(SDL_SetWindowSize(window, 640, 360) && SDL_ShowWindow(window), "resize and show the Vulkan window");
+        check(show_pixel(), "presentation resumes after the window returns");
+        check(d.frame_times().size() == frames, "time spent hidden does not become a frame interval");
     }
     check((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) != 0, "display destruction preserves another owner's audio");
     SDL_QuitSubSystem(SDL_INIT_AUDIO);

@@ -13,12 +13,14 @@
 // channel or the disc is at that moment, and the mixer thread renders up to
 // the present every few milliseconds, to the host's sound output
 // (QILIN_HEADLESS: none) and to QILIN_WAV=<file> if set. One lock guards it
-// all: the sound chip's device functions hold it.
+// all: the sound chip's device functions hold it. A long stall advances the
+// chip to guest time and retains only the most recent 150 ms of pending PCM.
 #pragma once
 
 #include <string>
 #include <cstdint>
 #include <mutex>
+#include <vector>
 
 namespace qilin {
 class GdRom;
@@ -35,12 +37,13 @@ void attach(const uint8_t* registers, const uint8_t* ram, const qilin::GdRom* di
 
 // With the lock held:
 void sync();          // render up to the present guest time
+void take_samples(std::vector<int16_t>& block);  // move out the rendered stereo frames
 void key_execute();   // KYONEX written: each channel keyed on or off by its KYONB
 uint32_t position(unsigned channel);  // the sample a channel plays (its CA)
 bool finished(unsigned channel);      // a channel without a loop has played to its loop end
-// The chip's monitor: 0x2810 (LP bit 15, cleared by the read; SGC bits 14-13;
+// The chip's monitor: 0x2810 (LP bit 15, cleared by reading the high byte; SGC bits 14-13;
 // EG bits 12-0) and 0x2814 (CA) of the channel 0x280C's MSLC (bits 13-8) selects.
-uint32_t monitor(uint32_t offset);
+uint32_t monitor(uint32_t offset, unsigned size);
 
 // CD audio, with the lock held. Play tracks `first` to `last` (from the
 // first's index 1 to the last's end), `repeats` more times (15: for ever).

@@ -3,14 +3,14 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
-#include <cctype>
+#include <cmath>
 #include <limits>
 #include <cstring>
 #include <fstream>
 #include <map>
 
 #include "gdrom.hpp"
+#include "json.hpp"
 #include "path.hpp"
 
 namespace msr {
@@ -23,9 +23,10 @@ constexpr uint32_t kSector = 2048;
 // ---- the image: the disc reader over the player's dump ----
 class ImageDrive final : public Drive {
 public:
-    explicit ImageDrive(const qilin::GdRom& disc) : disc_(disc) {}
-    bool read(uint32_t sector, uint8_t* out) override {
-        auto ok = disc_.read(sector, 1, std::span<uint8_t>(out, kSector));
+    explicit ImageDrive(qilin::GdRom disc) : disc_(std::move(disc)) {}
+    bool read(uint32_t sector, uint8_t* out) override { return read_many(sector, 1, out); }
+    bool read_many(uint32_t sector, uint32_t count, uint8_t* out) override {
+        auto ok = disc_.read(sector, count, std::span<uint8_t>(out, size_t{count} * kSector));
         if (!ok) error_ = ok.error();
         return ok.has_value();
     }
@@ -37,7 +38,7 @@ public:
     const qilin::GdRom* image() const override { return &disc_; }
 
 private:
-    const qilin::GdRom& disc_;
+    qilin::GdRom disc_;
 };
 
 // ---- a folder, as an ISO 9660 file system built in memory ----
@@ -78,17 +79,19 @@ public:
     bool build(const std::filesystem::path& folder, std::string& why) {
         std::ifstream ip(folder / "IP.BIN", std::ios::binary);
         if (!ip) return why = "no IP.BIN in " + qilin::utf8_path(folder), false;
-        ip_.assign(std::istreambuf_iterator<char>(ip), {});
-        if (ip_.size() != 16 * kSector) return why = "IP.BIN isn't 32 KB", false;
+        ip_.resize(16 * kSector);
+        if (!ip.read(reinterpret_cast<char*>(ip_.data()), static_cast<std::streamsize>(ip_.size())) ||
+            ip.peek() != std::char_traits<char>::eof() || ip.bad()) return why = "IP.BIN isn't 32 KB", false;
         Entry root;
         root.path = folder, root.dir = true;
         entries_.push_back(std::move(root));
-        if (!scan(0, why)) return false;
+        if (!scan(0, 1, why)) return false;
         // Directories in path table order: breadth first.
         std::vector<size_t> order{0};
         for (size_t k = 0; k < order.size(); ++k)
             for (size_t c : entries_[order[k]].children)
                 if (entries_[c].dir) order.push_back(c);
+        if (order.size() > UINT16_MAX) return why = "too many directories for the ISO path tables", false;
         for (size_t k = 0; k < order.size(); ++k) entries_[order[k]].number = static_cast<unsigned>(k + 1);
         dirs_ = order;
         build_path_tables();
@@ -113,7 +116,8 @@ public:
         if (!read_layout(folder, layout, why)) return false;
         for (Entry& e : entries_)
             if (!e.dir) {
-                const std::string rel = upper(e.path.lexically_relative(folder).generic_string());
+                const auto path = e.path.lexically_relative(folder).generic_u8string();
+                const std::string rel = upper(std::string(reinterpret_cast<const char*>(path.data()), path.size()));
                 const auto it = layout.find(rel);
                 if (it == layout.end()) return why = rel + " is in the folder but not on the disc (disc.json)", false;
                 if (it->second.second != e.size)
@@ -190,7 +194,8 @@ public:
 
 private:
     static std::string upper(std::string t) {
-        for (char& ch : t) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        for (char& ch : t)
+            if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
         return t;
     }
 
@@ -198,63 +203,59 @@ private:
     // file's path, sector and size. Only those three fields of its "files" list are read.
     static bool read_layout(const std::filesystem::path& folder, std::map<std::string, std::pair<uint32_t, uint32_t>>& out,
                             std::string& why) {
-        std::ifstream in(folder / "disc.json");
-        if (!in) in.open(folder.parent_path() / "disc.json");
+        std::ifstream in(folder / "disc.json", std::ios::binary | std::ios::ate);
+        if (!in) in.open(folder.parent_path() / "disc.json", std::ios::binary | std::ios::ate);
         if (!in)
             return why = "no disc.json beside " + qilin::utf8_path(folder) +
                          " (qilin extract writes it; the files' sectors must be the disc's)", false;
-        const std::string text((std::istreambuf_iterator<char>(in)), {});
-        size_t at = text.find("\"files\"");
-        if (at == std::string::npos) return why = "disc.json has no file list", false;
-        // Fields must belong to the same object. Never let a missing value
-        // consume a later file's field, and never truncate a 64-bit number.
-        const auto number = [&](size_t begin, size_t limit, const char* key, uint32_t& value) {
-            const size_t k = text.find(key, begin);
-            if (k == std::string::npos || k >= limit) return false;
-            size_t colon = text.find(':', k + std::strlen(key));
-            if (colon == std::string::npos || colon >= limit) return false;
-            size_t first = colon + 1;
-            while (first < limit && std::isspace(static_cast<unsigned char>(text[first]))) ++first;
-            const auto result = std::from_chars(text.data() + first, text.data() + limit, value);
-            if (result.ec != std::errc{} || result.ptr == text.data() + first) return false;
-            size_t tail = static_cast<size_t>(result.ptr - text.data());
-            while (tail < limit && std::isspace(static_cast<unsigned char>(text[tail]))) ++tail;
-            return tail == limit || text[tail] == ',';
+        const auto length = in.tellg();
+        if (length < 0 || length > 16 * 1024 * 1024) return why = "disc.json is too large or unreadable", false;
+        std::string text(static_cast<size_t>(length), '\0');
+        if (!in.seekg(0) || !in.read(text.data(), static_cast<std::streamsize>(text.size())))
+            return why = "cannot read disc.json", false;
+        using namespace qilin::launcher;
+        std::string_view json_text = text;
+        if (json_text.starts_with("\xEF\xBB\xBF")) json_text.remove_prefix(3);
+        const auto doc = json::parse(json_text);
+        if (!doc) return why = "disc.json: " + doc.error(), false;
+        const json::Value* files = doc->find("files");
+        if (!files || !files->is_array()) return why = "disc.json has no file list", false;
+        const auto number = [](const json::Value* field, uint32_t& value) {
+            if (!field || !field->is_number() || field->number < 0 || field->number > UINT32_MAX ||
+                field->number != std::floor(field->number)) return false;
+            value = static_cast<uint32_t>(field->number);
+            return true;
         };
-        while ((at = text.find("\"path\"", at)) != std::string::npos) {
-            const size_t begin = text.rfind('{', at), limit = text.find('}', at);
-            const size_t colon = text.find(':', at + 6);
-            if (begin == std::string::npos || limit == std::string::npos || colon == std::string::npos || colon >= limit)
-                return why = "disc.json: incomplete file object", false;
-            const size_t q1 = text.find_first_not_of(" \t\r\n", colon + 1);
-            if (q1 == std::string::npos || q1 >= limit || text[q1] != '"')
-                return why = "disc.json: path is not a string", false;
-            const size_t q2 = text.find('"', q1 + 1);
+        for (const json::Value& file : files->items) {
+            const auto path = file.string_or("path", "");
             uint32_t sector = 0, size = 0;
-            if (q2 == std::string::npos || q2 >= limit || !number(begin, limit, "\"sector\"", sector) ||
-                !number(begin, limit, "\"size\"", size))
+            if (path.empty() || path.find('\0') != std::string_view::npos ||
+                !number(file.find("sector"), sector) || !number(file.find("size"), size))
                 return why = "disc.json: invalid path, sector or size", false;
-            if (!out.emplace(upper(text.substr(q1 + 1, q2 - q1 - 1)), std::pair{sector, size}).second)
+            if (!out.emplace(upper(std::string(path)), std::pair{sector, size}).second)
                 return why = "disc.json: duplicate file path", false;
-            at = limit + 1;
         }
         if (out.empty()) return why = "disc.json lists no files", false;
         return true;
     }
 
-    bool scan(size_t dir, std::string& why) {
+    bool scan(size_t dir, unsigned depth, std::string& why) {
+        if (depth > 8) return why = "extracted disc exceeds eight directory levels", false;
         std::error_code ec;
         std::vector<std::filesystem::directory_entry> list;
-        for (const auto& de : std::filesystem::directory_iterator(entries_[dir].path, ec)) list.push_back(de);
+        for (std::filesystem::directory_iterator it(entries_[dir].path, ec), end; !ec && it != end; it.increment(ec))
+            list.push_back(*it);
         if (ec) return why = "cannot list " + qilin::utf8_path(entries_[dir].path), false;
         std::vector<Entry> kids;
         for (const auto& de : list) {
-            std::string name = qilin::utf8_path(de.path().filename());
-            std::transform(name.begin(), name.end(), name.begin(), [](char ch) { return static_cast<char>(std::toupper(static_cast<unsigned char>(ch))); });
+            const std::string name = upper(qilin::utf8_path(de.path().filename()));
             if (dir == 0 && (name == "IP.BIN" || name == "DISC.JSON")) continue;  // the system area; the layout
             Entry e;
-            e.name = name, e.path = de.path(), e.dir = de.is_directory();
+            const auto status = de.status(ec);
+            if (ec) return why = "cannot inspect " + qilin::utf8_path(de.path()), false;
+            e.name = name, e.path = de.path(), e.dir = std::filesystem::is_directory(status);
             if (!e.dir) {
+                if (!std::filesystem::is_regular_file(status)) return why = "not a regular file: " + qilin::utf8_path(de.path()), false;
                 const auto size = de.file_size(ec);
                 if (ec || size > 0xFFFFFFFFu) return why = "cannot size " + qilin::utf8_path(de.path()), false;
                 e.size = static_cast<uint32_t>(size);
@@ -265,13 +266,15 @@ private:
             kids.push_back(std::move(e));
         }
         std::sort(kids.begin(), kids.end(), [](const Entry& a, const Entry& b) { return a.name < b.name; });
+        if (std::adjacent_find(kids.begin(), kids.end(), [](const Entry& a, const Entry& b) { return a.name == b.name; }) != kids.end())
+            return why = "duplicate ISO name in " + qilin::utf8_path(entries_[dir].path), false;
         for (Entry& e : kids) {
             e.parent = dir;
             entries_.push_back(std::move(e));
             entries_[dir].children.push_back(entries_.size() - 1);
         }
         for (size_t c : std::vector<size_t>(entries_[dir].children))
-            if (entries_[c].dir && !scan(c, why)) return false;
+            if (entries_[c].dir && !scan(c, depth + 1, why)) return false;
         return true;
     }
 
@@ -358,7 +361,17 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Drive> Drive::of_image(const qilin::GdRom& disc) { return std::make_unique<ImageDrive>(disc); }
+bool Drive::read_many(uint32_t sector, uint32_t count, uint8_t* out) {
+    if (uint64_t{sector} + count > (uint64_t{1} << 32)) {
+        error_ = "the sector range overflows the disc address";
+        return false;
+    }
+    for (uint32_t i = 0; i < count; ++i)
+        if (!read(sector + i, out + size_t{i} * kSector)) return false;
+    return true;
+}
+
+std::unique_ptr<Drive> Drive::of_image(qilin::GdRom disc) { return std::make_unique<ImageDrive>(std::move(disc)); }
 
 std::unique_ptr<Drive> Drive::of_folder(const std::filesystem::path& folder, std::string& why) {
     auto d = std::make_unique<FolderDrive>();

@@ -290,7 +290,7 @@ The harness now carries FPUL, FPSCR and both banks of floating-point registers b
 Three things about the reference had to be found out first, by running probes under QEMU:
 
 - **QEMU's FPU follows FPSCR only when an instruction loads it**; a debugger write changes the register but not the rounding and flushing. Each trial therefore starts with a three-instruction stub (`lds r0,fpscr; rts; nop`) that loads the game's FPSCR, `0x00040000`.
-- **QEMU 8.2 differs from the hardware twice.** It doesn't flush denormalised *inputs*, only results. And it orders 64-bit `fmov` pairs the other way round in memory. The harness is built with `QILIN_REFERENCE_QEMU`, which gives the lifted code those two behaviours, so that everything else can be compared. The hardware behaviour of both is covered by the unit tests instead.
+- **QEMU 8.2 differs from the hardware in several floating-point operations.** It preserves denormalised *inputs*, reverses the halves of a 64-bit `fmov` in memory, and converts NaN to `INT32_MAX` in `ftrc`. The differential harness builds with `QILIN_REFERENCE_QEMU` to match those results. The unit tests cover the hardware behaviour.
 - **QEMU 8.2 can't run `fipr`, `ftrv`, `fsca` or `fsrra`.** It refuses `fipr` and `ftrv` unless PR is set, the reverse of the manual (current QEMU checks for PR clear), doesn't implement `fsca`, and faults after `fsrra`. A trial that reaches one is inconclusive. Testing these needs another reference: Flycast, or a console.
 
 FPSCR's flag and cause bits are left out of the comparison, since the lifted code doesn't keep them. Where a function reads FPSCR into a register (so the bits travel) and every difference lies in those bits only, the trial is counted apart, not as a failure.

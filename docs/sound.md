@@ -68,5 +68,4 @@ The driver is the game's data: like `MSR.BIN`, it is lifted from the player's di
   - **The build:** `msr` needs the lifted driver in `QILIN_GEN_DIR`; CMake stops with the `qilin armlift` command to run if it isn't there.
   - **Open:**
     - which pending source wins when several are due (the lowest-numbered here);
-    - byte and halfword accesses to the chip's other registers (they stop);
-    - the SH-4 putting the sound CPU back into reset while it runs (a second start stops).
+    - verify sound CPU reset and reload sequences against a retail game run.

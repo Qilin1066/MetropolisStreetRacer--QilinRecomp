@@ -53,14 +53,19 @@ void load() {
 // save's steps.
 std::chrono::steady_clock::time_point g_last_save{};
 
-void save() {
+bool commit(std::vector<uint8_t>& image) {
+    if (image == g_flash) return true;
     std::string error;
     const auto now = std::chrono::steady_clock::now();
-    if (g_last_save == std::chrono::steady_clock::time_point{} || now - g_last_save > std::chrono::seconds(2))
-        if (!backup_save(g_file.parent_path(), g_file.filename().string(), error))
-            rt::fatal("cannot keep a copy of %s before saving: %s", qilin::utf8_path(g_file).c_str(), error.c_str());
+    const bool snapshot = g_last_save == std::chrono::steady_clock::time_point{} || now - g_last_save > std::chrono::seconds(2);
+    if ((snapshot && !backup_save(g_file.parent_path(), qilin::utf8_path(g_file.filename()), error))
+        || !write_file_safely(g_file, image.data(), image.size(), error)) {
+        rt::log("flash: cannot commit %s: %s", qilin::utf8_path(g_file).c_str(), error.c_str());
+        return false;
+    }
+    g_flash.swap(image);
     g_last_save = now;
-    if (!write_file_safely(g_file, g_flash.data(), g_flash.size(), error)) rt::fatal("%s", error.c_str());
+    return true;
 }
 
 bool inside(uint32_t offset, uint32_t n) { return offset <= kBytes && n <= kBytes - offset; }
@@ -83,18 +88,19 @@ int32_t read(uint32_t offset, uint32_t to, uint32_t n) {
 int32_t write(uint32_t offset, uint32_t from, uint32_t n) {
     load();
     if (!inside(offset, n)) return -1;
-    for (uint32_t k = 0; k < n; ++k) g_flash[offset + k] &= static_cast<uint8_t>(rt::ld8(from + k));
-    save();
-    return static_cast<int32_t>(n);
+    if (!n) return 0;
+    auto image = g_flash;
+    for (uint32_t k = 0; k < n; ++k) image[offset + k] &= static_cast<uint8_t>(rt::ld8(from + k));
+    return commit(image) ? static_cast<int32_t>(n) : -1;
 }
 
 int32_t erase(uint32_t offset) {
     load();
     for (const auto& p : kPartitions)
         if (p.offset == offset) {
-            std::fill_n(g_flash.begin() + p.offset, p.size, uint8_t{0xFF});
-            save();
-            return 0;
+            auto image = g_flash;
+            std::fill_n(image.begin() + p.offset, p.size, uint8_t{0xFF});
+            return commit(image) ? 0 : -1;
         }
     return -1;
 }

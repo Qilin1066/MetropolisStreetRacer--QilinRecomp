@@ -3,10 +3,11 @@
 // underflows, which sets UNF (bit 8) in its control register (TCR), whose
 // bits 2-0 (TPSC) pick the count rate from the peripheral clock, Pφ (50 MHz
 // on the Dreamcast): /4, /16, /64, /256, /1024. TSTR's bits 0-2 start them.
-// Counting follows the guest clock. An underflow interrupt (TCR's UNIE,
-// bit 5), the other clock sources and input capture aren't supported yet:
-// programming them stops.
+// Counting and underflow interrupts follow the guest clock. Other clock
+// sources and input capture are unsupported.
 #include "sh4.hpp"
+
+#include <algorithm>
 
 #include "bus.hpp"
 #include "clock.hpp"
@@ -31,31 +32,34 @@ struct Timer {
 Timer g_timer[3];
 uint8_t g_tocr = 0, g_tstr = 0;
 
-uint64_t rate(const Timer& t) {
+uint64_t divisor(const Timer& t) {
     static constexpr uint32_t kDiv[5] = {4, 16, 64, 256, 1024};
-    return kPeripheralHz / kDiv[t.tcr & 7u];
+    return kDiv[t.tcr & 7u];
 }
-// The whole ticks in the guest nanoseconds since counting began: floor(ns *
-// rate / 1e9), exact (whole seconds and the rest scaled apart, so neither
-// product overflows), not in steps of a microsecond's 12 or 13 ticks.
-uint64_t ticks_since(const Timer& t, uint64_t now) {
-    const uint64_t ns = now - t.since, hz = rate(t);
-    return ns / 1'000'000'000u * hz + ns % 1'000'000'000u * hz / 1'000'000'000u;
+// A peripheral cycle is exactly 20 ns. Divide time by the prescaled period
+// so the fractional Hz at /1024 isn't truncated over long runs.
+uint64_t tick_ns(const Timer& t) {
+    constexpr uint64_t peripheral_tick_ns = 1'000'000'000u / kPeripheralHz;
+    return peripheral_tick_ns * divisor(t);
 }
 
 // The counter now, and whether it has underflowed since it was set.
 uint32_t current(int n, uint64_t now) {
     Timer& t = g_timer[n];
     if (!(g_tstr & (1u << n))) return t.count;
-    const uint64_t elapsed = ticks_since(t, now);
+    const uint64_t period_ns = tick_ns(t);
+    const uint64_t elapsed = (now - t.since) / period_ns;
     if (elapsed <= t.count) return t.count - static_cast<uint32_t>(elapsed);
     t.underflowed = true;
     const uint64_t period = uint64_t(t.tcor) + 1, e = elapsed - t.count - 1;
-    return t.tcor - static_cast<uint32_t>(e % period);
+    // Commit the wrap to the counter without losing its prescaler phase.
+    // Acknowledging UNF must not let a later read rediscover this same wrap.
+    t.count = t.tcor - static_cast<uint32_t>(e % period);
+    t.since += elapsed * period_ns;
+    return t.count;
 }
 // Restart counting from the current value (on any change of how it counts).
-void rebase(int n) {
-    const uint64_t now = guest_ns();
+void rebase(int n, uint64_t now) {
     g_timer[n].count = current(n, now);
     g_timer[n].since = now;
 }
@@ -87,23 +91,45 @@ void write(uint32_t a, uint32_t v, unsigned) {
         return;
     }
     if (off == 0x04) {
-        for (int n = 0; n < 3; ++n) rebase(n);
-        g_tstr = static_cast<uint8_t>(v & 7u);
-        for (int n = 0; n < 3; ++n) g_timer[n].since = guest_ns();
+        const uint64_t now = guest_ns();
+        for (int n = 0; n < 3; ++n)
+            if ((v ^ g_tstr) & (1u << n)) rebase(n, now);
+        const auto started = static_cast<uint8_t>(v & 7u);
+        const bool changed = started != g_tstr;
+        g_tstr = started;
+        if (changed) rt::request_irq_poll();
         return;
     }
     if (off >= 0x08 && off < 0x2C) {
         const int n = static_cast<int>((off - 0x08) / 12);
         Timer& t = g_timer[n];
         switch ((off - 0x08) % 12) {
-        case 0: t.tcor = v; return;
-        case 4: t.count = v, t.since = guest_ns(); return;
-        case 8:
-            if ((v & 7u) > 4 || (n == 2 && (v & 0xC0u))) unsupported(a, v);  // UNIE (0x20): timer_interrupts
-            rebase(n);
-            t.tcr = v & 0xFFu & ~0x100u;
-            if (!(v & 0x100u)) t.underflowed = false;  // UNF is cleared by writing 0
+        case 0:
+            if (t.tcor != v) {
+                (void)current(n, guest_ns());
+                t.tcor = v;
+                if ((g_tstr & (1u << n)) && (t.tcr & 0x20u)) rt::request_irq_poll();
+            }
             return;
+        case 4: {
+            const uint64_t now = guest_ns();
+            (void)current(n, now);  // a count write doesn't acknowledge an underflow
+            t.count = v;
+            t.since = now;
+            if ((g_tstr & (1u << n)) && (t.tcr & 0x20u)) rt::request_irq_poll();
+            return;
+        }
+        case 8: {
+            if ((v & 7u) > 4 || (n == 2 && (v & 0xC0u))) unsupported(a, v);
+            const uint32_t previous = t.tcr;
+            const uint64_t now = guest_ns();
+            if ((v ^ previous) & 7u) rebase(n, now);
+            else (void)current(n, now);
+            t.tcr = v & 0xFFu;
+            if (!(v & 0x100u)) t.underflowed = false;
+            if ((previous | t.tcr) & 0x20u) rt::request_irq_poll();
+            return;
+        }
         }
     }
     unsupported(a, v);
@@ -146,23 +172,32 @@ void oc_address_write(uint32_t a, uint32_t v, unsigned n) {
 
 }  // namespace
 
-bool timer_interrupts(rt::Context& c) {
+bool timer_interrupts(rt::Context& c, uint64_t& next_deadline) {
     bool held = false;
     const uint32_t ipra = rt::bus_read(0xFFD00004u, 2);
     for (int n = 0; n < 3; ++n) {
         Timer& t = g_timer[n];
-        if (!(g_tstr & (1u << n)) || !(t.tcr & 0x20u)) continue;
-        (void)current(n, guest_ns());
-        if (!t.underflowed) continue;
         const uint32_t level = (ipra >> (12 - 4 * n)) & 15u;
-        if (level == 0) continue;  // the interrupt's priority 0: never taken
-        if (level <= ((c.sr >> 4) & 15u)) {
-            held = true;
-            continue;
+        if (!level || !(t.tcr & 0x20u)) continue;
+        uint64_t now = guest_ns();
+        (void)current(n, now);
+        if (t.underflowed) {
+            if (level <= ((c.sr >> 4) & 15u)) {
+                held = true;  // lowering IMASK rearms the guest poll
+                continue;
+            }
+            game::timer_interrupt(c, 0x400u + 0x20u * static_cast<uint32_t>(n));
+            if (!(t.tcr & 0x20u)) continue;
+            now = guest_ns();
+            (void)current(n, now);
         }
-        game::timer_interrupt(c, 0x400u + 0x20u * static_cast<uint32_t>(n));
-        // The handler clears UNF by writing TCR; one that doesn't is called again at the next
-        // service, as the console would take the interrupt again.
+        // Stopping the counter prevents future wraps. An already latched
+        // interrupt is still asserted while UNIE is enabled.
+        if (!t.underflowed && !(g_tstr & (1u << n))) continue;
+        // Pace retries for a handler that didn't clear UNF. Otherwise the
+        // next deadline is the actual wrap, including the prescaler phase.
+        const uint64_t due = t.underflowed ? now + 1'000'000u : t.since + (uint64_t{t.count} + 1u) * tick_ns(t);
+        next_deadline = std::min(next_deadline, due);
     }
     return held;
 }

@@ -269,6 +269,10 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     if (g.large_points) g.max_point_size = g.properties.limits.pointSizeRange[1];
     std::vector<const char*> dext;
     if (want_swapchain) dext.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (g.fragment_atomics && has_extension(g.physical, VK_EXT_POST_DEPTH_COVERAGE_EXTENSION_NAME)) {
+        g.post_depth_coverage = true;
+        dext.push_back(VK_EXT_POST_DEPTH_COVERAGE_EXTENSION_NAME);
+    }
     // Optional: waiting for a frame to reach the screen (see Gpu::present_wait).
     // QILIN_NO_PRESENT_WAIT=1 leaves it off (a driver that misbehaves with it).
     // Optional: blend state set per draw (see Gpu::dynamic_blend).

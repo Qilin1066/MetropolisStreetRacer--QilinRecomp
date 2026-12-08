@@ -1,0 +1,383 @@
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
+#include <cstdio>
+#include <cstdlib>
+#include <array>
+
+#include "aica.hpp"
+#include "arm_guest.hpp"
+#include "bus.hpp"
+#include "clock.hpp"
+#include "guest.hpp"
+#include "sh4.hpp"
+#include "sound.hpp"
+#include "sound_cpu.hpp"
+#include "system.hpp"
+
+namespace {
+uint64_t guest_time = 0;
+unsigned interrupts = 0;
+unsigned tmu_interrupts = 0;
+std::atomic<unsigned> arm_starts{0};
+std::atomic<bool> resume_old_driver{false};
+constexpr uint32_t kResetReg = 0x00702C00u, kResetRam = 0x00800200u;
+constexpr uint32_t kStatus = 0x00702810, kPosition = 0x00702814;
+constexpr uint32_t kSlot = 0x00700080;  // channel 1
+constexpr uint32_t kStreamHalf = 4096, kStreamStart = 0x308, kRefills = 64;
+
+void play_to_sample(uint64_t sample) {
+    // Round up to the first guest nanosecond at this sample.
+    guest_time = (sample * 1'000'000'000 + dreamcast::sound::kRate - 1) / dreamcast::sound::kRate;
+}
+
+void expect_read(uint32_t address, unsigned size, uint32_t expected) {
+    const uint32_t actual = qilin::rt::bus_read(address, size);
+    if (actual != expected) {
+        std::fprintf(stderr, "AICA read at %08X (%u bytes): expected %X, got %X\n", address, size, expected, actual);
+        std::exit(1);
+    }
+}
+
+void expect(bool ok, const char* reason) {
+    if (ok) return;
+    std::fprintf(stderr, "%s\n", reason);
+    std::exit(1);
+}
+
+void streamed_refills() {
+    using namespace qilin::rt;
+    namespace arm = qilin::arm_rt;
+    constexpr uint32_t kRam = 0x00800000;
+    constexpr uint32_t kArmSlot = arm::kRegBase + 0x80;
+    constexpr uint32_t kArmStatus = arm::kRegBase + 0x2810;
+    constexpr uint32_t kSampleBytes = 2;
+    const auto refill = [&](unsigned half, int16_t value) {
+        std::array<int16_t, kStreamHalf> pcm;
+        pcm.fill(value);
+        bus_write_block(kRam + half * kStreamHalf * kSampleBytes,
+                        reinterpret_cast<const uint8_t*>(pcm.data()), sizeof(pcm));
+    };
+    bus_write(kSlot, 0x8000, 2);      // stop the earlier monitor test's slot
+    bus_write(kSlot + 8, 0, 4);
+    bus_write(kSlot + 12, kStreamHalf * 2, 4);
+    bus_write(kSlot + 0x24, 0xF00, 4); // full channel send
+    bus_write(0x00702800, 0xF, 4);     // full master gain
+    refill(0, 1000);
+    refill(1, 1100);
+    expect(arm::ld(0, 2) == 1000, "the ARM did not see the SH-4's sample DMA");
+    arm::strb(kArmSlot + 1, 0xC2);    // start looping PCM through the ARM's register hook
+    expect_read(kSlot + 1, 1, 0x42);  // the key-execute strobe clears
+
+    std::vector<int16_t> block;
+    {
+        auto held = dreamcast::sound::lock();
+        dreamcast::sound::take_samples(block);
+    }
+    for (unsigned step = 0; step < kRefills; ++step) {
+        play_to_sample(kStreamStart + (step + 1) * kStreamHalf);
+        expect_read(kPosition, 2, step % 2 == 0 ? kStreamHalf : 0);
+        expect(arm::ldrb(kArmStatus) == 0, "unexpected envelope status during streamed playback");
+        expect(arm::ldrb(kArmStatus + 1) == (step % 2 == 0 ? 0u : 0x80u), "the ARM missed the music ring wrap");
+        refill(step % 2, static_cast<int16_t>(1200 + step * 100));
+        auto held = dreamcast::sound::lock();
+        dreamcast::sound::take_samples(block);
+        expect(block.size() == kStreamHalf * 2, "streamed audio has a gap or extra frames");
+        const auto expected = static_cast<int16_t>(1000 + step * 100);
+        const auto boundary = static_cast<int16_t>(step ? expected - 100 : expected);
+        expect(block[0] == boundary && block[1] == boundary, "streamed audio lost its boundary sample");
+        for (size_t i = 2; i < block.size(); ++i)
+            expect(block[i] == expected, "streamed audio repeated stale PCM");
+    }
+
+    // A DMA arriving between mixer ticks must not replace samples elapsed
+    // before the write, even if the last monitor read was at the previous tick.
+    play_to_sample(kStreamStart + (kRefills + 1) * kStreamHalf);
+    refill(0, 20);
+    auto held = dreamcast::sound::lock();
+    dreamcast::sound::take_samples(block);
+    expect(block.size() == kStreamHalf * 2 && block[16] == 7400, "DMA changed previously elapsed sound");
+}
+
+void mixer_catch_up() {
+    using namespace qilin::rt;
+    namespace sound = dreamcast::sound;
+    constexpr uint64_t kFrames = 48'000;
+    constexpr size_t kRetained = sound::kRate * 150 / 1000;
+    uint64_t start = dreamcast::samples_at(guest_time, sound::kRate) + 1;
+    constexpr std::array<uint8_t, 8> samples{0x12, 0x93, 0x28, 0x04, 0xA1, 0x58, 0x36, 0x27};
+    bus_write_block(0x00800000u, samples.data(), static_cast<unsigned>(samples.size()));
+    bus_write(kSlot + 8, 3, 2);
+    bus_write(kSlot + 12, 13, 2);
+    bus_write(kSlot + 0x18, 0x7A00, 2); // octave -1, FNS 512: three quarters speed
+
+    std::vector<int16_t> pcm;
+    const auto take = [&] {
+        auto held = sound::lock();
+        sound::sync();
+        sound::take_samples(pcm);
+    };
+    for (const uint32_t format : {0x80u, 0x100u}) { // PCM8 and ADPCM
+        const auto key_on = [&](uint64_t sample) {
+            play_to_sample(sample);
+            bus_write(kSlot, 0x8000, 2);
+            bus_write(kSlot, 0xC200 | format, 2);
+            take();
+        };
+
+        key_on(start);
+        std::vector<int16_t> stepped;
+        for (uint64_t offset = 4000; offset <= kFrames; offset += 4000) {
+            play_to_sample(start + offset);
+            take();
+            stepped.insert(stepped.end(), pcm.begin(), pcm.end());
+        }
+        const uint32_t expected_position = bus_read(kPosition, 2);
+        expect_read(kStatus + 1, 1, 0x80);
+        expect(stepped.size() == kFrames * 2, "normal mixer batches lost frames");
+
+        start += kFrames + 1;
+        key_on(start);
+        play_to_sample(start + kFrames);
+        take();
+        expect(pcm.size() == kRetained * 2, "the mixer retained old frames after a stall");
+        expect(std::equal(pcm.begin(), pcm.end(), stepped.end() - static_cast<std::ptrdiff_t>(pcm.size())),
+               "catch-up changed the pitch phase, loop history, or retained samples");
+        expect_read(kPosition, 2, expected_position);
+        expect_read(kStatus + 1, 1, 0x80);
+        start += kFrames + 1;
+    }
+}
+
+void mixer_blocks() {
+    using namespace qilin::rt;
+    namespace sound = dreamcast::sound;
+    constexpr uint32_t frames = 779;
+    constexpr uint32_t ram_offset = 0x2000;
+    std::array<uint8_t, 256> samples;
+    for (size_t i = 0; i < samples.size(); ++i) samples[i] = static_cast<uint8_t>(i * 47);
+    uint64_t start = dreamcast::samples_at(guest_time, sound::kRate) + 1;
+    bus_write_block(0x00800000u + ram_offset, samples.data(), static_cast<unsigned>(samples.size()));
+    for (uint32_t voice = 0; voice < 3; ++voice) {
+        const uint32_t channel = kSlot + voice * 0x80;
+        bus_write(channel + 4, ram_offset + voice * 64, 2);
+        bus_write(channel + 8, 3, 2);
+        bus_write(channel + 12, 29, 2);
+        bus_write(channel + 0x18, voice == 2 ? 0x7A00 : voice == 1 ? 0x800 : 0, 2);
+        bus_write(channel + 0x24, 0xF00 | voice * 3, 2);
+        bus_write(channel + 0x28, 0x1000, 2);
+    }
+
+    std::vector<int16_t> result;
+    const auto take = [&] {
+        auto held = sound::lock();
+        sound::sync();
+        sound::take_samples(result);
+    };
+    const auto play = [&] {
+        play_to_sample(start);
+        for (uint32_t voice = 0; voice < 3; ++voice) bus_write(kSlot + voice * 0x80, 0, 2);
+        bus_write(kSlot, 0x8000, 2);
+        for (uint32_t voice = 0; voice < 3; ++voice) {
+            const uint32_t control = voice == 0 ? 0x4000 : 0x4200u | (voice << 7);
+            bus_write(kSlot + voice * 0x80, control | (voice == 2 ? 0x8000u : 0), 2);
+        }
+        take();
+    };
+
+    play();
+    play_to_sample(start + frames);
+    take();
+    const auto whole = result;
+    expect(whole.size() == frames * 2 && std::any_of(whole.begin(), whole.end(), [](int16_t sample) { return sample != 0; }),
+           "mixed PCM and ADPCM voices should produce the complete block");
+    {
+        auto held = sound::lock();
+        expect(sound::finished(1) && !sound::finished(2) && !sound::finished(3),
+               "the one-shot PCM voice should end while both looping voices continue");
+    }
+
+    start += frames + 1;
+    play();
+    std::vector<int16_t> split;
+    uint32_t elapsed = 0;
+    for (uint32_t count : {1u, 127u, 128u, 129u, 394u}) {
+        elapsed += count;
+        play_to_sample(start + elapsed);
+        take();
+        split.insert(split.end(), result.begin(), result.end());
+    }
+    expect(split == whole, "uneven mixing batches changed the combined PCM and ADPCM output");
+}
+
+void sound_timers() {
+    using qilin::rt::bus_write;
+    constexpr uint32_t timer = 0x00702890, sci = 0x007028A0, mci = 0x007028B8;
+    bus_write(timer, 0x01FE, 2);
+    bus_write(timer + 1, 2, 1);
+    expect_read(timer, 1, 0xFE);
+    expect_read(timer + 1, 1, 2);
+    expect_read(timer + 2, 2, 0);
+    bus_write(timer, 0xFF, 1);
+    expect_read(timer, 2, 0x2FF);
+    play_to_sample(kStreamStart + (kRefills + 1) * kStreamHalf + 4);
+    expect_read(sci, 2, 0x1C0);
+    expect_read(mci, 2, 0x1C0);
+    expect(interrupts == 0, "a masked AICA timer interrupted the main CPU");
+    bus_write(mci - 4, 0x40, 1);
+    expect(interrupts == 1, "enabling an already pending AICA interrupt did not deliver it");
+    bus_write(mci + 4, 0x40, 1);
+    expect_read(mci, 2, 0x180);
+}
+
+void restart_sound_cpu() {
+    using namespace qilin::rt;
+    using namespace std::chrono_literals;
+    const auto wait_for = [](auto ready, const char* message) {
+        const auto until = std::chrono::steady_clock::now() + 2s;
+        while (!ready()) {
+            expect(std::chrono::steady_clock::now() < until, message);
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+    expect_read(kResetReg, 1, 1);
+    bus_write(kResetReg, 0, 1);
+    wait_for([] { return arm_starts.load() == 1; }, "the sound CPU did not leave reset");
+    bus_write(kResetReg, 1, 1);
+    bus_write(kResetRam, 17, 4);
+    bus_write(kResetReg, 0, 1);
+    resume_old_driver.store(true);
+    wait_for([] { return bus_read(kResetRam, 4) == 18; }, "the old sound CPU touched RAM after reset or the new CPU did not start");
+    expect(arm_starts.load() == 2, "the sound CPU was started more than once for one reset release");
+    bus_write(kResetReg, 1, 1);
+}
+
+void sh4_timers() {
+    using qilin::rt::bus_write;
+    constexpr uint32_t tstr = 0xFFD80004, tcor = tstr + 4, tcnt = tcor + 4, tcr = tcnt + 4;
+    dreamcast::map_sh4_peripherals();
+    bus_write(tcr, 4, 2);  // divide the 50 MHz peripheral clock by 1024
+    bus_write(tcnt, 100000, 4);
+    bus_write(tstr, 1, 1);
+    guest_time += 1'024'000'000;  // exactly 50,000 ticks
+    expect_read(tcnt, 4, 50000);
+    guest_time += 10240;  // half a timer tick
+    bus_write(tstr, 3, 1);        // start timer 1 without shifting timer 0
+    guest_time += 10240;
+    expect_read(tcnt, 4, 49999);
+
+    bus_write(tcnt, 2, 4);
+    bus_write(tcor, 9, 4);
+    guest_time += 4 * 20480;
+    bus_write(tcor, 19, 4);
+    expect_read(tcnt, 4, 8);      // the new reload value applies to the next wrap
+    expect_read(tcr, 2, 0x104);
+    bus_write(tcr, 4, 2);
+    bus_write(tcnt, 0, 4);
+    guest_time += 20480;
+    bus_write(tcnt, 30, 4);
+    expect_read(tcr, 2, 0x104);  // writing the counter doesn't acknowledge an interrupt
+
+    constexpr uint32_t ipra = 0xFFD00004u;
+    qilin::rt::map({ipra, ipra + 2, "test timer priority", [](uint32_t, unsigned) { return 0x5000u; }, nullptr});
+    bus_write(tcnt, 3, 4);
+    bus_write(tcr, 0x24, 2);  // enable and acknowledge
+    expect_read(tcr, 2, 0x24);
+    qilin::rt::Context context;
+    context.sr = 0xF0;
+    uint64_t next = UINT64_MAX;
+    expect(!dreamcast::timer_interrupts(context, next) && next == guest_time + 4 * 20480,
+           "TMU underflow deadline must use the remaining prescaled ticks");
+    guest_time = next;
+    next = UINT64_MAX;
+    expect(dreamcast::timer_interrupts(context, next) && next == UINT64_MAX && !tmu_interrupts,
+           "a masked underflow stays pending without waking the scheduler again");
+    context.sr = 0;
+    expect(!dreamcast::timer_interrupts(context, next) && next == guest_time + 20 * 20480 && tmu_interrupts == 1,
+           "an acknowledged interrupt must schedule the next wrap");
+    expect_read(tcr, 2, 0x24);
+    ++guest_time;
+    next = UINT64_MAX;
+    expect(!dreamcast::timer_interrupts(context, next) && tmu_interrupts == 1,
+           "the same timer underflow must not reassert after acknowledgement");
+    guest_time = next;
+    bus_write(tstr, 0, 1);
+    next = UINT64_MAX;
+    expect(!dreamcast::timer_interrupts(context, next) && tmu_interrupts == 2 && next == UINT64_MAX,
+           "stopping a timer must preserve a latched interrupt without scheduling more wraps");
+}
+}  // namespace
+
+namespace dreamcast {
+uint64_t guest_ns() { return guest_time; }
+void raise_external_event(unsigned) { ++interrupts; }
+}
+
+namespace dreamcast::game {
+void timer_interrupt(qilin::rt::Context&, uint32_t event) {
+    expect(event == 0x400, "unexpected TMU interrupt");
+    ++tmu_interrupts;
+    qilin::rt::bus_write(0xFFD80010u, 0x24, 2);
+}
+}
+
+namespace qilin::armgen {
+void arm_000000(arm_rt::Context& c) {
+    expect(c.control == (arm_rt::kSvc | arm_rt::kFiqDisable | arm_rt::kIrqDisable) && c.r[0] == 0,
+           "the restarted ARM core did not begin with a fresh context");
+    c.r[0] = 1;
+    if (arm_starts.fetch_add(1) == 0) {
+        while (!resume_old_driver.load()) std::this_thread::yield();
+        arm_rt::st(0x200, 0, 4);
+    } else {
+        arm_rt::st(0x200, arm_rt::ld(0x200, 4) + 1, 4);
+    }
+    for (;;) (void)arm_rt::ld(0x200, 4);
+}
+void arm_00001c(arm_rt::Context&) { std::abort(); }
+}
+
+namespace qilin::rt {
+// No lifted SH-4 functions are needed by this bus test.
+extern const FnEntry g_functions[] = {{0, nullptr, false, false}};
+extern const size_t g_function_count = 0;
+extern const JumpSiteEntry g_jump_sites[] = {{0, nullptr}};
+extern const size_t g_jump_site_count = 0;
+}
+
+int main() {
+    using qilin::rt::bus_write;
+    dreamcast::map_aica(nullptr);
+    msr::sound_cpu::install();
+    bus_write(kSlot + 8, 2, 4);      // LSA
+    bus_write(kSlot + 12, 0x104, 4); // LEA (exclusive)
+    bus_write(kSlot, 0xC200, 4);     // KYONEX, KYONB, looping PCM16
+    bus_write(0x0070280C, 0x100, 4); // monitor channel 1
+
+    play_to_sample(0x103);
+    expect_read(kPosition, 1, 3);
+    expect_read(kPosition + 1, 1, 1);
+    expect_read(kPosition, 2, 0x103);
+    expect_read(kStatus, 4, 0);
+
+    play_to_sample(0x104);
+    expect_read(kPosition, 4, 2);
+    expect_read(kStatus, 1, 0);
+    expect_read(kStatus + 1, 1, 0x80);
+    expect_read(kStatus + 1, 1, 0);
+
+    play_to_sample(0x206);
+    expect_read(kStatus, 2, 0x8000);
+    expect_read(kStatus, 4, 0);
+    play_to_sample(0x308);
+    expect_read(kStatus, 4, 0x8000);
+    expect_read(kStatus, 2, 0);
+    streamed_refills();
+    sound_timers();
+    sh4_timers();
+    mixer_catch_up();
+    mixer_blocks();
+    restart_sound_cpu();
+    qilin::rt::end(0);  // process-lifetime sound worker, as in the game
+}

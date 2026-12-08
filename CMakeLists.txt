@@ -204,7 +204,7 @@ if(WIN32)
 endif()
 
 find_package(Threads REQUIRED)
-add_executable(dreamcast_clock_test dreamcast/tests/clock_test.cpp dreamcast/src/clock.cpp)
+add_executable(dreamcast_clock_test dreamcast/tests/clock_test.cpp dreamcast/src/clock.cpp dreamcast/src/interrupt_clock.cpp)
 target_include_directories(dreamcast_clock_test PRIVATE dreamcast/src)
 target_link_libraries(dreamcast_clock_test PRIVATE qilin_warnings Threads::Threads)
 add_test(NAME dreamcast_clock_test COMMAND dreamcast_clock_test)
@@ -347,7 +347,7 @@ if(QILIN_HOST)
     # sound chip's channels and flash memory. Built without the game, so CI compiles it.
     add_library(dreamcast_hw STATIC dreamcast/src/pvr.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp
         dreamcast/src/video.cpp dreamcast/src/maple.cpp dreamcast/src/sh4.cpp dreamcast/src/clock.cpp dreamcast/src/ta.cpp
-        dreamcast/src/interrupts.cpp dreamcast/src/sound.cpp dreamcast/src/flash.cpp dreamcast/src/aica.cpp)
+        dreamcast/src/interrupts.cpp dreamcast/src/interrupt_clock.cpp dreamcast/src/sound.cpp dreamcast/src/flash.cpp dreamcast/src/aica.cpp)
     target_include_directories(dreamcast_hw PUBLIC dreamcast/src)
     target_link_libraries(dreamcast_hw PUBLIC qilin_runtime dreamcast_menu qilin_disc qilin_file_store PRIVATE SDL3::SDL3-static qilin_warnings)
     target_compile_definitions(dreamcast_hw PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
@@ -407,6 +407,11 @@ if(QILIN_HOST)
     target_link_libraries(qilin_audio_callback_test PRIVATE qilin_host SDL3::SDL3-static qilin_warnings)
     add_test(NAME qilin_audio_callback_test COMMAND qilin_audio_callback_test)
     set_tests_properties(qilin_audio_callback_test PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_AUDIO_DEVICE_SAMPLE_FRAMES=128" TIMEOUT 40)
+    add_executable(dreamcast_aica_test dreamcast/tests/aica_test.cpp msr/src/sound_cpu.cpp recomp/runtime/bus.cpp
+        recomp/runtime/dispatch.cpp recomp/runtime/system.cpp)
+    target_include_directories(dreamcast_aica_test PRIVATE msr/src)
+    target_link_libraries(dreamcast_aica_test PRIVATE dreamcast_hw qilin_platform qilin_warnings Threads::Threads)
+    add_test(NAME dreamcast_aica_test COMMAND dreamcast_aica_test)
     # Extra environment for the tests that draw (VAR=value;...). CI's sanitizer run preloads the
     # Vulkan driver, so the loader's dlclose at vkDestroyInstance doesn't unmap it before the leak
     # check, which then can't name (or suppress) what the driver keeps.
@@ -444,6 +449,7 @@ endif()
 add_library(msr_port STATIC msr/src/onchip.cpp msr/src/bios.cpp msr/src/rtc.cpp msr/src/drive.cpp msr/src/launcher.cpp msr/src/adx.cpp msr/src/romfont.cpp msr/src/console.cpp msr/src/frame_rate.cpp)
 target_include_directories(msr_port PUBLIC msr/src)
 target_link_libraries(msr_port PUBLIC qilin_runtime qilin_disc PRIVATE qilin_warnings)
+target_include_directories(msr_port PRIVATE tools/player-kit/launcher)  # shared JSON parser
 if(QILIN_HOST)
     target_link_libraries(msr_port PUBLIC dreamcast_hw)  # flash memory (the boot ROM's FLASHROM calls)
 else()

@@ -353,7 +353,10 @@ void Menu::frame_shown() {
 void Menu::take_capture_frame() {
     std::vector<uint8_t> rgba;
     uint32_t w = 0, h = 0;
-    if (frame_source_ && frame_source_(rgba, w, h) && !rgba.empty()) frames_.push_back(host::png_rgb(rgba.data(), w, h));
+    if (frame_source_ && frame_source_(rgba, w, h)) {
+        auto png = host::png_rgb(rgba, w, h);
+        if (!png.empty()) frames_.push_back(std::move(png));
+    }
 }
 
 // captures/capture-<date>-<time>.tar in the data folder: the pictures, the
@@ -368,7 +371,8 @@ void Menu::finish_capture() {
     const std::filesystem::path dir = folder_ / "captures";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    const std::string name = std::string("capture-") + stamp;
+    const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::string name = std::string("capture-") + stamp + "-" + std::to_string(ticks);
     const std::filesystem::path file = dir / (name + ".tar");
     host::TarWriter tar(file);
     for (size_t i = 0; i < frames_.size(); ++i)
@@ -376,13 +380,14 @@ void Menu::finish_capture() {
     const std::string settings = settings_text(s_);
     tar.add(name + "/" QILIN_APP ".ini", settings.data(), settings.size());
 #if defined(QILIN_IOS)
-    tar.add_file(name + "/log.txt", folder_ / "log.txt");  // (stderr, there: host/src/ios.cpp)
+    const bool log_added = tar.add_file(name + "/log.txt", folder_ / "log.txt");  // (stderr, there: host/src/ios.cpp)
 #else
-    tar.add_file(name + "/" QILIN_APP ".log", folder_ / QILIN_APP ".log");  // (the game's main.cpp)
+    const bool log_added = tar.add_file(name + "/" QILIN_APP ".log", folder_ / QILIN_APP ".log");  // (the game's main.cpp)
 #endif
     std::string info = std::string(QILIN_APP_TITLE " QilinRecomp ") + QILIN_VERSION + "\n";
     info += "graphics device: " + display_.device_name() + "\n";
     info += "internal resolution: " + std::to_string(running_scale_) + "x\n";
+    if (!log_added) info += "game log unavailable\n";
     const host::FrameTimes::Summary ft = display_.frame_times().summary();
     char line[192];
     std::snprintf(line, sizeof line, "frame times: %.1f fps (%.2f ms), 1%% low %.1f, 0.1%% low %.1f, worst %.1f ms over %u frames\n", ft.fps,
@@ -492,7 +497,8 @@ void Menu::controls_page() {
     if (ImGui::SliderInt("Rumble strength", &strength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.rumble_strength = unsigned(strength);
     ImGui::EndDisabled();
 
-    ImGui::SeparatorText("The Dreamcast controller (a pad's left stick and triggers work its own in full)");
+    ImGui::SeparatorText("Dreamcast controller");
+    ImGui::TextUnformatted("Trigger-to-trigger bindings preserve analogue control.");
     ImGuiIO& io = ImGui::GetIO();
     if (ImGui::BeginTable("bindings", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Button", ImGuiTableColumnFlags_WidthStretch, 0.28f);

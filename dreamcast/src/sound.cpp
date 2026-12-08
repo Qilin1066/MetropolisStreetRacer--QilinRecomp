@@ -16,6 +16,7 @@
 #include "sound.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +27,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "clock.hpp"
@@ -41,6 +43,8 @@ namespace rt = qilin::rt;
 namespace {
 
 constexpr uint32_t kRamMask = (2u << 20) - 1;
+constexpr uint32_t kPhaseUnits = 1u << 18;  // exact pitch fraction at octave -8
+constexpr size_t kMaxPendingFrames = kRate * 150 / 1000;
 
 std::mutex g_mutex;
 const uint8_t* g_regs = nullptr;
@@ -54,7 +58,15 @@ uint32_t reg(uint32_t off) {
 }
 
 // 3 dB steps: 10^(-3 n / 20).
-float attenuation(unsigned steps) { return static_cast<float>(std::pow(10.0, -3.0 * steps / 20.0)); }
+float total_level(unsigned steps) {
+    static const auto gains = [] {
+        std::array<float, 256> table{};
+        for (size_t i = 0; i < table.size(); ++i) table[i] = static_cast<float>(std::pow(10.0, -0.375 * double(i) / 20.0));
+        return table;
+    }();
+    return gains[steps];
+}
+float attenuation(unsigned steps) { return total_level(steps * 8); }
 float send_level(unsigned level) { return level == 0 ? 0.0f : attenuation(15 - level); }
 // The two sides' gains for a pan value.
 void pan(unsigned p, float& left, float& right) {
@@ -74,7 +86,7 @@ struct Channel {
     uint32_t start = 0;   // the start address, latched at key on
     unsigned format = 0;
     uint32_t index = 0;  // the sample `now` is (CA)
-    double frac = 0;     // how far from `before` to `now`
+    uint32_t phase = 0;  // fraction from before to now in kPhaseUnits
     float before = 0, now = 0;
     // ADPCM: the decoder's state after `index`, and after the loop's start
     // the first time it was passed (a loop goes back to it).
@@ -87,20 +99,30 @@ Channel g_ch[64];
 
 int16_t pcm16(uint32_t a) { return static_cast<int16_t>(g_ram[a & kRamMask] | g_ram[(a + 1) & kRamMask] << 8); }
 
+constexpr unsigned kDynamicFormat = 4;
+
 // Sample i of channel c, decoding forward for ADPCM (i is index + 1).
+// Mixing picks the hardware format outside the per-sample loop.
+template <unsigned Format = kDynamicFormat>
 float decode_next(Channel& c, uint32_t i) {
-    switch (c.format) {
-    case 0: return pcm16(c.start + 2 * i);
-    case 1: return static_cast<float>(static_cast<int8_t>(g_ram[(c.start + i) & kRamMask])) * 256.0f;
-    case 2: {
+    if constexpr (Format == 0) {
+        return pcm16(c.start + 2 * i);
+    } else if constexpr (Format == 1) {
+        return static_cast<float>(static_cast<int8_t>(g_ram[(c.start + i) & kRamMask])) * 256.0f;
+    } else if constexpr (Format == 2) {
         const uint8_t byte = g_ram[(c.start + i / 2) & kRamMask];
         const int n = (i & 1u) ? byte >> 4 : byte & 15;
         const int diff = ((2 * (n & 7) + 1) * c.step) >> 3;
         c.signal = std::clamp(c.signal + ((n & 8) ? -diff : diff), -32768, 32767);
         c.step = std::clamp((c.step * kStepScale[n & 7]) >> 8, kStepMin, kStepMax);
         return static_cast<float>(c.signal);
-    }
-    default: rt::fatal("sound: channel format %u (long ADPCM) isn't supported", c.format);
+    } else {
+        switch (c.format) {
+        case 0: return decode_next<0>(c, i);
+        case 1: return decode_next<1>(c, i);
+        case 2: return decode_next<2>(c, i);
+        default: rt::fatal("sound: channel format %u (long ADPCM) isn't supported", c.format);
+        }
     }
 }
 
@@ -115,30 +137,49 @@ void key_on(unsigned n) {
     if (reg(n * 0x80u + 8) == 0) c.saved = true, c.saved_signal = c.signal, c.saved_step = c.step, c.saved_sample = c.now;
 }
 
-// One step forward through the samples: the loop's end goes back to its
-// start, or ends the channel.
-void advance(Channel& c, uint32_t base) {
-    const uint32_t lsa = reg(base + 8), lea = reg(base + 12);
+// LEA is the first sample outside the loop. Step back to LSA or end the
+// channel before reading that sample.
+template <unsigned Format = kDynamicFormat>
+void advance(Channel& c, uint32_t lsa, uint32_t lea, bool loop) {
     c.before = c.now;
-    if (c.index >= lea) {
+    if (c.index + 1 >= lea) {
         c.looped = true;
-        if (!(reg(base) & 0x200u)) {
+        if (!loop) {
             c.ended = true;
             c.now = 0;
             return;
         }
         c.index = lsa;
-        if (c.format == 2) {
+        if ((Format == kDynamicFormat ? c.format : Format) == 2) {
             if (!c.saved) rt::fatal("sound: an ADPCM loop back to a start never played");
             c.signal = c.saved_signal, c.step = c.saved_step, c.now = c.saved_sample;
         } else {
-            c.now = decode_next(c, lsa);
+            c.now = decode_next<Format>(c, lsa);
         }
         return;
     }
     ++c.index;
-    c.now = decode_next(c, c.index);
+    c.now = decode_next<Format>(c, c.index);
     if (c.index == lsa && !c.saved) c.saved = true, c.saved_signal = c.signal, c.saved_step = c.step, c.saved_sample = c.now;
+}
+
+// Advance old audio without mixing it. At a loop wrap, whole turns can
+// be omitted because PCM repeats and ADPCM restores its saved decoder state.
+void skip_channel(Channel& c, uint32_t lsa, uint32_t lea, bool loop, uint32_t pitch, uint64_t frames) {
+    const uint64_t phase = c.phase + (frames % kPhaseUnits) * pitch;
+    uint64_t steps = (frames / kPhaseUnits) * pitch + phase / kPhaseUnits;
+    c.phase = static_cast<uint32_t>(phase % kPhaseUnits);
+    while (steps && !c.ended) {
+        const bool wraps = c.index + 1 >= lea;
+        advance(c, lsa, lea, loop);
+        --steps;
+        if (wraps && loop) {
+            const uint32_t length = lea > lsa ? lea - lsa : 1;
+            // Decode one full turn after the wrap to reproduce the last
+            // sample before the loop start, even after a live register change.
+            if (steps > length) steps = length + steps % length;
+        }
+    }
 }
 
 // CD audio: the drive's play.
@@ -194,25 +235,74 @@ void cd_sample(float& left, float& right) {
     g_cd.frame = 0;
     if (++g_cd.at < g_cd.end) return;
     // The end: again from the start for each repeat left (15: for ever), or stop there.
-    if (g_cd.repeats == 15 || g_cd.repeats-- > 0) {
+    if (g_cd.repeats > 0) {
+        if (g_cd.repeats < 15) --g_cd.repeats;
         g_cd.at = g_cd.start;
     } else {
         g_cd.playing = false;
     }
 }
 
+void skip_cd(uint64_t frames) {
+    if (!g_cd.playing) return;
+    const uint64_t remaining = uint64_t{g_cd.end - g_cd.at} * kFramesPerSector - g_cd.frame;
+    if (frames >= remaining) {
+        frames -= remaining;
+        const uint64_t length = uint64_t{g_cd.end - g_cd.start} * kFramesPerSector;
+        const uint64_t wraps = frames / length + 1;
+        if (g_cd.repeats < 15 && wraps > g_cd.repeats) {
+            g_cd.playing = false;
+            g_cd.at = g_cd.end;
+            g_cd.frame = g_cd.repeats = 0;
+            return;
+        }
+        if (g_cd.repeats < 15) g_cd.repeats -= static_cast<uint32_t>(wraps);
+        g_cd.at = g_cd.start;
+        g_cd.frame = 0;
+        frames %= length;
+    }
+    frames += g_cd.frame;
+    g_cd.at += static_cast<uint32_t>(frames / kFramesPerSector);
+    g_cd.frame = static_cast<uint32_t>(frames % kFramesPerSector);
+}
+
 void (*g_tick)() = nullptr;
-uint64_t g_rendered = 0;     // samples rendered since guest time 0
+uint64_t g_rendered = 0;     // the guest sample clock processed through this point
+uint64_t g_discarded = 0;   // stale frames dropped before device submission
 std::vector<int16_t> g_out;  // rendered, not yet taken by the mixer thread
 
-void render(uint64_t samples) {
-    struct Live {
-        Channel* c;
-        uint32_t base;
-        double step;
-        float left, right;
-    };
-    Live live[64];
+struct Voice {
+    Channel* channel;
+    uint32_t lsa, lea;
+    bool loop;
+    uint32_t step;
+    float left, right;
+};
+struct Stereo {
+    float left, right;
+};
+
+template <unsigned Format>
+void mix_voice(const Voice& v, Stereo* out, size_t frames) {
+    Channel& c = *v.channel;
+    const auto lsa = v.lsa, lea = v.lea, step = v.step;
+    const bool loop = v.loop;
+    const float gain_l = v.left, gain_r = v.right;
+    for (size_t i = 0; i < frames; ++i) {
+        const float x = c.before + (c.now - c.before) * (static_cast<float>(c.phase) / kPhaseUnits);
+        out[i].left += x * gain_l;
+        out[i].right += x * gain_r;
+        c.phase += step;
+        while (c.phase >= kPhaseUnits) {
+            c.phase -= kPhaseUnits;
+            advance<Format>(c, lsa, lea, loop);
+            if (c.ended) return;
+        }
+    }
+}
+
+void render(size_t samples, uint64_t skipped) {
+    Voice live[64];
     unsigned count = 0;
     for (unsigned n = 0; n < 64; ++n) {
         Channel& c = g_ch[n];
@@ -223,9 +313,21 @@ void render(uint64_t samples) {
         float l, r;
         pan(levels & 0x1Fu, l, r);
         const float g = send_level((levels >> 8) & 15u) *
-                        static_cast<float>(std::pow(10.0, -0.375 * double((reg(base + 0x28) >> 8) & 0xFFu) / 20.0));
-        live[count++] = {&c, base, std::ldexp(1.0 + double(pitch & 0x3FFu) / 1024.0, oct), l * g, r * g};
+                        total_level((reg(base + 0x28) >> 8) & 0xFFu);
+        live[count++] = {&c, reg(base + 8), reg(base + 12), (reg(base) & 0x200u) != 0,
+                         (1024u + (pitch & 0x3FFu)) << (oct + 8), l * g, r * g};
     }
+    if (skipped) {
+        for (unsigned k = 0; k < count; ++k) {
+            const Voice& v = live[k];
+            skip_channel(*v.channel, v.lsa, v.lea, v.loop, v.step, skipped);
+        }
+        skip_cd(skipped);
+    }
+    const size_t at = g_out.size();
+    g_out.resize(at + samples * 2);
+    if (!count && !g_cd.playing) return;
+
     float cd_l[2], cd_r[2];
     for (unsigned k = 0; k < 2; ++k) {
         const uint32_t v = reg(0x2040u + 4 * k);
@@ -233,24 +335,37 @@ void render(uint64_t samples) {
         cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
     }
     const float master = send_level(reg(0x2800) & 15u);
-    const size_t at = g_out.size();
-    g_out.resize(at + samples * 2);
-    for (uint64_t s = 0; s < samples; ++s) {
-        float left = 0, right = 0;
+    // Mix a block one voice at a time so its sample stream and decoder
+    // state stay hot. Each sample still sums voices in channel order.
+    constexpr size_t kBlockFrames = 128;
+    Stereo mix[kBlockFrames];
+    for (size_t first = 0; first < samples;) {
+        const size_t frames = std::min(samples - first, kBlockFrames);
+        std::fill_n(mix, frames, Stereo{});
         for (unsigned k = 0; k < count; ++k) {
-            Live& v = live[k];
-            Channel& c = *v.c;
-            if (c.ended) continue;
-            const float x = c.before + (c.now - c.before) * static_cast<float>(c.frac);
-            left += x * v.left, right += x * v.right;
-            c.frac += v.step;
-            while (c.frac >= 1.0 && !c.ended) c.frac -= 1.0, advance(c, v.base);
+            const Voice& voice = live[k];
+            if (voice.channel->ended) continue;
+            switch (voice.channel->format) {
+            case 0: mix_voice<0>(voice, mix, frames); break;
+            case 1: mix_voice<1>(voice, mix, frames); break;
+            case 2: mix_voice<2>(voice, mix, frames); break;
+            default: rt::fatal("sound: channel format %u (long ADPCM) isn't supported", voice.channel->format);
+            }
         }
-        float in_l = 0, in_r = 0;
-        cd_sample(in_l, in_r);
-        left += in_l * cd_l[0] + in_r * cd_l[1], right += in_l * cd_r[0] + in_r * cd_r[1];
-        g_out[at + 2 * s] = static_cast<int16_t>(std::clamp(left * master, -32768.0f, 32767.0f));
-        g_out[at + 2 * s + 1] = static_cast<int16_t>(std::clamp(right * master, -32768.0f, 32767.0f));
+        if (g_cd.playing) {
+            for (size_t i = 0; i < frames; ++i) {
+                float in_l = 0, in_r = 0;
+                cd_sample(in_l, in_r);
+                mix[i].left += in_l * cd_l[0] + in_r * cd_l[1];
+                mix[i].right += in_l * cd_r[0] + in_r * cd_r[1];
+            }
+        }
+        int16_t* out = g_out.data() + at + first * 2;
+        for (size_t i = 0; i < frames; ++i) {
+            out[2 * i] = static_cast<int16_t>(std::clamp(mix[i].left * master, -32768.0f, 32767.0f));
+            out[2 * i + 1] = static_cast<int16_t>(std::clamp(mix[i].right * master, -32768.0f, 32767.0f));
+        }
+        first += frames;
     }
 }
 
@@ -282,16 +397,29 @@ void set_tick(void (*tick)()) { g_tick = tick; }
 void sync() {
     if (!g_regs) return;
     const uint64_t target = samples_at(guest_ns(), kRate);
-    if (target > g_rendered) render(target - g_rendered), g_rendered = target;
+    if (target <= g_rendered) return;
+    const uint64_t elapsed = target - g_rendered;
+    const auto frames = static_cast<size_t>(std::min<uint64_t>(elapsed, kMaxPendingFrames));
+    const size_t queued = g_out.size() / 2;
+    const size_t discard = queued > kMaxPendingFrames - frames ? queued - (kMaxPendingFrames - frames) : 0;
+    if (discard) g_out.erase(g_out.begin(), g_out.begin() + static_cast<std::ptrdiff_t>(discard * 2));
+    const uint64_t skipped = elapsed - frames;
+    g_discarded += discard + skipped;
+    render(frames, skipped);
+    g_rendered = target;
 }
 
 void key_execute() {
-    sync();
     for (unsigned n = 0; n < 64; ++n) {
         const bool kyonb = reg(n * 0x80u) & 0x4000u;
         if (kyonb && !g_ch[n].on) key_on(n);
         else if (!kyonb && g_ch[n].on) g_ch[n] = Channel{};
     }
+}
+
+void take_samples(std::vector<int16_t>& block) {
+    block.swap(g_out);
+    g_out.clear();
 }
 
 uint32_t position(unsigned channel) {
@@ -307,14 +435,18 @@ bool finished(unsigned channel) {
 // A driver streaming through a looping channel (MSR's music: CRI ADX into a
 // ring in sound RAM) reads how far the channel has played here to know when
 // to refill; without it the ring's first part plays over and over.
-uint32_t monitor(uint32_t offset) {
+uint32_t monitor(uint32_t offset, unsigned size) {
     sync();
     Channel& c = g_ch[(reg(0x280C) >> 8) & 63u];
-    if (offset == 0x2814) return c.index & 0xFFFFu;
-    // No envelope is modelled: a sounding channel is at full level (EG 0,
-    // attack), a silent one released at the bottom (SGC 3, EG 0x1FFF).
-    uint32_t v = c.on && !c.ended ? 0u : (3u << 13 | 0x1FFFu);
-    if (c.looped) v |= 0x8000u, c.looped = false;
+    uint32_t v = c.index & 0xFFFFu;
+    if (offset < 0x2814) {
+        // A sounding channel is at full level. A silent one is released.
+        v = c.on && !c.ended ? 0u : (3u << 13 | 0x1FFFu);
+        if (c.looped) v |= 0x8000u;
+        // Acknowledge LP only when the read includes the byte carrying bit 15.
+        if (size > 1 || (offset & 1u)) c.looped = false;
+    }
+    if (size == 1) return (v >> ((offset & 1u) * 8)) & 0xFFu;
     return v;
 }
 
@@ -327,7 +459,7 @@ void cd_play(unsigned first, unsigned last, uint32_t repeats) {
         if (t.number == first) from = &t;
         if (t.number == last) to = &t;
     }
-    if (!from || !to || from->data || to->data || last < first || repeats > 15)
+    if (!from || !to || from->data || to->data || last < first || from->start >= to->end() || repeats > 15)
         rt::fatal("sound: CD play of tracks %u to %u, %u repeats", first, last, repeats);
     g_cd.playing = true, g_cd.repeats = repeats, g_cd.frame = 0;
     g_cd.start = from->start + kFrameOffset, g_cd.end = to->end() + kFrameOffset, g_cd.at = g_cd.start;
@@ -367,7 +499,7 @@ void start() {
         g_rendered = samples_at(guest_ns(), kRate);
     }
     const char* headless = std::getenv("QILIN_HEADLESS");
-    if (!(headless && *headless && *headless != '0')) g_device = std::make_unique<qilin::host::AudioOut>(g_device_name);
+    if (!(headless && *headless && *headless != '0')) g_device = std::make_unique<qilin::host::AudioOut>(g_device_name, kRate);
     if (const std::string path = qilin::env_utf8("QILIN_WAV"); !path.empty()) {  // (any characters, on Windows too)
         g_wav = qilin::open_utf8(path, "wb");
         if (!g_wav) rt::fatal("QILIN_WAV: cannot write %s", path.c_str());
@@ -378,6 +510,7 @@ void start() {
         const char* stats_env = std::getenv("QILIN_SOUND_STATS");
         const bool stats_always = stats_env && *stats_env && *stats_env != '0';
         auto next_stats = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        uint64_t discarded = 0;
         for (;;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             {
@@ -396,21 +529,28 @@ void start() {
                     }
                     rt::end(3);
                 }
-                block.swap(g_out);
-                g_out.clear();
+                take_samples(block);
+                discarded += std::exchange(g_discarded, uint64_t{0});
             }
             // A sound device that stopped asking for sound (unplugged): the system's default instead.
             if (g_device)
                 if (const std::string note = g_device->keep_playing(); !note.empty()) rt::log("%s", note.c_str());
             // Every 10 s, in the log when the sound didn't flow evenly (ran dry or
             // was cut for being too far ahead), or always with QILIN_SOUND_STATS.
-            if (g_device && std::chrono::steady_clock::now() >= next_stats) {
-                next_stats += std::chrono::seconds(10);
-                const auto s = g_device->take_stats();
-                if (s.empty || s.dropped || s.open_failures || stats_always)
-                    rt::log("sound: %u pushes, queued %.1f ms on average (most %.1f), speed %.4f; ran dry %u times in %u requests; "
-                            "%u cuts (%.1f ms) for being ahead",
-                            s.pushes, s.average_ms, s.max_ms, s.ratio, s.empty, s.callbacks, s.dropped, s.dropped_ms);
+            if (const auto now = std::chrono::steady_clock::now(); now >= next_stats) {
+                next_stats = now + std::chrono::seconds(10);
+                if (discarded) {
+                    rt::log("sound: discarded %.1f ms of stale mixer audio", double(discarded) * 1000.0 / kRate);
+                    discarded = 0;
+                }
+                if (g_device) {
+                    const auto s = g_device->take_stats();
+                    if (s.empty || s.dropped || s.open_failures || s.recoveries || s.outage_ms > 0 || stats_always)
+                        rt::log("sound: %u pushes, queued %.1f ms on average (most %.1f), speed %.4f; ran dry %u times in %u requests; "
+                                "%u cuts (%.1f ms) for being ahead, %u open failures, %u recoveries, %.1f ms lost during outages",
+                                s.pushes, s.average_ms, s.max_ms, s.ratio, s.empty, s.callbacks, s.dropped, s.dropped_ms,
+                                s.open_failures, s.recoveries, s.outage_ms);
+                }
             }
             if (block.empty()) continue;
             if (g_device) g_device->push(block.data(), block.size() / 2, kRate);

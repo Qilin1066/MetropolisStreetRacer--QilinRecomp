@@ -31,7 +31,9 @@ SHADERS = [
     ("pvr.frag", "kPvrFragPunch", ["-DPUNCH_THROUGH"]),
     # The translucent list in auto-sort mode: fragments onto per-pixel lists, then sorted and blended.
     ("pvr.frag", "kPvrFragSorted", ["-DSORTED"]),
+    ("pvr.frag", "kPvrFragSortedMsaa", ["-DSORTED", "-DPOST_DEPTH_COVERAGE"]),
     ("sort.comp", "kSortComp", []),
+    ("sort.comp", "kSortCompMsaa", ["-DMSAA"]),
 ]
 HOST_SHADERS = [
     ("present.vert", "kPresentVert", []),

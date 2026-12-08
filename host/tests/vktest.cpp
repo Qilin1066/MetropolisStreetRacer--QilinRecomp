@@ -178,6 +178,42 @@ int main() {
             ++failures;
         }
     }
+    // A paused picture keeps its upload and effect results. Sharpening
+    // changes only RCAS, and a new upload invalidates the whole chain.
+    {
+        qilin::host::Picture effects;
+        effects.smaa = effects.fsr = true;
+        d.set_picture(effects);
+        d.take_present_stats();
+        d.present(8, 4, frame.data(), 2.0f, 4);
+        const auto first = d.read_back();
+        const auto initial = d.take_present_stats();
+        d.present_again();
+        const auto repeated = d.take_present_stats();
+        if (initial.uploads != 1 || initial.smaa_passes != 3 || initial.fsr_passes != 2 ||
+            repeated.uploads || repeated.smaa_passes || repeated.fsr_passes || d.read_back() != first) {
+            std::puts("vktest: paused composition did not reuse its frame and five effect passes");
+            ++failures;
+        }
+        effects.sharpness = 0.25f;
+        d.set_picture(effects);
+        d.present_again();
+        const auto sharpened = d.take_present_stats();
+        if (sharpened.uploads || sharpened.smaa_passes || sharpened.fsr_passes != 1) {
+            std::puts("vktest: a sharpening change should record only RCAS");
+            ++failures;
+        }
+        for (size_t i = 0; i < frame.size(); i += 4) frame[i] = 0, frame[i + 1] = 255;
+        d.present(8, 4, frame.data(), 2.0f, 4);
+        const auto refreshed = d.take_present_stats();
+        const auto green = d.read_back();
+        const size_t centre = (18 * 64 + 32) * 4;
+        if (refreshed.uploads != 1 || refreshed.smaa_passes != 3 || refreshed.fsr_passes != 2 ||
+            green[centre] > 5 || green[centre + 1] < 250) {
+            std::puts("vktest: new pixels at the same size should refresh both effects");
+            ++failures;
+        }
+    }
     std::printf("vktest: %s on %s\n", failures ? "FAILED" : "passed", d.device_name().c_str());
     return failures ? 1 : 0;
 }

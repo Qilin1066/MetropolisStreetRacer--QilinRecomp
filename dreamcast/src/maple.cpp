@@ -17,6 +17,7 @@
 #include "maple.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -55,10 +56,17 @@ constexpr uint32_t kController = 0x01000000u;  // the function, as the words car
 
 bool g_trace = std::getenv("QILIN_TRACE_MAPLE") != nullptr;
 
-// Guest RAM from the bus's physical addresses.
+// DMA uses physical addresses in the main RAM window.
+constexpr uint32_t kRamStart = 0x8C000000u, kRamEnd = 0x8D000000u;
+
+void check_ram_span(uint32_t a, uint32_t bytes) {
+    if ((a & 3u) || a < kRamStart || a >= kRamEnd || bytes > kRamEnd - a)
+        throw rt::Stop{rt::Stop::Unsupported, 0, a};
+}
+
 uint32_t ram(uint32_t physical) {
     const uint32_t a = (physical & 0x1FFFFFFFu) | 0x80000000u;
-    if (a < 0x8C000000u || a >= 0x8D000000u) throw rt::Stop{rt::Stop::Unsupported, 0, physical};
+    check_ram_span(a, 4);
     return a;
 }
 
@@ -66,6 +74,7 @@ uint32_t be(uint32_t v) { return v >> 24 | (v >> 8 & 0xFF00u) | (v << 8 & 0xFF00
 
 // Writes a reply: the header, then `n` data words.
 void reply(uint32_t to, uint32_t command, uint32_t recipient, uint32_t sender, const uint32_t* data, uint32_t n) {
+    check_ram_span(to, (n + 1) * 4);
     rt::st32(to, command | recipient << 8 | sender << 16 | n << 24);
     for (uint32_t k = 0; k < n; ++k) rt::st32(to + 4 + k * 4, data[k]);
 }
@@ -99,25 +108,44 @@ void device_info(uint32_t to, uint32_t recipient, uint32_t sender) {
 constexpr uint32_t kStorage = 0x02000000u, kScreen = 0x04000000u, kClock = 0x08000000u;
 enum : uint32_t { kMediaInfo = 10, kBlockRead = 11, kBlockWrite = 12, kWriteDone = 13 };
 constexpr uint32_t kBlocks = 256, kBlockBytes = 512, kWriteParts = 4;
+constexpr uint32_t kFileError = 0xFB;
 
 std::vector<uint8_t> g_card;
 std::filesystem::path g_card_file;
+struct PendingWrite {
+    std::array<uint8_t, kBlockBytes> data{};
+    uint32_t block = 0;
+    uint32_t phases = 0;
+} g_pending_write;
 
 // A save is many block writes: the card as it was before the first of them
 // (the first after two seconds without one) is kept in the saves' history
 // (save_history.hpp), so a save cut short can be undone from the menu.
 std::chrono::steady_clock::time_point g_last_write{};
 
-void save_card(uint32_t at, uint32_t bytes) {
+bool save_card(std::string& error) {
     const auto now = std::chrono::steady_clock::now();
     if (g_last_write == std::chrono::steady_clock::time_point{} || now - g_last_write > std::chrono::seconds(2)) {
-        std::string error;
-        if (!backup_save(g_card_file.parent_path(), g_card_file.filename().string(), error))
-            rt::fatal("cannot keep a copy of %s before saving: %s", qilin::utf8_path(g_card_file).c_str(), error.c_str());
+        if (!backup_save(g_card_file.parent_path(), qilin::utf8_path(g_card_file.filename()), error)) return false;
     }
-    if (!qilin::host::write_range(g_card_file, g_card.data(), g_card.size(), at, bytes))
-        rt::fatal("cannot write the memory card (seek, size, write, flush or close failed)");
+    if (!write_file_safely(g_card_file, g_card.data(), g_card.size(), error)) return false;
     g_last_write = now;
+    return true;
+}
+
+bool commit_block() {
+    auto* destination = g_card.data() + g_pending_write.block * kBlockBytes;
+    const auto& data = g_pending_write.data;
+    if (std::equal(data.begin(), data.end(), destination)) return true;
+    std::array<uint8_t, kBlockBytes> previous;
+    std::memcpy(previous.data(), destination, previous.size());
+    std::memcpy(destination, data.data(), data.size());
+    std::string error;
+    if (save_card(error)) return true;
+    std::memcpy(destination, previous.data(), previous.size());
+    rt::log("maple: cannot save VMU block %u to %s: %s", g_pending_write.block,
+            qilin::utf8_path(g_card_file).c_str(), error.c_str());
+    return false;
 }
 
 // The file system's layout, which the media information reports too: the
@@ -169,7 +197,8 @@ void load_card() {
         std::memcpy(g_card.data(), bytes.data(), bytes.size());
     } else if (missing) {
         format_card();
-        save_card(0, kBlocks * kBlockBytes);
+        std::string error;
+        if (!save_card(error)) rt::fatal("cannot create the memory card: %s", error.c_str());
     } else rt::fatal("cannot read the existing memory card; it has been left unchanged");
 }
 
@@ -197,7 +226,10 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
         return;
     }
     case kReset:
-    case kShutdown: reply(to, kOk, sender, me, nullptr, 0); return;
+    case kShutdown:
+        g_pending_write.phases = 0;
+        reply(to, kOk, sender, me, nullptr, 0);
+        return;
     default: break;
     }
     const uint32_t function = words >= 1 ? rt::ld32(data_at) : 0;
@@ -238,19 +270,41 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
     case kBlockWrite: {
         constexpr uint32_t part_bytes = kBlockBytes / kWriteParts;
         if (block >= kBlocks || part >= kWriteParts || words != 2 + part_bytes / 4) throw rt::Stop{rt::Stop::Unsupported, 0, location};
-        const uint32_t at = block * kBlockBytes + part * part_bytes;
+        auto& pending = g_pending_write;
+        if (part == 0) {
+            pending.block = block;
+            pending.phases = 0;
+        }
+        if (block != pending.block || part > pending.phases) {
+            reply(to, kFileError, sender, me, nullptr, 0);
+            return;
+        }
         for (uint32_t k = 0; k < part_bytes; k += 4) {
             const uint32_t w = rt::ld32(data_at + 8 + k);
-            std::memcpy(g_card.data() + at + k, &w, 4);
+            std::memcpy(pending.data.data() + part * part_bytes + k, &w, 4);
         }
-        save_card(at, part_bytes);
+        pending.phases = std::max(pending.phases, part + 1);
         reply(to, kOk, sender, me, nullptr, 0);
         return;
     }
-    case kWriteDone:
-        if (block >= kBlocks || part != kWriteParts) throw rt::Stop{rt::Stop::Unsupported, 0, location};
+    case kWriteDone: {
+        if (block >= kBlocks || part != kWriteParts || words != 2) throw rt::Stop{rt::Stop::Unsupported, 0, location};
+        auto& pending = g_pending_write;
+        if (pending.phases) {
+            if (block != pending.block || pending.phases != kWriteParts) {
+                pending.phases = 0;
+                reply(to, kFileError, sender, me, nullptr, 0);
+                return;
+            }
+            if (!commit_block()) {
+                reply(to, kFileError, sender, me, nullptr, 0);
+                return;
+            }
+            pending.phases = 0;
+        }
         reply(to, kOk, sender, me, nullptr, 0);
         return;
+    }
     default: throw rt::Stop{rt::Stop::Unsupported, 0, header};
     }
 }
@@ -341,7 +395,7 @@ void frame(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
     switch (command) {
     case kDeviceInfo: device_info(to, sender, me); return;
     case kGetCondition: {
-        if (rt::ld32(data_at) != kController) {
+        if ((header >> 24) != 1 || rt::ld32(data_at) != kController) {
             reply(to, kUnsupported, sender, me, nullptr, 0);
             return;
         }
@@ -360,21 +414,33 @@ void frame(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
 
 void run() {
     if (!(pvr_register(kMden) & 1u)) return;
+    // Check the whole descriptor chain before executing any command. A bad
+    // trailing descriptor must not leave earlier save or controller actions applied.
+    struct Request { uint32_t port, header, data, reply; };
+    std::array<Request, 64> requests;
+    size_t count = 0;
     uint32_t at = ram(pvr_register(kMdstar));
-    for (int n = 0; n < 64; ++n) {
+    for (size_t n = 0; n < requests.size(); ++n) {
+        check_ram_span(at, 4);
         const uint32_t control = rt::ld32(at);
         const uint32_t length = control & 0xFFu, pattern = (control >> 8) & 7u, port = (control >> 16) & 3u;
         if (pattern == 0) {
+            const uint32_t bytes = 12 + length * 4;
+            check_ram_span(at, bytes);
             const uint32_t to = ram(rt::ld32(at + 4)), header = rt::ld32(at + 8);
             if ((header >> 24) != length) throw rt::Stop{rt::Stop::Unsupported, 0, control};
-            frame(port, header, at + 12, to);
-            at += 12 + length * 4;
-        } else if (pattern == 7) {  // nothing sent: a frame that only skips
+            requests[count++] = {port, header, at + 12, to};
+            at += bytes;
+        } else if (pattern == 7) {
             at += 4;
         } else {
             throw rt::Stop{rt::Stop::Unsupported, 0, control};
         }
         if (control >> 31) {
+            for (size_t i = 0; i < count; ++i) {
+                const Request& request = requests[i];
+                frame(request.port, request.header, request.data, request.reply);
+            }
             set_pvr_register(kMdst, 0);
             raise_event(kDmaEnd);
             return;

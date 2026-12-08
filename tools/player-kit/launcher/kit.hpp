@@ -117,6 +117,7 @@ std::filesystem::path own_path();
 // Small file helpers. Paths in messages are shown as the player knows them.
 std::string show(const std::filesystem::path& path);
 std::expected<std::string, std::string> read_file(const std::filesystem::path& path);
+std::expected<std::string, std::string> read_file(const std::filesystem::path& path, std::size_t limit);
 // Written to a temporary file beside it, then renamed over it.
 std::expected<void, std::string> write_file(const std::filesystem::path& path, std::string_view text);
 std::expected<std::string, std::string> sha256_file(const std::filesystem::path& path);

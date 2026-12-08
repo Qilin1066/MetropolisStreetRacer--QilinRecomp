@@ -36,6 +36,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr size_t kKeep = 5;
+constexpr uintmax_t kSaveBytes = 0x20000u;
 constexpr const char* kHistory = "save-backups";
 constexpr const char* kRequest = "restore-save.txt";
 
@@ -94,7 +95,7 @@ bool backup_path(const fs::path& folder, const fs::path& backup, std::string& na
     }
     if (!fs::is_regular_file(backup, ec)) return fail(error, "the copy is missing", ec);
     const auto size = fs::file_size(backup, ec);
-    if (ec || size != 0x20000u) return fail(error, "the backup is not a complete 128 KB save image", ec);
+    if (ec || size != kSaveBytes) return fail(error, "the backup is not a complete 128 KB save image", ec);
     name = dir;
     return true;
 }
@@ -143,8 +144,10 @@ bool backup_save(const fs::path& folder, const std::string& name, std::string& e
         return fail(error, "cannot keep the save's copy", reason);
     }
     std::vector<fs::path> copies;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
-        if (fs::is_regular_file(it->symlink_status(ec)) && it->path().extension() == ".bak") copies.push_back(it->path());
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::string backup_name, why;
+        if (backup_path(folder, it->path(), backup_name, why)) copies.push_back(it->path());
+    }
     if (ec) return fail(error, "cannot list snapshots for retention", ec);
     std::sort(copies.begin(), copies.end());
     for (size_t i = 0; i + kKeep < copies.size(); ++i) {

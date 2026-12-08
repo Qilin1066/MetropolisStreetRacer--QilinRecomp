@@ -99,10 +99,13 @@ public:
     void present(uint32_t width, uint32_t height, const uint8_t* rgba, float aspect, uint32_t lines);
     // Show an image drawn on this display's GPU (in TRANSFER_SRC_OPTIMAL
     // layout, with sampled usage and a colour view, its work submitted to the
-    // same queue before this call), the same way. It's left as it was given.
-    void present_image(VkImage image, VkImageView view, uint32_t width, uint32_t height, float aspect, uint32_t lines);
-    // Show the last picture again (for a menu over a paused game). Not
-    // counted in frame_times().
+    // same queue before this call). It is left as it was given. False means
+    // the window could not accept it, so the caller can retry the latest frame.
+    // A nonzero source_revision identifies the contents of the view. Supply
+    // a new revision whenever those contents change to enable effect reuse.
+    bool present_image(VkImage image, VkImageView view, uint32_t width, uint32_t height, float aspect, uint32_t lines,
+                       bool new_picture = true, uint64_t source_revision = 0);
+    // Show the last uploaded CPU image (or black) without counting a new frame.
     void present_again();
     // The intervals between new pictures presented (present and
     // present_image), over the last 20 s (frame_times.hpp).
@@ -110,12 +113,11 @@ public:
     // Fullscreen's mode, when it isn't the desktop's (or why it couldn't be
     // even): for the log. Empty otherwise.
     const std::string& mode_note() const;
-    // Since the last call: frames presented and the time spent waiting to
-    // present them (for the previous one to reach the screen, and for a
-    // swapchain image): with vsync, mostly the wait for the display.
+    // Since the last call. Wait time includes attempts that timed out.
     struct PresentStats {
-        uint32_t presents = 0;
-        double wait_ms = 0;  // in all
+        uint32_t presents = 0, gpu_timeouts = 0, present_timeouts = 0, acquire_timeouts = 0;
+        uint32_t uploads = 0, smaa_passes = 0, fsr_passes = 0;
+        double wait_ms = 0;
     };
     PresentStats take_present_stats();
     Gpu& gpu();

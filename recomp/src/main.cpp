@@ -249,10 +249,18 @@ int cmd_extract(const Args& a) {
         chosen.push_back(*it);
     }
     const std::vector<GdFile>& files = a.files.empty() ? d.files : chosen;
-    if (a.files.empty())
+    if (a.files.empty()) {
+        for (const GdFile& file : files) {
+            std::string name = file.path;
+            for (char& c : name)
+                if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            if (name == "IP.BIN" || name == "DISC.JSON")
+                throw Failure{std::format("the disc has a file named {} in its root, reserved for extraction metadata", file.path)};
+        }
         write(dir / "IP.BIN", [&](std::ofstream& f) {
             f.write(reinterpret_cast<const char*>(d.ip_bin.data()), static_cast<std::streamsize>(d.ip_bin.size()));
         });
+    }
 
     bool boot_file_seen = !a.files.empty();
     uint64_t bytes = 0;
@@ -262,7 +270,7 @@ int cmd_extract(const Args& a) {
         // "IP.BIN" is what the system area is written as; a disc file of that name would be lost.
         if (file.path == "IP.BIN") throw Failure{"the disc has a file named IP.BIN in its root"};
         if (file.path == d.ip.boot_file) boot_file_seen = true;
-        const std::filesystem::path target = dir / std::filesystem::path(file.path);
+        const std::filesystem::path target = dir / native_path(file.path);
         std::filesystem::create_directories(target.parent_path(), ec);
         if (ec) throw Failure{std::format("cannot create {}", utf8_path(target.parent_path()))};
         write(target, [&](std::ofstream& f) {
@@ -286,7 +294,8 @@ int cmd_extract(const Args& a) {
         std::println("{} files, {} bytes, written to {}", files.size(), bytes, utf8_path(dir));
         return 0;
     }
-    std::println("{} files, {} bytes, and IP.BIN written to {}", d.files.size(), bytes, utf8_path(dir));
+    write_text(utf8_path(dir / "disc.json"), to_json(d.disc, d.ip, d.files));
+    std::println("{} files, {} bytes, IP.BIN and disc.json written to {}", d.files.size(), bytes, utf8_path(dir));
     std::println("boot file: {}", utf8_path(dir / d.ip.boot_file));
     return 0;
 }

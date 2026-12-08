@@ -2,9 +2,12 @@
 #include "movie.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <chrono>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -26,17 +29,18 @@ namespace rt = qilin::rt;
 namespace {
 
 // The sound: stream 0xC0's packets, in order, are one ADX stream.
-Pcm movie_sound(std::vector<uint8_t>& sfd) {
+std::vector<uint8_t> movie_sound(std::vector<uint8_t>& sfd) {
     plm_buffer_t* buffer = plm_buffer_create_with_memory(sfd.data(), sfd.size(), 0);
-    plm_demux_t* demux = plm_demux_create(buffer, 1);
+    if (!buffer) return {};
+    const std::unique_ptr<plm_demux_t, decltype(&plm_demux_destroy)> demux(plm_demux_create(buffer, 1), plm_demux_destroy);
+    if (!demux) {
+        plm_buffer_destroy(buffer);
+        return {};
+    }
     std::vector<uint8_t> adx;
-    while (plm_packet_t* p = plm_demux_decode(demux))
+    while (plm_packet_t* p = plm_demux_decode(demux.get()))
         if (p->type == PLM_DEMUX_PACKET_AUDIO_1) adx.insert(adx.end(), p->data, p->data + p->length);
-    plm_demux_destroy(demux);
-    Pcm pcm;
-    std::string why;
-    if (!decode_adx(adx, pcm, why)) rt::fatal("msr: the intro movie's sound: %s", why.c_str());
-    return pcm;
+    return adx;
 }
 
 bool skip_pressed(uint16_t& held) {
@@ -55,19 +59,36 @@ void play_intro(std::vector<uint8_t> sfd) {
         rt::log("msr: headless: the intro movie isn't shown");
         return;
     }
-    const Pcm sound = movie_sound(sfd);
-    plm_t* plm = plm_create_with_memory(sfd.data(), sfd.size(), 0);
-    if (!plm || !plm_probe(plm, 5000 * 1024)) rt::fatal("msr: the intro movie (MSR.SFD) has no MPEG-1 video pl_mpeg can read");
+    if (sfd.empty()) return;
+    const std::unique_ptr<plm_t, decltype(&plm_destroy)> player(plm_create_with_memory(sfd.data(), sfd.size(), 0), plm_destroy);
+    plm_t* const plm = player.get();
+    if (!plm || !plm_probe(plm, 5000 * 1024)) {
+        rt::log("msr: skipping intro, MSR.SFD has no readable MPEG-1 video");
+        return;
+    }
     plm_set_audio_enabled(plm, 0);
     const auto width = static_cast<uint32_t>(plm_get_width(plm)), height = static_cast<uint32_t>(plm_get_height(plm));
-    if (width == 0 || height == 0 || width > 1024 || height > 1024) rt::fatal("msr: the intro movie's picture is %ux%u", width, height);
+    if (width == 0 || height == 0 || width > 1024 || height > 1024) {
+        rt::log("msr: skipping intro with invalid picture size %ux%u", width, height);
+        return;
+    }
     std::vector<uint8_t> rgba(size_t(width) * height * 4);
 
-    qilin::host::AudioOut out(dreamcast::video::audio_device());
-    dreamcast::video::apply_audio_settings(out);
-    const size_t frames = sound.left_right.size() / 2;
-    size_t pushed = 0;
+    const auto adx = movie_sound(sfd);
+    std::string why;
+    auto decoder = AdxDecoder::open(adx, why);
+    std::optional<qilin::host::AudioOut> out;
+    if (decoder) {
+        out.emplace(dreamcast::video::audio_device(), decoder->rate());
+        dreamcast::video::apply_audio_settings(*out);
+    } else {
+        rt::log("msr: playing intro without sound: %s", why.c_str());
+    }
+    const size_t frames = decoder ? decoder->remaining() : 0;
+    size_t decoded = 0;
+    std::array<int16_t, 4096> pcm;
     uint16_t held = 0;
+    dreamcast::video::poll();
     skip_pressed(held);
     using clock = std::chrono::steady_clock;
     clock::time_point start = clock::now();
@@ -82,21 +103,32 @@ void play_intro(std::vector<uint8_t> sfd) {
 #else
         dreamcast::video::poll();
 #endif
+        if (skip_pressed(held)) break;
+        if (!(frame->time >= 0) || !std::isfinite(frame->time)) break;
         const auto due = start + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(frame->time));
-        // Keep the stream near its own target, not a fixed 100 ms batch
-        // (which exceeds the default 80 ms cap and discards the intro's start).
-        dreamcast::video::apply_audio_settings(out);
-        const auto until = std::min(frames, static_cast<size_t>((frame->time + out.target_ms() / 1000.0) * sound.rate));
-        if (until > pushed) {
-            out.push(sound.left_right.data() + pushed * 2, until - pushed, sound.rate);
-            pushed = until;
+        if (out) {
+            dreamcast::video::apply_audio_settings(*out);
+            if (const std::string note = out->keep_playing(); !note.empty()) rt::log("%s", note.c_str());
+            const double target = out->target_ms() / 1000.0;
+            const double elapsed = std::chrono::duration<double>(clock::now() - start).count();
+            const auto sample_at = [&](double time) {
+                return static_cast<size_t>(std::clamp(time * decoder->rate(), 0.0, double(frames)));
+            };
+            const size_t oldest = sample_at(elapsed - target);
+            const size_t until = sample_at(std::max(frame->time, elapsed) + target);
+            while (decoded < until) {
+                const bool stale = decoded < oldest;
+                const size_t end = stale ? oldest : until;
+                const size_t count = decoder->read(std::span(pcm).first(std::min(end - decoded, pcm.size() / 2) * 2));
+                if (!count) break;
+                if (!stale) out->push(pcm.data(), count, decoder->rate());
+                decoded += count;
+            }
         }
         std::this_thread::sleep_until(due);
         plm_frame_to_rgba(frame, rgba.data(), static_cast<int>(width * 4));
         dreamcast::video::show(width, height, rgba.data());
-        if (skip_pressed(held)) break;
     }
-    plm_destroy(plm);
 }
 
 }  // namespace msr

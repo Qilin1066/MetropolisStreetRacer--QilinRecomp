@@ -77,6 +77,7 @@ struct Picture {
     VkImageView view = VK_NULL_HANDLE;
     uint32_t width = 0, height = 0;
     float widen = 1.0f;  // drawn this much wider than the game's 4:3 (Source::widen)
+    uint64_t revision = 0;  // changes every time this frame buffer is drawn
 };
 
 // Table fog's value at depth `inv_w` (1/w), 0 to 255 (pvr.frag's
@@ -160,11 +161,13 @@ public:
     // been drawn there.
     Picture picture(uint32_t frame_buffer) const;
 
-    // The last frame buffer drawn, RGBA8 (tests, screenshots).
+    // Read a frame buffer as RGBA8. Without an address, read the last one drawn.
     std::vector<uint8_t> read_back();
+    std::vector<uint8_t> read_back(uint32_t frame_buffer);
 
     struct Stats {
         uint32_t draws = 0, triangles = 0, culled = 0, textures = 0, uploads = 0, dropped = 0;
+        uint32_t sorted_pixels = 0;  // pixels covered by the per-pixel resolve
         uint32_t evicted = 0;  // textures let go, unused for a while (all the run's, as `textures` is)
         uint32_t cached = 0;   // textures held now
         uint32_t replaced = 0, dumped = 0;  // texture packs: decodes replaced, textures dumped (the run's)

@@ -170,13 +170,16 @@ Request g_last;
 // So call 1 answers 3 once after the stream opens and after each piece, until
 // call 7 has been asked; 1 between pieces; 2, complete, once no data is left.
 // Abort (call 8) ends it.
+constexpr uint32_t kSectorBytes = transfer::kSectorBytes;
+constexpr uint32_t kReadBatch = 16;
+
 struct Stream {
     uint32_t id = 0;
     uint32_t sector = 0;     // the next one to read from the disc
     uint64_t left = 0;       // bytes still to come out of the stream
     uint64_t sent = 0;       // bytes handed out so far
-    uint8_t buffer[2048];    // the sector being handed out
-    uint32_t in_buffer = 0;  // bytes of it not yet handed out
+    std::array<uint8_t, kReadBatch * kSectorBytes> buffer;
+    uint32_t buffered = 0, offset = 0;
     bool to_report = false;  // opened, or a piece moved, and call 7 not asked since
 };
 Stream g_stream;
@@ -221,10 +224,13 @@ uint32_t read_sectors(rt::Context& c, uint32_t frame, uint32_t count, uint32_t t
     const auto bytes = transfer::read_bytes(frame, count);
     if (!bytes || !transfer::address_range(to, *bytes))
         gd_stop(c, "a read with an invalid or overflowing range", frame);
-    uint8_t data[2048];
-    for (uint32_t k = 0; k < count; ++k) {
-        if (!g_drive->read(frame - kFrameOffset + k, data)) rt::fatal("GD-ROM: %s", g_drive->error().c_str());
-        to_guest(c, to + k * 2048, data, 2048);
+    std::array<uint8_t, kReadBatch * kSectorBytes> data;
+    for (uint32_t k = 0; k < count;) {
+        const uint32_t sectors = std::min(kReadBatch, count - k);
+        if (!g_drive->read_many(frame - kFrameOffset + k, sectors, data.data()))
+            rt::fatal("GD-ROM: %s", g_drive->error().c_str());
+        to_guest(c, to + k * kSectorBytes, data.data(), sectors * kSectorBytes);
+        k += sectors;
     }
     return *bytes;
 }
@@ -273,7 +279,7 @@ void gd_send_command(rt::Context& c) {
         // A stream the game leaves unfinished (the file system streams ahead, then seeks
         // elsewhere) ends when the next one starts: the drive takes one streaming read at a time,
         // and a new command ends the one in progress. A later call naming the old one stops.
-        g_stream.id = r.id, g_stream.sector = frame - kFrameOffset, g_stream.in_buffer = 0, g_stream.sent = 0;
+        g_stream.id = r.id, g_stream.sector = frame - kFrameOffset, g_stream.buffered = 0, g_stream.offset = 0, g_stream.sent = 0;
         g_stream.left = *bytes;
         g_stream.to_report = true;
         break;
@@ -334,13 +340,17 @@ void gd_dma_transfer(rt::Context& c) {
         return;
     }
     while (bytes) {
-        if (g_stream.in_buffer == 0) {
-            if (!g_drive->read(g_stream.sector++, g_stream.buffer)) rt::fatal("GD-ROM: %s", g_drive->error().c_str());
-            g_stream.in_buffer = 2048;
+        if (g_stream.offset == g_stream.buffered) {
+            const uint32_t sectors = std::min(kReadBatch, (bytes - 1) / kSectorBytes + 1);
+            if (!g_drive->read_many(g_stream.sector, sectors, g_stream.buffer.data()))
+                rt::fatal("GD-ROM: %s", g_drive->error().c_str());
+            g_stream.sector += sectors;
+            g_stream.buffered = sectors * kSectorBytes;
+            g_stream.offset = 0;
         }
-        const uint32_t n = std::min(bytes, g_stream.in_buffer);
-        to_guest(c, to, g_stream.buffer + (2048 - g_stream.in_buffer), n);
-        to += n, bytes -= n, g_stream.in_buffer -= n, g_stream.left -= n, g_stream.sent += n;
+        const uint32_t n = std::min(bytes, g_stream.buffered - g_stream.offset);
+        to_guest(c, to, g_stream.buffer.data() + g_stream.offset, n);
+        to += n, bytes -= n, g_stream.offset += n, g_stream.left -= n, g_stream.sent += n;
     }
     g_dma_end_pending = true;
     deliver_pending(c);

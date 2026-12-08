@@ -179,12 +179,15 @@ std::expected<std::string, std::string> build_identity(const Kit& kit) {
     // seconds on a Raspberry Pi. A file whose size or time changed is read again.
     const fs::path remembered = kit.user / "file-hashes.txt";
     std::map<std::string, std::string, std::less<>> known;  // "path|size|time" -> hash
-    if (const auto text = read_file(remembered)) {
+    if (const auto text = read_file(remembered, 4 * 1024 * 1024)) {
         for (std::string_view rest = *text; !rest.empty();) {
             const size_t end = std::min(rest.find('\n'), rest.size());
             const std::string_view line = rest.substr(0, end);
             rest.remove_prefix(std::min(end + 1, rest.size()));
-            if (const size_t tab = line.find('\t'); tab != std::string_view::npos) known.emplace(line.substr(tab + 1), line.substr(0, tab));
+            const size_t tab = line.find('\t');
+            if (tab == 64 && std::ranges::all_of(line.substr(0, tab), [](char c) {
+                    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                })) known.emplace(line.substr(tab + 1), line.substr(0, tab));
         }
     }
     std::string fresh;
@@ -194,7 +197,10 @@ std::expected<std::string, std::string> build_identity(const Kit& kit) {
         std::error_code ec;
         const auto size = fs::file_size(path, ec);
         const auto time = ec ? fs::file_time_type{} : fs::last_write_time(path, ec);
-        const std::string key = show(fs::absolute(path, ec)) + "|" + std::to_string(size) + "|" + std::to_string(static_cast<long long>(time.time_since_epoch().count()));
+        if (ec) return std::unexpected("Can't inspect " + show(path) + ": " + ec.message());
+        const auto absolute = fs::absolute(path, ec);
+        if (ec) return std::unexpected("Can't resolve " + show(path) + ": " + ec.message());
+        const std::string key = show(absolute) + "|" + std::to_string(size) + "|" + std::to_string(static_cast<long long>(time.time_since_epoch().count()));
         std::string hash;
         if (const auto it = known.find(key); it != known.end()) {
             hash = it->second;
@@ -212,7 +218,7 @@ std::expected<std::string, std::string> build_identity(const Kit& kit) {
 }
 
 std::optional<std::string> built_with(const Kit& kit) {
-    const auto text = read_file(kit.work / "built-with.txt");
+    const auto text = read_file(kit.work / "built-with.txt", 8192);
     if (!text) return std::nullopt;
     return std::string(trim(*text));
 }

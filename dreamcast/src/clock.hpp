@@ -16,5 +16,8 @@ constexpr uint64_t samples_at(uint64_t nanoseconds, uint32_t rate) {
 }
 // Stops the guest's time (true) and starts it again (false).
 void pause_guest_time(bool paused);
+bool guest_clock_paused();
+// Called after a pause/resume change is published, to recheck pending deadlines.
+void set_guest_clock_waker(void (*wake)());
 
 }  // namespace dreamcast

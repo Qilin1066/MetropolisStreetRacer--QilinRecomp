@@ -72,7 +72,10 @@ public:
         ran_dry = false;
         if (!frames) return 0;
         if (!playing_) {
-            if (size() < target_) return 0;
+            // An oversized callback can exceed the queue's capacity after
+            // a device change. Start with available audio in that case.
+            const size_t minimum = frames <= cap_ ? std::max(target_, frames) : target_;
+            if (size() < minimum) return 0;
             playing_ = true;
         }
         const size_t n = std::min(frames, size());
@@ -100,7 +103,7 @@ public:
     // On the playback device of that name (empty: the system's default, followed when it changes);
     // one that isn't there is reported and the default used. Playback outages are reported and
     // retried; the game keeps running.
-    explicit AudioOut(std::string device = {});
+    explicit AudioOut(std::string device = {}, unsigned initial_rate = 32000);
     // The playback devices' names, for choosing one (the settings menu).
     static std::vector<std::string> playback_devices();
     ~AudioOut();

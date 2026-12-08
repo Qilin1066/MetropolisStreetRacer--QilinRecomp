@@ -7,12 +7,18 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 0, rgba8) uniform image2D picture;
+#ifdef MSAA
+layout(set = 0, binding = 3) uniform sampler2DMS background_samples;
+#endif
 layout(std430, set = 0, binding = 1) readonly buffer Heads { uint head[]; } heads;
 layout(std430, set = 0, binding = 2) readonly buffer Nodes {
-    uint count;
+    uint spill_count;
     uint capacity;
     uint width;
-    uint unused;
+    uint samples;
+    uvec2 origin;
+    uint first_slots;
+    uint padding;
     uvec4 node[];
 } nodes;
 
@@ -40,38 +46,79 @@ vec4 factor(uint f, bool source, vec4 s, vec4 d) {
     }
 }
 
-// a before b: farther, or as far and sent first.
+vec4 blend_fragment(vec4 background, vec4 source, uint word) {
+    return clamp(source * factor(word >> 29, true, source, background) +
+                 background * factor((word >> 26) & 7u, false, source, background), 0.0, 1.0);
+}
+
+// Farther fragments come first. Break depth ties by draw order, then
+// preserve list order for fragments from the same draw.
 bool before(uvec4 a, uvec4 b) {
     const float za = uintBitsToFloat(a.y), zb = uintBitsToFloat(b.y);
-    return za < zb || (za == zb && (a.z & 0x03FFFFFFu) < (b.z & 0x03FFFFFFu));
+    const uint oa = a.z & 0x0003FFFFu, ob = b.z & 0x0003FFFFu;
+    return za < zb || (za == zb && (oa < ob || (oa == ob && a.w < b.w)));
 }
 
 void main() {
     const ivec2 q = ivec2(gl_GlobalInvocationID.xy) + push.rect.xy;
     if (q.x >= push.rect.z || q.y >= push.rect.w) return;
-    uint at = heads.head[uint(q.y) * nodes.width + uint(q.x)];
+    uint at = heads.head[gl_GlobalInvocationID.y * nodes.width + gl_GlobalInvocationID.x];
     if (at == kNone) return;
+    const uvec4 first = nodes.node[at];
+    if (first.w == kNone) {
+        // A single layer needs no local list or sorting. Keep coverage per
+        // sample under MSAA, including along shared triangle edges.
+        const vec4 source = unpackUnorm4x8(first.x);
+#ifdef MSAA
+        vec4 sum = vec4(0.0);
+        for (uint sample_index = 0u; sample_index < nodes.samples; ++sample_index) {
+            vec4 d = texelFetch(background_samples, q, int(sample_index));
+            if ((first.z & (1u << (18u + sample_index))) != 0u) d = blend_fragment(d, source, first.z);
+            sum += d;
+        }
+        imageStore(picture, q, sum / float(nodes.samples));
+#else
+        imageStore(picture, q, blend_fragment(imageLoad(picture, q), source, first.z));
+#endif
+        return;
+    }
     uvec4 list[kMax];
-    uint n = 0u;
+    list[0] = uvec4(first.xyz, 0u);
+    at = first.w;
+    uint n = 1u;
     while (at != kNone && n < kMax) {
-        list[n] = nodes.node[at];
-        at = list[n].w;
+        const uvec4 fragment = nodes.node[at];
+        list[n] = uvec4(fragment.xyz, n);  // reuse the link word for the original list position
+        at = fragment.w;
         ++n;
     }
-    for (uint i = 1u; i < n; ++i) {  // insertion sort: lists are short
-        const uvec4 key = list[i];
-        uint j = i;
-        while (j > 0u && before(key, list[j - 1u])) {
-            list[j] = list[j - 1u];
-            --j;
+    // Insertion sort for short lists. For deeper overlap, move fragments
+    // closer to their final position in larger steps before the final pass.
+    for (uint gap = n <= 8u ? 1u : n <= 13u ? 4u : 13u; gap != 0u; gap /= 3u) {
+        for (uint i = gap; i < n; ++i) {
+            const uvec4 key = list[i];
+            uint j = i;
+            while (j >= gap && before(key, list[j - gap])) {
+                list[j] = list[j - gap];
+                j -= gap;
+            }
+            list[j] = key;
         }
-        list[j] = key;
     }
-    vec4 d = imageLoad(picture, q);
-    for (uint i = 0u; i < n; ++i) {
-        const vec4 s = unpackUnorm4x8(list[i].x);
-        const uint word = list[i].z;
-        d = clamp(s * factor(word >> 29, true, s, d) + d * factor((word >> 26) & 7u, false, s, d), 0.0, 1.0);
+    vec4 sum = vec4(0.0);
+    for (uint sample_index = 0u; sample_index < nodes.samples; ++sample_index) {
+#ifdef MSAA
+        vec4 d = texelFetch(background_samples, q, int(sample_index));
+#else
+        vec4 d = imageLoad(picture, q);
+#endif
+        for (uint i = 0u; i < n; ++i) {
+            const uint word = list[i].z;
+            if ((word & (1u << (18u + sample_index))) == 0u) continue;
+            const vec4 s = unpackUnorm4x8(list[i].x);
+            d = blend_fragment(d, s, word);
+        }
+        sum += d;
     }
-    imageStore(picture, q, d);
+    imageStore(picture, q, sum / float(nodes.samples));
 }

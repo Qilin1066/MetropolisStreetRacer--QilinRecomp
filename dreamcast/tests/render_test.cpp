@@ -20,6 +20,7 @@
 #include "renderer.hpp"
 #include "ta.hpp"
 #include "texture.hpp"
+#include "vram_layout.hpp"
 
 namespace tex = dreamcast::texture;
 namespace ta = dreamcast::ta;
@@ -36,6 +37,25 @@ void expect(bool ok, const char* what) {
 
 // A texture control word: format, twiddled or not, address in 8-byte units.
 uint32_t tcw(uint32_t format, bool twiddled, uint32_t address = 0) { return format << 27 | (twiddled ? 0u : 1u << 26) | address >> 3; }
+
+void vram_generations() {
+    namespace vram = dreamcast::vram_layout;
+    vram::WriteGenerations generations;
+    constexpr uint32_t group = 128u << 10;
+    generations.mark(0, 4, 1);
+    generations.mark(vram::bank_bytes, 4, 2);
+    generations.mark(group - 4, 4, 3);
+    expect(generations.interleaved(0, 4) == 1 && generations.interleaved(4, 4) == 2,
+           "VRAM generations: partial range ignores later writes outside it and distinguishes banks");
+    expect(generations.interleaved(0, group * 2) == 3,
+           "VRAM generations: full groups include their last page");
+    generations.mark(group - 4, 8, 4);
+    expect(generations.interleaved(group * 2, 4) == 4,
+           "VRAM generations: writes spanning a group update both groups");
+    expect(generations.interleaved(vram::total_bytes - 2, 7) == 2 &&
+               generations.interleaved(0, vram::total_bytes) == 4,
+           "VRAM generations: wrapped and full-memory ranges read the correct generations");
+}
 
 void decoder() {
     // Twiddling: (x, y) interleaves y's bits low, x's high; a 2:1 rectangle is two squares.
@@ -67,6 +87,43 @@ void decoder() {
         tex::decode(p, d.data(), out.data());
         expect(out[9] == 0xFFFF00FFu, "RGB565: red and blue full, opaque");  // R=255, G=0, B=255, A=255 (bytes R,G,B,A)
         expect(out[0] == 0xFF000000u, "RGB565: black, opaque");
+    }
+    {
+        // Compare both rectangle orientations with raster data using the
+        // per-texel addressing reference to build their Morton input.
+        for (const bool tall : {false, true}) {
+            tex::Params p;
+            p.width = tall ? 8u : 32u;
+            p.height = tall ? 32u : 8u;
+            p.tcw = tcw(tex::kRgb565, true);
+            std::vector<uint8_t> morton(tex::bytes(p)), raster(morton.size());
+            for (uint32_t y = 0; y < p.height; ++y) {
+                for (uint32_t x = 0; x < p.width; ++x) {
+                    const uint32_t i = y * p.width + x;
+                    const uint32_t at = tex::twiddle(x, y, p.width, p.height);
+                    const uint32_t rgb = (i * 733u) ^ (x << 9);
+                    raster[2 * i] = morton[2 * at] = uint8_t(rgb);
+                    raster[2 * i + 1] = morton[2 * at + 1] = uint8_t(rgb >> 8);
+                }
+            }
+            std::vector<uint32_t> tiled(p.width * p.height), reference(tiled.size());
+            tex::decode(p, morton.data(), tiled.data());
+            p.tcw = tcw(tex::kRgb565, false);
+            tex::decode(p, raster.data(), reference.data());
+            expect(tiled == reference, "RGB565: rectangular Morton tiles match the raster image");
+        }
+
+        tex::Params p;
+        p.width = 64;
+        p.tcw = tcw(tex::kRgb565, false) | 1u << 25;
+        p.stride = 1;  // 32 source texels per row
+        std::vector<uint8_t> data(tex::bytes(p));
+        data[2 * 31 + 1] = 0xF8;
+        data[2 * 32] = 0x1F;
+        std::vector<uint32_t> out(p.width * p.height);
+        tex::decode(p, data.data(), out.data());
+        expect(out[31] == 0xFF0000FFu && out[32] == 0 && out[63] == 0 && out[64] == 0xFFFF0000u,
+               "RGB565: a short raster stride pads the right edge and keeps the following row");
     }
     // ARGB1555, twiddled: texel (1,0) is stored third; alpha from bit 15.
     {
@@ -125,17 +182,28 @@ void decoder() {
         tex::decode(p, d.data(), out.data());
         expect(out[9] == 0x80332211u, "8-bit palette: entry 261 at (1,1)");
     }
-    // Vector quantised RGB565: codebook entry 1's four texels, all white, fill the top-left 2x2.
+    // Vector quantised RGB565: each codebook entry is a 2x2 block, in Morton order.
     {
         tex::Params p;
         p.tcw = tcw(tex::kRgb565, true) | 1u << 30;
         std::vector<uint8_t> d(2048 + 16, 0);
-        for (int k = 0; k < 4; ++k) d[(4 + k) * 2] = 0xFF, d[(4 + k) * 2 + 1] = 0xFF;
+        constexpr uint16_t colours[] = {0xF800, 0x07E0, 0x001F, 0xFFFF};
+        for (uint32_t k = 0; k < 4; ++k) {
+            d[(4 + k) * 2] = uint8_t(colours[k]);
+            d[(4 + k) * 2 + 1] = uint8_t(colours[k] >> 8);
+        }
         d[2048] = 1;
         expect(tex::bytes(p) == 2048 + 16, "VQ: codebook and indices");
         std::vector<uint32_t> out(64);
         tex::decode(p, d.data(), out.data());
-        expect(out[0] == 0xFFFFFFFFu && out[9] == 0xFFFFFFFFu && out[2] == 0xFF000000u, "VQ: one 2x2 block");
+        expect(out[0] == 0xFF0000FFu && out[1] == 0xFFFF0000u && out[8] == 0xFF00FF00u &&
+                   out[9] == 0xFFFFFFFFu && out[2] == 0xFF000000u,
+               "VQ: four distinct colours in the top-left block map to the right texels");
+
+        p.tcw |= 1u << 31;
+        d.resize(tex::bytes(p));
+        tex::decode_level(p, d.data(), 3, out.data());
+        expect(out[0] == 0xFF0000FFu, "VQ: the smallest mip reads only the first texel of its indexed block");
     }
 }
 
@@ -275,6 +343,44 @@ int renderer() {
         if (display.gpu().max_samples > 1) expect(smooth > 0, "renderer: multisampled, the diagonal edge's pixels are mixed");
         r.draw(src);
         expect(r.read_back() == px, "renderer: the first picture again, multisampling off");
+    }
+
+    {
+        auto picture_settings = display.picture();
+        picture_settings.smaa = true;
+        display.set_picture(picture_settings);
+        const auto present = [&](const dreamcast::renderer::Picture& p, bool new_picture) {
+            return display.present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f, p.height, new_picture, p.revision);
+        };
+        const auto original = r.picture(src.frame_buffer);
+        expect(present(original, true) && display.take_present_stats().smaa_passes == 3,
+               "renderer: first presentation of a revision runs SMAA");
+        expect(present(original, false) && display.take_present_stats().smaa_passes == 0,
+               "renderer: paused presentation reuses SMAA for the same revision");
+        const auto redrawn = r.draw(src);
+        expect(redrawn.view == original.view && redrawn.revision != original.revision &&
+                   present(redrawn, true) && display.take_present_stats().smaa_passes == 3,
+               "renderer: redrawing a target refreshes the effects even when the view is unchanged");
+        picture_settings.smaa = false;
+        display.set_picture(picture_settings);
+    }
+
+    // The next draw may replace a target just submitted for presentation.
+    // The old image must remain alive until the queue has finished using it.
+    {
+        auto separate = src;
+        separate.frame_buffer = 0x1A0000;
+        separate.width = 80;
+        const auto before = r.draw(separate);
+        expect(display.present_image(before.image, before.view, before.width, before.height, 4.0f / 3.0f, before.height),
+               "renderer: the old target can be submitted for presentation");
+        separate.width = 96;
+        const auto after = r.draw(separate);
+        expect(after.image != before.image && after.width == 96, "renderer: an in-use target can be replaced");
+        r.draw(src);  // allow the renderer to collect the retired target
+        expect(r.read_back(src.frame_buffer) == px, "renderer: the main framebuffer retains its pixels");
+        expect(r.read_back(separate.frame_buffer).size() == size_t{96} * separate.height * 4,
+               "renderer: addressed readback returns the resized framebuffer, not the last draw");
     }
 
     // A frame in two renders (Toy Racer's races): the second's clip is the
@@ -424,6 +530,62 @@ int renderer() {
     };
     const uint32_t always = 7u << 29, one_zero = 1u << 29, no_fog = 2u << 22;
 
+    {
+        ta::Scene sc;
+        const uint32_t tsp = one_zero | no_fog | 1u << 6;
+        add_quad(sc, ta::kOpaque, 0x08u, always, tsp, 0, 0, 32, 48, 0.5f, {1, 1, 1, 1});
+        add_quad(sc, ta::kOpaque, 0x08u, always, tsp, 32, 0, 64, 48, 0.5f, {1, 1, 1, 1});
+        add_quad(sc, ta::kOpaque, 0x08u, always | 3u << 27, tsp, 0, 0, 64, 48, 1.0f, {1, 1, 1, 1});
+        sc.strips[0].tcw[0] |= 0x100u;
+        sc.strips[1].tcw[0] |= 0x200u;
+        sc.strips[2].tcw[0] |= 0x300u;
+        static uint64_t revision = 1;
+        const auto source = [](dreamcast::renderer::Source& s) {
+            s.generation = [](uint32_t, uint32_t) { return revision; };
+            s.read = [](uint32_t offset, uint8_t* out, uint32_t n) {
+                const uint16_t colour = (offset == 0x800u) == (revision == 1) ? 0xF800u : 0x07E0u;
+                for (uint32_t k = 0; k < n; k += 2) {
+                    out[k] = uint8_t(colour);
+                    out[k + 1] = uint8_t(colour >> 8);
+                }
+            };
+        };
+        revision = 1;
+        const auto first = draw(sc, source);
+        expect(r.stats().uploads == 2 && pixel_is(first, 16, 24, 255, 0, 0) && pixel_is(first, 48, 24, 0, 255, 0),
+               "renderer: two new textures upload with distinct colours in one frame");
+        expect(r.stats().culled == 2, "renderer: a fully culled strip does not upload its texture");
+        ++revision;
+        const auto updated = draw(sc, source);
+        expect(r.stats().uploads == 2 && pixel_is(updated, 16, 24, 0, 255, 0) && pixel_is(updated, 48, 24, 255, 0, 0),
+               "renderer: two existing textures update in place in one frame");
+    }
+
+    {
+        ta::Scene sc;
+        const uint32_t tsp = one_zero | no_fog | 1u << 6;
+        add_quad(sc, ta::kOpaque, 0x08u, always, tsp, 0, 0, 32, 48, 0.5f, {1, 1, 1, 1});
+        add_quad(sc, ta::kOpaque, 0x08u, always, tsp, 32, 0, 64, 48, 0.5f, {1, 1, 1, 1});
+        sc.strips[0].tcw[0] = tcw(tex::kPalette8, true, 0x1800);
+        sc.strips[1].tcw[0] = tcw(tex::kPalette8, true, 0x2800);
+        uint32_t palette[1024]{};
+        palette[1] = 0xFFFF0000u;
+        const auto source = [&](dreamcast::renderer::Source& s) {
+            s.palette = palette, s.palette_format = 3;
+            s.read = [](uint32_t, uint8_t* out, uint32_t n) { std::memset(out, 1, n); };
+        };
+        const auto initial = draw(sc, source);
+        expect(pixel_is(initial, 16, 24, 255, 0, 0) && pixel_is(initial, 48, 24, 255, 0, 0),
+               "renderer: two textures share an 8-bit palette bank");
+        palette[256] = 0xFFFFFFFFu;
+        draw(sc, source);
+        expect(r.stats().uploads == 0, "renderer: a write in a different palette bank does not reload the textures");
+        palette[1] = 0xFF00FF00u;
+        const auto changed = draw(sc, source);
+        expect(r.stats().uploads == 2 && pixel_is(changed, 16, 24, 0, 255, 0) && pixel_is(changed, 48, 24, 0, 255, 0),
+               "renderer: a palette-only change updates both textures sharing the bank");
+    }
+
     // Vertex fog (fog mode 1): a black textured quad (blue texels modulated by
     // black) whose offset colour's alpha is a half; FOG_COL_VERT white.
     {
@@ -536,7 +698,83 @@ int renderer() {
         expect(pixel_is(by_triangle, 6, 44, 64, 127, 0), "triangle sort: the lower-right triangle, nearer, blended last");
         expect(pixel_is(by_triangle, 44, 4, 127, 64, 0), "triangle sort: the upper-left triangle, farther, blended first");
         expect(pixel_is(by_triangle, 60, 24, 0, 0, 255), "triangle sort: nothing behind an opaque surface");
+
+        const auto cropped = [&](dreamcast::renderer::Source& s) {
+            s.presort = false;
+            s.clip_x0 = 9, s.clip_x1 = 28;
+            s.clip_y0 = 9, s.clip_y1 = 26;
+        };
+        const uint32_t cropped_buffer = next_buffer;
+        draw(sc, cropped);
+        const auto clipped = draw(sc, [&](dreamcast::renderer::Source& s) {
+            cropped(s);
+            s.frame_buffer = cropped_buffer;
+        });
+        expect(r.stats().sorted_pixels == 20 * 18, "auto-sort: head storage covers only the active clip");
+        expect(pixel_is(clipped, 14, 20, 127, 64, 0) && pixel_is(clipped, 8, 20, 0, 0, 0),
+               "auto-sort: a nonzero clip origin resolves the right pixels");
     }
+    std::printf("render_test: post-depth coverage %s\n", display.gpu().post_depth_coverage ? "available" : "unavailable (MSAA fallback)");
+    // A uniformly translucent ribbon must not reveal its internal triangle
+    // edges with MSAA. Issue #4's wing trails exposed this as a spider web.
+    for (unsigned samples : {1u, 2u, 4u, 8u}) {
+        if (samples > display.gpu().max_samples) continue;
+        r.set_msaa(samples);
+        ta::Scene ribbon;
+        const uint32_t ge = 6u << 29, no_write = 1u << 26;
+        const uint32_t alpha_blend = 4u << 29 | 5u << 26 | 1u << 20 | no_fog;
+        add_quad(ribbon, ta::kOpaque, 0, ge, one_zero | no_fog, 0, 0, 64, 48, 0.1f, {0, 0, 0, 1});
+        add_quad(ribbon, ta::kTranslucent, 0, ge | no_write, alpha_blend, 8, 8, 56, 40, 0.5f, {1, 1, 1, 0.4f});
+        draw(ribbon, [](dreamcast::renderer::Source& s) { s.presort = false; });
+        const auto sorted = draw(ribbon, [](dreamcast::renderer::Source& s) { s.presort = false; });
+        const auto reference = draw(ribbon, [](dreamcast::renderer::Source& s) { s.presort = true; });
+        int worst = 0;
+        for (size_t i = 0; i < sorted.size(); i += 4)
+            for (unsigned c = 0; c < 4; ++c) worst = std::max(worst, std::abs(int(sorted[i + c]) - int(reference[i + c])));
+        if (worst > 2) std::printf("render_test: ribbon at %ux MSAA differs by %d\n", samples, worst);
+        expect(worst <= 2, "auto-sort MSAA: a translucent ribbon has no seams or incorrect edge coverage");
+        if (samples == 4) {
+            r.set_anisotropy(16);
+            const auto filtered = draw(ribbon, [](dreamcast::renderer::Source& s) { s.presort = false; });
+            expect(filtered == sorted, "auto-sort MSAA: changing texture filtering keeps the background descriptor valid");
+            r.set_anisotropy(1);
+        }
+        // An opaque diagonal hides only some samples of boundary pixels.
+        // The transparent pass must preserve their individual background colours.
+        const size_t occluder = add_quad(ribbon, ta::kOpaque, 0, ge, one_zero | no_fog, 0, 0, 64, 48, 0.9f, {1, 0, 0, 1});
+        ribbon.strips[occluder].count = 3;
+        const auto occluded = draw(ribbon, [](dreamcast::renderer::Source& s) { s.presort = false; });
+        const auto expected = draw(ribbon, [](dreamcast::renderer::Source& s) { s.presort = true; });
+        worst = 0;
+        for (size_t i = 0; i < occluded.size(); i += 4)
+            for (unsigned c = 0; c < 4; ++c) worst = std::max(worst, std::abs(int(occluded[i + c]) - int(expected[i + c])));
+        if (worst > 2) std::printf("render_test: occluded ribbon at %ux MSAA differs by %d\n", samples, worst);
+        expect(worst <= 2, "auto-sort MSAA: opaque edges occlude the right samples of the ribbon");
+    }
+    r.set_msaa(1);
+
+    // Model a GPU without the optional post-depth coverage extension. It
+    // must still render with MSAA, using the established triangle sorter.
+    {
+        const bool post_depth = display.gpu().post_depth_coverage;
+        display.gpu().post_depth_coverage = false;
+        dreamcast::renderer::Renderer fallback(display.gpu(), 1);
+        display.gpu().post_depth_coverage = post_depth;
+        ta::Scene ribbon;
+        const uint32_t ge = 6u << 29, alpha_blend = 4u << 29 | 5u << 26 | 1u << 20 | no_fog;
+        add_quad(ribbon, ta::kOpaque, 0, ge, one_zero | no_fog, 0, 0, 64, 48, 0.1f, {0, 0, 0, 1});
+        add_quad(ribbon, ta::kTranslucent, 0, ge | 1u << 26, alpha_blend, 8, 8, 56, 40, 0.5f, {1, 1, 1, 0.4f});
+        dreamcast::renderer::Source s;
+        s.scene = &ribbon, s.width = 64, s.height = 48, s.read = read_vram, s.generation = generation;
+        fallback.set_msaa(4);
+        s.presort = false;
+        fallback.draw(s);
+        const auto sorted = fallback.read_back();
+        s.presort = true;
+        fallback.draw(s);
+        expect(fallback.read_back() == sorted, "auto-sort MSAA: a GPU without post-depth coverage uses the seam-free fallback");
+    }
+
     // More fragments a pixel than the lists hold (one a pixel at first):
     // five additive layers of a tenth of red. The renderer reads the count
     // back and makes the lists longer, so the same scene drawn again is
@@ -545,12 +783,69 @@ int renderer() {
         ta::Scene sc;
         const uint32_t additive = 1u << 29 | 1u << 26 | 1u << 20 | no_fog;
         add_quad(sc, ta::kOpaque, 0, 6u << 29, one_zero | no_fog, 0, 0, 64, 48, 0.01f, {0, 0, 0, 1});
-        for (int k = 0; k < 5; ++k) add_quad(sc, ta::kTranslucent, 0, 6u << 29 | 1u << 26, additive, 0, 0, 64, 48, 0.2f + 0.1f * float(k), {0.1f, 0, 0, 1});
+        for (int k = 0; k < 5; ++k) add_quad(sc, ta::kTranslucent, 0, 6u << 29 | 1u << 26, additive, 0, 0, 32, 48, 0.2f + 0.1f * float(k), {0.1f, 0, 0, 1});
+        add_quad(sc, ta::kTranslucent, 0, 6u << 29 | 1u << 26, one_zero | no_fog, 32, 0, 64, 48, 0.3f, {0, 1, 0, 1});
         const uint32_t again_at = next_buffer;
         draw(sc, [](dreamcast::renderer::Source& s) { s.presort = false; });
         const auto regrown = draw(sc, [again_at](dreamcast::renderer::Source& s) { s.presort = false, s.frame_buffer = again_at; });
         expect(pixel_is(regrown, 30, 24, 128, 0, 0), "auto-sort: lists made longer when a frame wanted more");
+
+        const uint32_t range = display.gpu().properties.limits.maxStorageBufferRange;
+        display.gpu().properties.limits.maxStorageBufferRange = 64u << 10;
+        dreamcast::renderer::Renderer limited(display.gpu(), 1);
+        display.gpu().properties.limits.maxStorageBufferRange = range;
+        dreamcast::renderer::Source source = src;
+        source.scene = &sc;
+        source.presort = false;
+        limited.draw(source);
+        expect(limited.stats().sorted_pixels == 64 * 48, "auto-sort: a small list fits the simulated limit");
+        expect(pixel_is(limited.read_back(), 48, 24, 0, 255, 0), "auto-sort: heavy overlap cannot starve a different pixel's first fragment");
+        limited.draw(source);
+        expect(limited.stats().sorted_pixels == 0, "auto-sort: measured overflow switches to triangle sorting");
+        const auto fallback = limited.read_back();
+        source.presort = true;
+        limited.draw(source);
+        expect(fallback == limited.read_back(), "auto-sort: fallback matches fixed-function blending of all five layers");
     }
+    {
+        ta::Scene sc;
+        add_quad(sc, ta::kOpaque, 0, always, one_zero | no_fog, 0, 0, 64, 48, 0.01f, {0, 0, 0, 1});
+        // Far-to-near order matters even when all strips share one Vulkan draw.
+        for (int k = 0; k < 24; ++k) {
+            const int depth = (k * 7) % 24;
+            add_quad(sc, ta::kTranslucent, 0, always | 1u << 26, one_zero | no_fog, 24, 16, 40, 32,
+                     0.1f + 0.02f * float(depth), {depth == 23 ? 1.0f : 0.0f, 0, depth == 23 ? 0.0f : 1.0f, 1});
+        }
+        const auto deep = draw(sc, [](dreamcast::renderer::Source& s) { s.presort = false; });
+        expect(pixel_is(deep, 30, 24, 255, 0, 0), "auto-sort: the nearest of 24 unsorted layers is blended last");
+    }
+
+    {
+        r.set_per_pixel_sort(false);
+        for (const uint32_t count : {8u, 640u}) {
+            ta::Scene sc;
+            add_quad(sc, ta::kOpaque, 0, always, one_zero | no_fog, 0, 0, 64, 48, 0.01f, {0, 0, 0, 1});
+            add_quad(sc, ta::kTranslucent, 0, always | 1u << 26, one_zero | no_fog, 0, 0, 64, 48, 0.9f, {0, 1, 0, 1});
+            for (uint32_t k = 0; k < count; ++k) {
+                const float z = 0.1f + float(k * 13u % count) / float(count * 2);
+                add_quad(sc, ta::kTranslucent, 0, always | 1u << 26, one_zero | no_fog,
+                         68, 0, 72, 48, z, {1, 0, 0, 1});
+            }
+            add_quad(sc, ta::kTranslucent, 0, always | 1u << 26, one_zero | no_fog, 0, 0, 64, 48, 0.4f, {1, 0, 0, 1});
+            add_quad(sc, ta::kTranslucent, 0, always | 1u << 26, one_zero | no_fog, 32, 0, 64, 48, 0.9f, {0, 0, 1, 1});
+            const auto fallback = draw(sc, [](dreamcast::renderer::Source& s) { s.presort = false; });
+            std::stable_sort(sc.strips.begin() + 1, sc.strips.end(), [&](const ta::Strip& a, const ta::Strip& b) {
+                return sc.vertices[a.first].z < sc.vertices[b.first].z;
+            });
+            const auto reference = draw(sc, [](dreamcast::renderer::Source& s) { s.presort = true; });
+            const auto ordered = draw(sc, [](dreamcast::renderer::Source& s) { s.presort = false; });
+            expect(fallback == reference && ordered == reference &&
+                       pixel_is(fallback, 16, 24, 0, 255, 0) && pixel_is(fallback, 48, 24, 0, 0, 255),
+                   "triangle sort: short, large and already ordered lists preserve equal-depth submission order");
+        }
+        r.set_per_pixel_sort(true);
+    }
+
     // A modifier volume's user tile clip: the shadows' scene again, its
     // volumes drawn only inside tile (0, 0) (x and y below 32): the box's
     // part below y 32 darkens nothing, the opaque surface's nor the
@@ -629,6 +924,17 @@ int renderer() {
         };
         expect(packed_is(56, 8, 255, 255, 0), "texture packs: the replacement drawn in the texture's place");
         expect(packed_is(10, 10, 0, 255, 0) && r.stats().replaced >= 1, "texture packs: the rest as before");
+        // A malformed replacement stays optional, even when rediscovered on reload.
+        {
+            std::ofstream corrupt(root / "load" / "folder" / name, std::ios::binary | std::ios::trunc);
+            corrupt << "invalid PNG";
+        }
+        r.reload_texture_packs();
+        r.draw(src);
+        r.wait_texture_packs();
+        r.draw(src);
+        expect(r.read_back() == px, "texture packs: a corrupt replacement leaves the original visible");
+
         // Reloaded after the file is gone: the original again.
         fs::remove(root / "load" / "folder" / name, ec);
         r.reload_texture_packs();
@@ -690,6 +996,7 @@ int renderer() {
 }  // namespace
 
 int main() {
+    vram_generations();
     decoder();
     const int r = renderer();
     std::printf("render_test: %s\n", g_failures ? "FAILED" : r == 77 ? "decoder passed (renderer skipped)" : "passed");

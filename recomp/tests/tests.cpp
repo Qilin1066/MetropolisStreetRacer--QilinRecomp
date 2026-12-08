@@ -947,6 +947,9 @@ void test_floating_point() {
     CHECK(fadd(0x7F800000u, 0xFF800000u) == kDefaultNan);
     CHECK(fadd(0x7FC12345u, bits(1.0f)) == kDefaultNan);
     CHECK(fsqrt(bits(-1.0f)) == kDefaultNan);
+    CHECK(fsqrt(0x00000001u) == 0u && fsqrt(0x80000001u) == 0x80000000u);
+    CHECK(dsqrt(0x0000000000000001ull) == 0ull && dsqrt(0x8000000000000001ull) == 0x8000000000000000ull);
+    CHECK(fsrra(0x00000001u) == 0x7F800000u && fsrra(0x80000001u) == 0xFF800000u);
     CHECK(fdiv(bits(1.0f), 0) == 0x7F800000u);
     CHECK(dadd(0x7FF0000000000000ull, 0xFFF0000000000000ull) == kDefaultNan64);
     CHECK(fcmp_gt(0x7FC00000u, bits(1.0f)) == 0);
@@ -955,7 +958,13 @@ void test_floating_point() {
     // Conversions.
     CHECK(float_s(0x7FFFFFFFu) == 0x4F000000u);
     CHECK(ftrc_s(bits(-2.7f)) == 0xFFFFFFFEu && ftrc_s(bits(3e9f)) == 0x7FFFFFFFu);
-    CHECK(ftrc_s(bits(-3e9f)) == 0x80000000u && ftrc_s(0x7FC00000u) == 0x7FFFFFFFu && ftrc_s(0xFFC00000u) == 0x7FFFFFFFu);
+    CHECK(ftrc_s(bits(-3e9f)) == 0x80000000u);
+    CHECK(ftrc_s(0x7FC00000u) == 0x80000000u && ftrc_s(0xFFC00000u) == 0x80000000u);
+    CHECK(ftrc_s(0x7F800000u) == 0x7FFFFFFFu && ftrc_s(0xFF800000u) == 0x80000000u);
+    CHECK(ftrc_d(0x7FF8000000000000ull) == 0x80000000u && ftrc_d(0xFFF8000000000000ull) == 0x80000000u);
+    CHECK(ftrc_d(b64(2147483647.75)) == 0x7FFFFFFFu && ftrc_d(b64(2147483648.0)) == 0x7FFFFFFFu);
+    CHECK(ftrc_d(b64(-2147483647.75)) == 0x80000001u && ftrc_d(b64(-2147483648.75)) == 0x80000000u);
+    CHECK(ftrc_d(b64(-2147483649.0)) == 0x80000000u);
     CHECK(fcnvds(std::bit_cast<uint64_t>(1.0 / 3.0)) == 0x3EAAAAABu);
     // A per-picture step (KnownBuild::frame_steps): trunc as ftrc at the game's rate; drawn twice as
     // often, trunc(2x) shared out, 16 then 17 for the race clock's 1000 / 60 (the game's 33); at
@@ -976,6 +985,24 @@ void test_floating_point() {
         for (int i = 0; i < 24; ++i) sum += frame_step(4, bits(1000.0f / 144.0f));  // 24 pictures: 5 of the game's
         CHECK(sum == 165u);
     }
+    // Render at a nominal 60 Hz but advance the race in uneven slices.
+    reset_frame_steps();
+    g_frame_share = 0.5;
+    const uint32_t lap_ms = bits(1000.0f / 60.0f);
+    g_frame_elapsed_share = 0.25;
+    CHECK(frame_step(1, lap_ms) == 8);
+    g_frame_elapsed_share = 0.0;
+    CHECK(frame_step(1, lap_ms) == 0);
+    g_frame_elapsed_share = 0.75;
+    CHECK(frame_step(1, lap_ms) == 25);
+    g_frame_elapsed_share = 1.0;
+    CHECK(frame_step(1, lap_ms) == 33);
+    g_frame_elapsed_share = 0.02;
+    CHECK(frame_step(1, lap_ms) == 0);
+    reset_frame_steps();
+    g_frame_elapsed_share = 0.02;
+    CHECK(frame_step(1, lap_ms) == 0);  // a new race does not inherit an old fraction
+    reset_frame_steps();
     g_frame_share = 1.0;
     CHECK(fcnvsd(bits(0.5f)) == std::bit_cast<uint64_t>(0.5));
     CHECK(float_d(0x80000000u) == std::bit_cast<uint64_t>(-2147483648.0));
@@ -1259,7 +1286,9 @@ void test_gdrom() {
             CHECK(!disc->read(45070, 1, one));   // past the end
             CHECK(!disc->read(44999, 1, one));   // between the areas
             std::vector<uint8_t> across(size_t(2) * 2048);
+            std::fill(across.begin(), across.end(), uint8_t{0xAB});
             CHECK(!disc->read(45039, 2, across));  // runs into the audio track
+            CHECK(std::ranges::all_of(across, [](uint8_t byte) { return byte == 0xAB; }));
             CHECK(disc->read(45038, 2, across).has_value());
         }
     }
@@ -1685,6 +1714,30 @@ void test_adx() {
     CHECK(!msr::decode_adx(adx, pcm, why));
     adx[3] = 0x10;
     CHECK(msr::decode_adx(adx, pcm, why) && why.empty());
+    adx[9] = 4;  // rate exceeds the playback stream's limit
+    CHECK(!msr::decode_adx(adx, pcm, why));
+    adx[9] = 0;
+    adx[16] = 0xFF;  // high-pass cutoff above Nyquist
+    CHECK(!msr::decode_adx(adx, pcm, why));
+    adx[16] = 1;
+    adx[15] = 0;
+    CHECK(!msr::decode_adx(adx, pcm, why) && pcm.left_right == saved);
+
+    // Split reads inside a block and across the next block boundary.
+    adx[15] = 64;
+    const std::vector<uint8_t> block(adx.begin() + 0x14, adx.end());
+    adx.insert(adx.end(), block.begin(), block.end());
+    adx.back() = 0x7F;
+    CHECK(msr::decode_adx(adx, pcm, why));
+    auto stream = msr::AdxDecoder::open(adx, why);
+    CHECK(stream.has_value());
+    if (stream) {
+        std::vector<int16_t> chunked(128);
+        CHECK(stream->read(std::span(chunked).first(6)) == 3);
+        CHECK(stream->read(std::span(chunked).subspan(6, 62)) == 31);
+        CHECK(stream->read(std::span(chunked).subspan(68)) == 30);
+        CHECK(stream->remaining() == 0 && chunked == pcm.left_right);
+    }
 }
 
 // A folder served as a disc: the file system a GD-ROM driver reads.
@@ -1819,6 +1872,9 @@ void test_folder_drive() {
     const std::string good_layout = R"({"files": [{"path":"A.BIN","sector":50000,"size":5},
         {"path":"SUB/B.TXT","sector":50010,"size":3000}]})";
     const std::vector<std::string> bad_layouts = {
+        R"({"files":[],"other":{"path":"A.BIN","sector":50000,"size":5}})",
+        R"({"files":[{"path":"A.BIN","sector":50000.5,"size":5}]})",
+        good_layout + " trailing text",
         R"({"files":[{"path":"A.BIN","sector":"oops","size":5}]})",
         R"({"files":[{"path":"A.BIN","sector":4295017296,"size":5}]})",
         R"({"files":[{"path":"A.BIN","sector":-1,"size":5}]})",
@@ -1833,13 +1889,21 @@ void test_folder_drive() {
         CHECK(msr::Drive::of_folder(dir, why) == nullptr);
         CHECK(!why.empty());
     }
-    write(dir / "disc.json", good_layout);
+    write(dir / "disc.json", "\xEF\xBB\xBF" + good_layout);
+    write(dir / "IP.BIN", std::string(32769, 'I'));
+    CHECK(msr::Drive::of_folder(dir, why) == nullptr && why.find("32 KB") != std::string::npos);
+    write(dir / "IP.BIN", std::string(32768, 'I'));
     auto drive = msr::Drive::of_folder(dir, why);
     CHECK(drive != nullptr);
     if (!drive) return;
     uint8_t s[2048];
     CHECK(drive->read(45000, s) && s[0] == 'I');
     CHECK(drive->read(45016, s) && s[0] == 1 && std::memcmp(s + 1, "CD001", 5) == 0);
+    std::array<uint8_t, 4096> batch{};
+    CHECK(drive->read_many(45016, 2, batch.data()));
+    CHECK(std::equal(batch.begin(), batch.begin() + 2048, s));
+    std::array<uint8_t, 2048> terminator{};
+    CHECK(drive->read(45017, terminator.data()) && std::equal(batch.begin() + 2048, batch.end(), terminator.begin()));
     const auto le = [](const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; };
     const uint32_t root = le(s + 156 + 2);
     // The root: ".", "..", A.BIN;1, SUB.
@@ -1862,6 +1926,15 @@ void test_folder_drive() {
     CHECK(drive->read(names["B.TXT;1"].first + 1, s) && s[951] == 'b' && s[952] == 0);
     CHECK(!drive->read(44999, s));
     drive.reset();
+    const auto unicode_name = fs::path(u8"édit{a}.bin");
+    write(dir / "sub" / unicode_name, "extra");
+    write(dir / "disc.json", R"({"files": [{"path":"A.BIN","sector":50000,"size":5},
+        {"path":"SUB/B.TXT","sector":50010,"size":3000},{"path":"sub/\u00e9dit{a}.bin","sector":50012,"size":5}]})");
+    drive = msr::Drive::of_folder(dir, why);
+    CHECK(drive && drive->read(50012, s) && std::memcmp(s, "extra", 5) == 0);
+    drive.reset();
+    fs::remove(dir / "sub" / unicode_name);
+    write(dir / "disc.json", good_layout);
     for (unsigned i = 0; i < 200; ++i) fs::create_directories(dir / ("directory_" + std::to_string(i)));
     drive = msr::Drive::of_folder(dir, why);
     CHECK(drive != nullptr);

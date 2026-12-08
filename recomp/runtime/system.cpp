@@ -210,7 +210,9 @@ std::atomic<unsigned> g_idle_waiters{0};
 void idle_wait() {
     std::unique_lock lock(g_idle_mutex);
     g_idle_waiters.fetch_add(1, std::memory_order_seq_cst);
-    g_idle_wake.wait_for(lock, std::chrono::milliseconds(1), [] { return g_irq_pending.load(std::memory_order_seq_cst); });
+    const auto pending = [] { return g_irq_pending.load(std::memory_order_seq_cst); };
+    if (g_irq_service) g_idle_wake.wait(lock, pending);
+    else g_idle_wake.wait_for(lock, std::chrono::milliseconds(1), pending);
     g_idle_waiters.fetch_sub(1, std::memory_order_seq_cst);
 }
 
@@ -237,7 +239,8 @@ void watch_store(uint32_t a, uint32_t n) {
 }
 #endif
 
-void wake_idle() {
+void request_irq_poll() {
+    g_irq_pending.store(true, std::memory_order_seq_cst);
     if (g_idle_waiters.load(std::memory_order_seq_cst) == 0) return;
     { std::lock_guard lock(g_idle_mutex); }
     g_idle_wake.notify_all();

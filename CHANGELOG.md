@@ -11,6 +11,69 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Shared Dreamcast fixes
+
+- Match the SH-4's FTRC result for NaN and test single- and double-precision conversion boundaries and square root with subnormal inputs.
+- Exercise virtual controllers and focus recovery without requiring the window manager to activate the test window.
+- Keep depth-tested sample coverage when sorting translucent geometry with MSAA. Use triangle sorting where the required Vulkan support is unavailable.
+
+### Additional reliability fixes
+
+- **Disc images and extraction.** Bound CUE and GDI input sizes. Parse CUE keywords and arguments exactly. Reject quoted GDI filenames with unmatched quotes and enforce the 99-track limit. Parse 64-bit file offsets and size shared-file tracks from the next offset. Check disc extents, density-area overlaps, and CHD metadata and gap arithmetic. Reject case-folded ISO directory name collisions. Preflight multi-sector reads before writing output and validate extents before allocating complete files. Validate raw sector sync, mode, and BCD addresses consistently. Avoid formatting success-path sector messages and use the sorted track table for range lookups.
+- **Bug-report captures.** Check PNG dimensions and buffer length, keep previous archives intact, distinguish capture names within a second, and remove incomplete archives. Reject member names with embedded NULs and sizes that do not fit the tar header. Stream log files into captures in fixed-size blocks and record when a log is unavailable.
+- **Video and input.** Reject malformed RAM dump requests and use full-width frame numbers for scene dumps. Store repeated input as a range and avoid wraparound at the end of a hold. Reject reversed ranges and missing entries after a comma. Validate screenshot readback and check header writes. Honor digital stick mappings on ports B through D.
+- **Launcher.** Bound package metadata and cached identity records. Reject empty executable and compiler paths, embedded NULs, noncanonical step numbers, and invalid version records. Read only the end of a large log and preserve its indentation. Ignore malformed cached hashes and surface filesystem errors while calculating build identities.
+- **Playback.** Try the default audio device if the selected device fails to open, keep callback byte counts representable, reset rate correction at a sample-rate change, and read playback statistics consistently. Poll input once per intro frame, act on skip before waiting for presentation, recover the movie's audio device while it plays, and release decoder resources if playback exits early.
+
+### Fixed
+
+- Preserve the AICA loop flag until the sound driver reads the byte that contains it, and wrap playback at the programmed loop end. Both behaviors affect how the game tracks and refills streamed music ([issue #5](https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues/5)).
+- Render elapsed samples before DMA refills or changes to live mixer registers. Clear the key-execute strobe on write, and apply narrow register writes under the same lock as word writes.
+- Serialize shared sound RAM access by both guest CPUs and the mixer. Honor RAM mirroring across the end of a bank and reject register accesses that overflow the address range.
+- Return the addressed bytes of AICA timers, preserve the other timer byte on writes, and preserve unrelated interrupt-mask bits. Latch timer interrupts for both guest CPUs, deliver pre-existing interrupts when enabled, and wake the sound CPU when a write changes the interrupt state.
+- Keep the CD audio repeat count at zero when playback finishes. Open SDL streams at the source sample rate, keep reopened devices paused when requested, and wait for a complete first callback buffer when the device requests more than the normal target.
+- Reject empty ADX streams, unsupported rates, and out-of-range high-pass frequencies before playback. Clamp decoded samples before converting them to integers.
+- Use the exact prescaled SH-4 timer periods. Preserve a running timer's phase when starting another timer or changing interrupt flags, apply new reload values to future wraps, and retain pending underflows on counter writes. Skip stale interrupt service ticks after host suspension.
+- Parse extracted-disc manifests as JSON, including escaped names and UTF-8 paths on Windows. Bound reads of the manifest and boot sectors, report directory traversal errors, and reject duplicate ISO names or directories that exceed the format's limits.
+- Write the disc manifest on full extraction so the game can open the resulting folder directly.
+- Keep five usable save backups even when a damaged snapshot exists, reject missing VMU write buffers, and honor a later valid control binding when recovering a damaged settings file.
+- Reject missing screenshot pixels and check texture dimensions before allocating a converted surface. Clear stale image errors on successful loads or saves.
+- Keep assigned controllers connected when the game window loses focus and suppress their input until it returns. Fixed a signedness warning that blocked the Windows test build.
+
+### Improved
+
+- Keep already depth-ordered translucent triangles as submitted, use stable radix sorting for large lists, and run the CPU fallback before waiting for the previous frame when possible.
+- Decode Morton-ordered textures in contiguous 4×4 tiles, expand VQ codebooks into raster rows, and move stride padding out of the per-texel loop.
+- Mix AICA audio in cache-sized blocks and select each voice's PCM or ADPCM decoder outside the per-sample loop.
+- Reuse texture palette hashes across draws and frames, and use 128 KiB VRAM summaries to check large texture ranges for writes.
+- Reuse uploaded frames and completed SMAA and FSR passes when presenting the same picture. Sharpening changes rerun only the final pass.
+- Give each pixel a reserved first transparency node, count only overlapping fragments against a shared pool, and blend single-layer pixels without sorting.
+- Resolve textures only for strips that emit triangles, validate shared strip vertices once, and build translucent modifier-volume data directly in its upload buffer.
+- Batch changed textures behind two Vulkan barriers per render and skip native texture decoding when a replacement is ready.
+- Allocate transparency lists for the active render clip. Bound their GPU memory use and fall back to triangle sorting when a scene exceeds the device or memory budget.
+- Sample host controls before Maple polls them, honor trigger remaps for every player, and preserve analogue pressure for trigger-to-trigger bindings.
+- Use the race's elapsed simulation time for the lap clock and countdown at higher frame rates, including uneven or late frames.
+- Batch GD-ROM sector reads and retain unread data between stream DMA calls. Let the drive own the image so moving the boot data cannot invalidate it.
+- Commit console flash changes only after saving the new image. Report failed writes to the game and keep the previous flash contents.
+- Validate Maple DMA descriptor chains before dispatch and check reply spans before writing them.
+- Bound texture-pack decoding and discard obsolete requests on reload. Unreadable replacements fall back to the game's original texture.
+- Decode intro ADX into a fixed-size playback buffer. Load the movie only for visible playback, play silently when its audio is damaged, and continue booting if the intro is unavailable.
+- Vectorize interleaved VRAM reads and writes, and invalidate textures only for the VRAM pages they read.
+- Drive guest interrupt wakeups from vertical blank and SH-4 timer deadlines. Park while guest time is paused and wake immediately for device events and mask changes.
+- Keep the SH-4 timer's prescaler phase through reloads. Acknowledging an underflow clears that event until the next wrap, and stopping a timer preserves pending interrupts.
+- Share one refresh-based wait budget across frame presentation. Retry the latest game frame after a timeout and record only accepted frames in the display's frame-time stats.
+- Retire replaced render targets behind a submission fence instead of stopping the GPU. Resolve paused frames and captures by framebuffer address.
+- Restart Manatee cleanly when the game holds and releases the AICA sound CPU's reset again.
+- Stage the four VMU write phases in memory and atomically replace the card image on block completion. A failed commit preserves the last image and returns a Maple file error.
+- Recover from transient Vulkan surface and swapchain changes during rebuild, and defer GPU waits while the window is minimised.
+- Validate full graphics and audio DMA spans before writing, copy linear VRAM uploads in bulk, and invalidate every texture cache page a write touches.
+- Keep the installed executable at its live path until its replacement is ready on Linux and macOS. Resolve launcher-folder aliases before taking the single-instance lock and use long Windows paths when installing a build.
+- Advance AICA channel and CD playback state after long stalls without mixing obsolete audio. Bound the pending mixer buffer and log dropped time separately from audio device underruns.
+- Report lifted sound-driver returns and bus faults through the runtime log and preserve diagnostic output when stopping.
+- Use lookup tables for mixer gain and read loop registers once per render batch. Include device failures, recoveries, and audio lost during outages in the gameplay sound log.
+- Exclude invalid samples from the frame-time overlay and sort only the slowest frames used by its low-FPS readings.
+- Added a disc-free regression that checks the PCM from 64 DMA refills of an 8,192-sample music ring through the production AICA mixer.
+
 ## [0.11.5] - 2026-12-08
 
 ### Fixed

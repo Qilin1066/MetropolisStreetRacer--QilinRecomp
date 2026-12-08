@@ -13,6 +13,7 @@ const Clock::time_point g_start = Clock::now();
 std::atomic<int64_t> g_paused_total{0};  // ns spent paused, before the current pause
 std::atomic<int64_t> g_paused_at{-1};    // when the current pause began, or -1
 std::atomic<uint64_t> g_sequence{0};  // even: a coherent clock state
+std::atomic<void (*)()> g_wake{nullptr};
 std::mutex g_writer;                // serialise concurrent pause/resume requests
 int64_t since_start() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - g_start).count(); }
 }  // namespace
@@ -36,6 +37,10 @@ uint64_t guest_ns() {
     }
 }
 
+bool guest_clock_paused() { return g_paused_at.load() >= 0; }
+
+void set_guest_clock_waker(void (*wake)()) { g_wake.store(wake); }
+
 void pause_guest_time(bool paused) {
     const std::lock_guard lock(g_writer);
     const int64_t at = g_paused_at.load();
@@ -48,6 +53,7 @@ void pause_guest_time(bool paused) {
         g_paused_at.store(-1);
     }
     g_sequence.fetch_add(1);
+    if (const auto wake = g_wake.load()) wake();
 }
 
 }  // namespace dreamcast

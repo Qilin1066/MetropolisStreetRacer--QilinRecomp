@@ -109,7 +109,8 @@ bool atomic_write(const std::filesystem::path& destination, std::string_view tex
 }
 
 bool write_range(const std::filesystem::path& destination, const uint8_t* image, size_t size, size_t offset, size_t count) {
-    if (offset > size || count > size - offset) return false;
+    if ((!image && size) || offset > size || count > size - offset) return false;
+    if (size == 0) return true;
 #ifdef _WIN32
     std::FILE* file = _wfopen(destination.c_str(), L"r+b");
 #else
@@ -121,7 +122,7 @@ bool write_range(const std::filesystem::path& destination, const uint8_t* image,
     }
     // VMU images are 128 KiB; long offsets are sufficient on every target.
     bool ok = size <= static_cast<size_t>(LONG_MAX) && std::fseek(file, 0, SEEK_END) == 0 && std::ftell(file) == static_cast<long>(size);
-    if (ok) ok = std::fseek(file, static_cast<long>(offset), SEEK_SET) == 0 && std::fwrite(image + offset, 1, count, file) == count;
+    if (ok && count) ok = std::fseek(file, static_cast<long>(offset), SEEK_SET) == 0 && std::fwrite(image + offset, 1, count, file) == count;
     if (std::fflush(file) != 0) ok = false;
     if (std::fclose(file) != 0) ok = false;
     return ok;

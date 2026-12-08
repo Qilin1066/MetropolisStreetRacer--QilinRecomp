@@ -95,9 +95,19 @@ uint32_t hw(unsigned port, unsigned word) {
     std::memcpy(&v, g_regs + 0x80u * port + 4 * word, 4);
     return v;
 }
+void store_register(uint32_t off, uint32_t old, uint32_t value) {
+    const uint32_t word = (off & 0x7Fu) / 4;
+    const bool channels = off < 0x2000u;
+    const bool key = channels && word == 0 && (value & 0x8000u);
+    const bool affects_mix = channels ? (word <= 3 || word == 6 || word == 9 || word == 10)
+                                      : (off == 0x2800u || off == 0x2040u || off == 0x2044u);
+    if (key || (affects_mix && (old & 0xFFFFu) != (value & 0xFFFFu))) sound::sync();
+    if (key) value &= ~0x8000u;  // KYONEX is a strobe, KYONB is retained.
+    std::memcpy(g_regs + off, &value, 4);
+    if (key) sound::key_execute();
+}
 void set_hw(unsigned port, unsigned word, uint32_t v) {
-    std::memcpy(g_regs + 0x80u * port + 4 * word, &v, 4);
-    if (word == 0 && (v & 0x8000u)) sound::key_execute();
+    store_register(0x80u * port + 4 * word, hw(port, word), v);
 }
 
 // A channel's registers from its copy (word 0 last, without KYONEX while
@@ -402,13 +412,14 @@ void ram_block(uint32_t a, const uint8_t* data, unsigned n) {
     const uint32_t off = a - kRamLo;
     if (off + n > kRamBytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     auto held = sound::lock();
+    sound::sync();  // samples before a DMA refill still use the old ring contents
     std::memcpy(g_ram + off, data, n);
     // As word by word: a block that sets the commands' flag has the driver take them.
     if (g_driver_started && off <= kFlag && kFlag + 4 <= off + n && rd32(kFlag) != 0) take_commands();
 }
 
 // The registers are 32-bit words on the G2 bus, of which the chip uses the
-// low 16 bits; accesses are 4 bytes wide.
+// low 16 bits. The sound CPU can read individual bytes and halfwords too.
 SoundCpu g_cpu{};
 
 uint32_t reg_read(uint32_t a, unsigned n) {
@@ -416,12 +427,14 @@ uint32_t reg_read(uint32_t a, unsigned n) {
         uint32_t v = 0;
         if (g_cpu.access(a - kRegLo, false, v, n)) return v;
     }
-    if (n != 4 || (a & 3u)) throw rt::Stop{rt::Stop::Unsupported, 0, a};
+    if ((n != 1 && n != 2 && n != 4) || (a & (n - 1u))) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     auto held = sound::lock();
-    // The monitor registers report the live channel (sound.hpp); the rest read back as written.
-    if (const uint32_t off = a - kRegLo; off == 0x2810u || off == 0x2814u) return sound::monitor(off);
-    uint32_t v;
-    std::memcpy(&v, g_regs + (a - kRegLo), 4);
+    const uint32_t off = a - kRegLo;
+    // Preserve the access width for monitor reads with side effects.
+    const uint32_t word = off & ~3u;
+    if (word == 0x2810u || word == 0x2814u) return (off & 2u) ? 0 : sound::monitor(off, n);
+    uint32_t v = 0;
+    std::memcpy(&v, g_regs + off, n);
     return v;
 }
 
@@ -455,17 +468,15 @@ void start_driver() {
 
 void reg_write(uint32_t a, uint32_t v, unsigned n) {
     if (g_cpu.access && g_cpu.access(a - kRegLo, true, v, n)) return;
-    if (n != 4 || (a & 3u)) throw rt::Stop{rt::Stop::Unsupported, 0, a};
+    if ((n != 1 && n != 2 && n != 4) || (a & (n - 1u))) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     auto held = sound::lock();
-    const uint32_t off = a - kRegLo;
-    uint32_t old;
-    std::memcpy(&old, g_regs + off, 4);
-    std::memcpy(g_regs + off, &v, 4);
-    if (off < 0x2000u && (off & 0x7Fu) == 0 && (v & 0x8000u)) sound::key_execute();  // the SH-4 keying channels itself
-    if (a == kArmReset && (old & 1u) && !(v & 1u)) {
-        if (g_cpu.start) g_cpu.start();
-        else start_driver();
-    }
+    const uint32_t off = (a - kRegLo) & ~3u;
+    uint32_t previous;
+    std::memcpy(&previous, g_regs + off, 4);
+    uint32_t value = previous;
+    std::memcpy(reinterpret_cast<uint8_t*>(&value) + (a & 3u), &v, n);
+    store_register(off, previous, value);
+    if (kRegLo + off == kArmReset && (previous & 1u) && !(value & 1u)) start_driver();
 }
 
 }  // namespace

@@ -355,6 +355,7 @@ void task_runner(rt::Context& c, rt::Body body) {
     }
     const uint64_t now = dreamcast::guest_ns();
     if (rt::g_frame_share >= 1.0) {
+        if (rt::g_frame_elapsed_share >= 0.0) rt::reset_frame_steps();
         g_time = 0;
         g_due = 1;
         g_frame_ns = 0;
@@ -364,9 +365,11 @@ void task_runner(rt::Context& c, rt::Body body) {
         return body(c);
     }
     put_back_shown();
-    const double games = g_frame_ns && now > g_frame_ns ? static_cast<double>(now - g_frame_ns) * game_rate() / 1e9 : rt::g_frame_share;
+    const double games = g_frame_ns && now >= g_frame_ns ? static_cast<double>(now - g_frame_ns) * game_rate() / 1e9 : rt::g_frame_share;
+    const double elapsed = std::min(games, 1.0);
     const double before = g_time;
-    g_time += std::min(games, 1.0);
+    g_time += elapsed;
+    rt::g_frame_elapsed_share = elapsed;
     g_due = static_cast<unsigned>(whole_ceil(g_time) - whole_ceil(before));
     g_step += g_due;
     g_frame_ns = now;
@@ -910,6 +913,7 @@ void restart_frame_rate() {
     g_rain = {};
     g_fades.clear();
     rt::g_frame_share = 1.0;
+    rt::reset_frame_steps();
     // Keep the player's chosen rate and display refresh across the restart.
 }
 

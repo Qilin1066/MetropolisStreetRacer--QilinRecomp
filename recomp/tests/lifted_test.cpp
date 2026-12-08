@@ -250,6 +250,18 @@ void test_arm() {
         arm_rt::Context c = arm_run(program, "calls", x, y);
         CHECK(c.r[0] == x * y * y + 2u * x);
     }
+    arm_rt::st(arm_rt::kRamMask, 0x5678, 2);
+    CHECK(ram.back() == 0x78 && ram.front() == 0x56);
+    CHECK(arm_rt::ld(arm_rt::kRamMask, 2) == 0x5678);
+    arm_rt::g_reg_read = [](uint32_t, unsigned) -> uint32_t { return 1; };
+    bool rejected = false;
+    try {
+        (void)arm_rt::ld(UINT32_MAX, 2);
+    } catch (const arm_rt::Stop& fault) {
+        rejected = fault.kind == arm_rt::Stop::Memory;
+    }
+    CHECK(rejected);
+    arm_rt::g_reg_read = nullptr;
     arm_rt::g_ram = nullptr;
 }
 

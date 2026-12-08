@@ -114,7 +114,7 @@ The tests need no game files (graphical ones: `xvfb-run -a env QILIN_REQUIRE_GRA
 
 ```sh
 build/qilin disc     path/to/game.cue [--json disc.json]        # tracks, IP.BIN's fields, the file list
-build/qilin extract  path/to/game.cue --out disc                # IP.BIN and every file of the disc, into disc/
+build/qilin extract  path/to/game.cue --out disc                # IP.BIN, disc.json, and every file of the disc
 build/qilin info     disc/MSR.BIN [--ip disc/IP.BIN] [--json info.json]   # SHA-256, supported build, load address
 build/qilin profile  disc/MSR.BIN                               # instruction profile of a program
 build/qilin insns    disc/MSR.BIN [-o listing.txt]              # every word of a program, decoded

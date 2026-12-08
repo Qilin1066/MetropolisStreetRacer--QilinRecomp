@@ -16,7 +16,6 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -79,6 +78,7 @@ constexpr uint32_t kIpBin = 0x8C008000u;     // where the boot ROM loads IP.BIN
 constexpr uint32_t kProgram = 0x8C010000u;   // where the game is loaded and entered
 constexpr uint32_t kStackTop = 0x8C00F400u;  // r15 on entry: start-up paints the stack below it
 constexpr uint32_t kRamEnd = 0x8D000000u;
+constexpr uint32_t kMaxIntroBytes = 128u << 20;
 
 // The game's image and IP.BIN in RAM, and RAM above the image cleared, as on a first start. Low
 // RAM below the image (the boot ROM's vectors and SYSINFO) is the console's and stays.
@@ -88,14 +88,18 @@ void load_program(const std::vector<uint8_t>& program, const std::vector<uint8_t
     if (!ip_bin.empty()) std::memcpy(rt::g_mem + kIpBin, ip_bin.data(), std::min<size_t>(ip_bin.size(), 0x8000u));
 }
 
-std::optional<std::vector<uint8_t>> read_whole(const std::filesystem::path& p) {
-    std::ifstream f(p, std::ios::binary);
+std::optional<std::vector<uint8_t>> read_whole(const std::filesystem::path& p, size_t limit) {
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
     if (!f) return std::nullopt;
-    return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
+    const auto size = f.tellg();
+    if (size < 0 || static_cast<uint64_t>(size) > limit) return std::nullopt;
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    if (size && (!f.seekg(0) || !f.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size))))
+        return std::nullopt;
+    return bytes;
 }
 
 struct Disc {
-    std::optional<qilin::GdRom> image;  // the player's disc image, when that's what was given
     std::unique_ptr<msr::Drive> drive;
     std::vector<uint8_t> program, ip_bin, movie;  // movie: MOVIES/MSR.SFD, the launcher's intro
 };
@@ -116,23 +120,24 @@ std::optional<std::vector<uint8_t>> read_in_folder(const std::filesystem::path& 
         }
         if (!found) return std::nullopt;
     }
-    return read_whole(at);
+    return read_whole(at, kMaxIntroBytes);
 }
 
 // The game and IP.BIN from the player's disc image (.cue, .gdi or .chd), or, for
 // development, from a folder of the extracted disc (served as a disc too).
-Disc read_disc(const std::filesystem::path& path) {
+Disc read_disc(const std::filesystem::path& path, bool load_intro) {
     Disc d;
     const std::string shown = qilin::utf8_path(path);  // for messages (a Windows path may be any text)
     std::error_code ec;
     if (std::filesystem::is_directory(path, ec)) {
-        auto program = read_whole(path / "MSR.BIN");
-        if (!program) rt::fatal("%s: no MSR.BIN in this folder", shown.c_str());
+        auto program = read_whole(path / "MSR.BIN", kRamEnd - kProgram);
+        if (!program || program->empty()) rt::fatal("%s: missing, oversized or unreadable MSR.BIN", shown.c_str());
         d.program = std::move(*program);
-        if (auto ip = read_whole(path / "IP.BIN")) d.ip_bin = std::move(*ip);
-        auto movie = read_in_folder(path, {"MOVIES", "MSR.SFD"});
-        if (!movie) rt::fatal("%s: no MOVIES/MSR.SFD in this folder", shown.c_str());
-        d.movie = std::move(*movie);
+        if (auto ip = read_whole(path / "IP.BIN", kProgram - kIpBin)) d.ip_bin = std::move(*ip);
+        if (load_intro) {
+            if (auto movie = read_in_folder(path, {"MOVIES", "MSR.SFD"})) d.movie = std::move(*movie);
+            else rt::log("msr: skipping missing or unreadable intro in %s", shown.c_str());
+        }
         std::string why;
         d.drive = msr::Drive::of_folder(path, why);
         if (!d.drive) rt::fatal("%s: %s", shown.c_str(), why.c_str());
@@ -140,25 +145,24 @@ Disc read_disc(const std::filesystem::path& path) {
     }
     auto disc = qilin::GdRom::open(path);
     if (!disc) rt::fatal("%s: %s", shown.c_str(), disc.error().c_str());
-    d.image = std::move(*disc);
-    auto files = d.image->files();
+    auto files = disc->files();
     if (!files) rt::fatal("%s: %s", shown.c_str(), files.error().c_str());
     for (const qilin::GdFile& f : *files)
         if (f.path == "MSR.BIN") {
-            auto bytes = d.image->read_file(f);
+            if (f.size > kRamEnd - kProgram) rt::fatal("%s: MSR.BIN is larger than RAM", shown.c_str());
+            auto bytes = disc->read_file(f);
             if (!bytes) rt::fatal("%s: MSR.BIN: %s", shown.c_str(), bytes.error().c_str());
             d.program = std::move(*bytes);
-        } else if (f.path == "MOVIES/MSR.SFD") {
-            auto bytes = d.image->read_file(f);
-            if (!bytes) rt::fatal("%s: MOVIES/MSR.SFD: %s", shown.c_str(), bytes.error().c_str());
-            d.movie = std::move(*bytes);
+        } else if (load_intro && f.path == "MOVIES/MSR.SFD" && f.size <= kMaxIntroBytes) {
+            if (auto bytes = disc->read_file(f)) d.movie = std::move(*bytes);
+            else rt::log("msr: cannot read intro in %s: %s", shown.c_str(), bytes.error().c_str());
         }
     if (d.program.empty()) rt::fatal("%s: no MSR.BIN on this disc (is it Metropolis Street Racer?)", shown.c_str());
-    if (d.movie.empty()) rt::fatal("%s: no MOVIES/MSR.SFD on this disc", shown.c_str());
-    auto ip = d.image->system_area();
+    if (load_intro && d.movie.empty()) rt::log("msr: skipping missing or unreadable intro in %s", shown.c_str());
+    auto ip = disc->system_area();
     if (!ip) rt::fatal("%s: IP.BIN: %s", shown.c_str(), ip.error().c_str());
     d.ip_bin = std::move(*ip);
-    d.drive = msr::Drive::of_image(*d.image);
+    d.drive = msr::Drive::of_image(std::move(*disc));
     return d;
 }
 
@@ -309,7 +313,9 @@ int run(int argc, char** argv) {
     // The host layer's fatal errors (Vulkan, SDL, the sound device) end the game as its own do.
     qilin::host::set_fatal_handler([](const char* message) { rt::fatal("%s", message); });
     dreamcast::set_command_line(argc, argv);  // for the menu's "Restore and restart"
-    Disc disc = read_disc(qilin::native_path(argv[1]));
+    const char* headless = std::getenv("QILIN_HEADLESS");
+    const bool load_intro = !(headless && *headless && *headless != '0');
+    Disc disc = read_disc(qilin::native_path(argv[1]), load_intro);
     // The game this build was lifted from, and nothing else: lifted code is that file's.
     const std::string sha = qilin::sha256_hex(disc.program);
     if (sha != rt::g_lifted_sha256)
@@ -328,7 +334,7 @@ int run(int argc, char** argv) {
     dreamcast::map_sh4_peripherals();
     msr::map_rtc();
     msr::sound_cpu::install();  // the driver runs lifted, not through the AUDIO64 stand-in
-    dreamcast::map_aica(disc.image ? &*disc.image : nullptr);
+    dreamcast::map_aica(disc.drive->image());
     dreamcast::video::start();
     msr::play_intro(std::move(disc.movie));  // the launcher's cold start, before the game's sound starts
     dreamcast::sound::start();

@@ -25,8 +25,8 @@ struct StreamLock {
 size_t frames_of(double ms, unsigned rate) { return static_cast<size_t>(ms * double(rate) / 1000.0); }
 }  // namespace
 
-AudioOut::AudioOut(std::string device) : device_(std::move(device)) {
-    rate_ = 32000;
+AudioOut::AudioOut(std::string device, unsigned initial_rate) : device_(std::move(device)), rate_(initial_rate) {
+    if (rate_ == 0 || rate_ > 192000) die_sdl("invalid initial sample rate");
     (void)try_open();
 }
 
@@ -87,9 +87,15 @@ bool AudioOut::try_open() {
             device_missing_ = true;
         }
     }
-    stream_ = SDL_OpenAudioDeviceStream(id, &spec, [](void* self, SDL_AudioStream* stream, int additional, int) {
+    const auto callback = [](void* self, SDL_AudioStream* stream, int additional, int) {
         static_cast<AudioOut*>(self)->feed(stream, additional);
-    }, this);
+    };
+    stream_ = SDL_OpenAudioDeviceStream(id, &spec, callback, this);
+    if (!stream_ && id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
+        std::fprintf(stderr, "sound: can't open \"%s\": %s (trying the default)\n", device_.c_str(), SDL_GetError());
+        stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, callback, this);
+        fallback_ = stream_ != nullptr;
+    }
     if (!stream_) { unavailable("no playback device"); close(); return false; }
     SDL_AudioSpec device{};
     int piece = 0;
@@ -102,10 +108,9 @@ bool AudioOut::try_open() {
     ratio_ppm_.store(1000000, std::memory_order_relaxed);
     queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
     failed_.store(false, std::memory_order_release);
-    if (!SDL_SetAudioStreamGain(stream_, gain_) || !SDL_ResumeAudioStreamDevice(stream_)) {
+    if (!SDL_SetAudioStreamGain(stream_, gain_) || (!paused_ && !SDL_ResumeAudioStreamDevice(stream_))) {
         unavailable("the playback device cannot start"); close(); return false;
     }
-    if (paused_) (void)SDL_PauseAudioStreamDevice(stream_);  // opened while paused: stays quiet
     if (warned_) {
         std::fprintf(stderr, "sound output recovered\n");
         recoveries_.fetch_add(1, std::memory_order_relaxed);
@@ -158,7 +163,8 @@ void AudioOut::stop_device_for_test() {
 void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
     feeds_.fetch_add(1, std::memory_order_relaxed);  // (alive: keep_playing)
     if (bytes <= 0) return;
-    const size_t frames = (static_cast<size_t>(bytes) + 3) / 4;
+    const size_t frames = std::min((static_cast<size_t>(bytes) + 3) / 4,
+                                   static_cast<size_t>(std::numeric_limits<int>::max()) / 4);
     feeding_.resize(frames * 2);
     callbacks_.fetch_add(1, std::memory_order_relaxed);
     bool ran_dry;
@@ -188,6 +194,9 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
             smoothed_ms_ = target_ms_;
             const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, static_cast<int>(rate)};
             if (!SDL_SetAudioStreamFormat(stream_, &spec, nullptr)) { mark_failed("cannot change format"); return; }
+            if (!SDL_SetAudioStreamFrequencyRatio(stream_, 1.0f)) { mark_failed("cannot reset rate correction"); return; }
+            ratio_ = 1.0;
+            ratio_ppm_.store(1000000, std::memory_order_relaxed);
             rate_ = rate;
             queue_.clear();
             queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
@@ -236,6 +245,7 @@ void AudioOut::set_paused(bool paused) {
 }
 
 AudioOut::Stats AudioOut::take_stats() {
+    const std::lock_guard device_lock(device_mutex_);
     Stats s;
     s.open_failures = open_failures_.exchange(0, std::memory_order_relaxed);
     s.recoveries = recoveries_.exchange(0, std::memory_order_relaxed);

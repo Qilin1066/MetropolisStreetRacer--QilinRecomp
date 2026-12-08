@@ -21,6 +21,10 @@ static bool near(double a, double b) { return std::fabs(a - b) < 1e-3; }
 int main() {
     FrameTimes t;
     check(t.summary().frames == 0 && t.summary().fps == 0, "empty");
+    t.add(std::nan(""));
+    t.add(0);
+    t.add(-1);
+    check(t.size() == 0, "invalid frame times cannot poison the summary");
 
     // 990 frames at 16 ms and 10 at 50 ms: the 1% low is exactly the 50 ms frames.
     for (int i = 0; i < 990; ++i) t.add(16.0);
@@ -60,6 +64,17 @@ int main() {
     // The sound queue itself (frames of left and right; 40 aimed for, 80 the cap).
     {
         using qilin::host::AudioQueue;
+        AudioQueue large_callback(40, 80);
+        std::vector<int16_t> large_input(120), large_output(120);
+        bool large_dry = false;
+        large_callback.push(large_input.data(), 40);
+        check(large_callback.pull(large_output.data(), 60, large_dry) == 0 && !large_dry, "large callback waits for a full first buffer");
+        large_callback.push(large_input.data(), 20);
+        check(large_callback.pull(large_output.data(), 60, large_dry) == 60 && !large_dry, "large callback starts without immediately underrunning");
+        large_callback.clear();
+        large_callback.push(large_input.data(), 40);
+        large_output.resize(200);
+        check(large_callback.pull(large_output.data(), 100, large_dry) == 40 && large_dry, "a callback over capacity still gets available sound");
         AudioQueue q(40, 80);
         std::vector<int16_t> in(400), out(400);
         for (size_t i = 0; i < in.size(); ++i) in[i] = static_cast<int16_t>(i);
