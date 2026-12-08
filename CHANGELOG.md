@@ -43,6 +43,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Disc reader: a GD-ROM `.chd`'s track list is read as chdman writes it: FRAMES includes PAD, the unused gap between tracks, and each track is aligned to four frames on its own in the file. Reads past the image's logical end are refused. From 18 Wheeler (7e419db), checked there on chdman's images of a real disc; the synthetic CHD in `qilin_tests` now writes PAD as a gap, and a gapped image is tested.
 - PowerVR: `PT_ALPHA_REF` starts at its reset value, 0xFF, so only opaque punch-through texels pass until the game sets its own threshold (18 Wheeler's fix 2ff3f5b).
 - Sound: the chip's DAC18B mode (MVOL bit 8) scales the mix down by its two extra bits, and a soft limiter replaces the hard clip at full scale (18 Wheeler's 25196dd).
+- SH-4: clearing SR.BL lets a waiting interrupt in at once, as lowering IMASK does (18 Wheeler's).
 
 ## [0.11.6] - 2026-12-08
 

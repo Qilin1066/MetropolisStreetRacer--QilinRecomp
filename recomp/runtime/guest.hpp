@@ -541,7 +541,7 @@ inline void fsca(uint32_t fpul, uint32_t* bank, unsigned n) {
 
 // SR as stc sr reads it, with T in a local.
 inline constexpr uint32_t kSrBits = 0x700083F3u;  // MD RB BL, FD, M Q, IMASK, S T
-inline constexpr uint32_t kSrMd = 1u << 30, kSrRb = 1u << 29, kSrFd = 1u << 15;
+inline constexpr uint32_t kSrMd = 1u << 30, kSrRb = 1u << 29, kSrBl = 1u << 28, kSrFd = 1u << 15;
 inline uint32_t get_sr(const Context& c, uint32_t t) {
 #ifdef QILIN_REFERENCE_QEMU
     // QEMU (8.2 to 11.1 at least) loses Q and M in stc sr: its gen_read_sr overwrites them.
@@ -590,7 +590,10 @@ void request_irq_poll();
 inline void set_sr(Context& c, uint32_t v, uint32_t pc) {
     v &= kSrBits;
     if (!(v & kSrMd) || (v & kSrFd)) throw Stop{Stop::Unsupported, pc, v};
-    if (g_irq_waiting && ((v >> 4) & 15u) < ((c.sr >> 4) & 15u)) g_irq_pending.store(true, std::memory_order_seq_cst);
+    // Clearing BL or lowering IMASK can let a waiting interrupt in (18 Wheeler's fix).
+    const bool unblocked = (c.sr & kSrBl) && !(v & kSrBl);
+    if (g_irq_waiting && (unblocked || ((v >> 4) & 15u) < ((c.sr >> 4) & 15u)))
+        g_irq_pending.store(true, std::memory_order_seq_cst);
     if ((v ^ c.sr) & kSrRb)
         for (unsigned i = 0; i < 8; ++i) std::swap(c.r[i], c.rbank[i]);
     c.t = v & 1, c.s = v >> 1 & 1, c.q = v >> 8 & 1, c.m = v >> 9 & 1;
