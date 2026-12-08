@@ -483,14 +483,14 @@ struct Renderer::Impl {
         uint64_t used = 0, hash = 0;
         uint32_t format = 0;
 
-        uint64_t get(const uint32_t* palette, uint32_t palette_format, uint64_t frame) {
-            if (used == frame) return hash;
+        uint64_t get(const uint32_t* palette, uint32_t palette_format, uint64_t render_number) {
+            if (used == render_number) return hash;
             if (!used || format != palette_format || std::memcmp(entries, palette, sizeof entries) != 0) {
                 std::memcpy(entries, palette, sizeof entries);
                 format = palette_format;
                 hash = hash_words(entries, Count, 0xCBF29CE484222325ull ^ format);
             }
-            used = frame;
+            used = render_number;
             return hash;
         }
     };
