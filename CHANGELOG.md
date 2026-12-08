@@ -44,6 +44,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - PowerVR: `PT_ALPHA_REF` starts at its reset value, 0xFF, so only opaque punch-through texels pass until the game sets its own threshold (18 Wheeler's fix 2ff3f5b).
 - Sound: the chip's DAC18B mode (MVOL bit 8) scales the mix down by its two extra bits, and a soft limiter replaces the hard clip at full scale (18 Wheeler's 25196dd).
 - SH-4: clearing SR.BL lets a waiting interrupt in at once, as lowering IMASK does (18 Wheeler's).
+- File store: a path through a file (ENOTDIR on Linux and macOS) is a missing file, not an unreadable one, so a first start in a data folder that can't exist plays with the defaults (Toy Commander's c845bf7).
 
 ### Added
 

@@ -27,7 +27,10 @@ bool read_file(const std::filesystem::path& path, std::string& bytes, bool* miss
     if (missing) *missing = false;
     std::error_code ec;
     const auto status = std::filesystem::symlink_status(path, ec);
-    if (ec == std::errc::no_such_file_or_directory || (!ec && status.type() == std::filesystem::file_type::not_found)) {
+    // (A file where a folder of the path should be: nothing can be there either. Linux and
+    // macOS say ENOTDIR, which was taken for a file that exists and can't be read.)
+    if (ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory ||
+        (!ec && status.type() == std::filesystem::file_type::not_found)) {
         if (missing) *missing = true;
         return false;
     }
