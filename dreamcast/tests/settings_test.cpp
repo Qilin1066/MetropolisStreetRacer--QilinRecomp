@@ -13,6 +13,7 @@
 
 #include "qilin/host/pad.hpp"
 #include "settings.hpp"
+#include "video_options.hpp"
 #include "system.hpp"
 
 // The runtime's messages, for the settings file's loader (no runtime here).
@@ -69,6 +70,22 @@ std::string error_of(const std::string& text) {
 }  // namespace
 
 int main() {
+    using namespace dreamcast::video;
+    const auto screen = screen_size("1280x960");
+    check(screen && screen->width == 1280 && screen->height == 960, "read the complete headless screen size");
+    check(!screen_size("1280x960extra") && !screen_size("4294967424x960") && !screen_size("1280x+960"),
+          "reject a malformed or overflowing headless screen size");
+    check(render_scale("8") == 8 && !render_scale("2x") && !render_scale("-1") && !render_scale("4294967298"),
+          "read the render scale without accepting trailing text or wrapping");
+    check(!capture_options("shots,-1", true) && !capture_options("shots,12x", false) &&
+              !capture_options("shots,18446744073709551616", true) && !capture_options(",10", false),
+          "reject an invalid screenshot interval or folder");
+    const auto capture = capture_options("shots,2,10-20", true);
+    check(capture && capture->folder == "shots" && capture->every == 2 && capture->first == 10 && capture->last == 20,
+          "read the complete screenshot range");
+    check(!capture_options("shots,2,10-20", false) && !capture_options("shots,2,-20", true) &&
+              !capture_options("shots,2,10-", true) && !capture_options("shots,2,20-10", true),
+          "reject unavailable, incomplete or reversed screenshot ranges");
     using tc::Binding;
     namespace host = qilin::host;
     const tc::Settings d = tc::default_settings();
@@ -161,7 +178,7 @@ int main() {
     check(error_of("[controls]\r\na = pad:A\r\n").empty(), "Windows line endings");
     check(error_of("\xEF\xBB\xBF[controls]\na = pad:A\n").empty(), "UTF-8 BOM from Windows editors");
     {
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / std::filesystem::path(u8"dreamcast_settings_保_é");
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / std::filesystem::path(u8"msr_settings_保_é");
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         const tc::Settings s = tc::load_settings(dir);

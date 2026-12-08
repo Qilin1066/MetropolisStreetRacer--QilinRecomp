@@ -1,5 +1,6 @@
 // The port's screen (video.hpp).
 #include "video.hpp"
+#include "video_options.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -198,10 +199,10 @@ void start() {
     // QILIN_SCREEN=<width>x<height>: the headless target's size (the screen's
     // shape, which the picture is widened for), 1280x960 if not given.
     if (const char* screen = std::getenv("QILIN_SCREEN"); screen && o.headless) {
-        unsigned w = 0, h = 0;
-        if (std::sscanf(screen, "%ux%u", &w, &h) != 2 || w < 64 || h < 64 || w > 8192 || h > 8192)
-            rt::fatal("QILIN_SCREEN must be <width>x<height>, 64 to 8192 each");
-        o.width = w, o.height = h;
+        const auto size = screen_size(screen);
+        if (!size) rt::fatal("QILIN_SCREEN must be <width>x<height>, 64 to 8192 each");
+        o.width = size->width;
+        o.height = size->height;
     }
     o.fullscreen = g_settings.fullscreen;
     o.monitor = g_settings.monitor;
@@ -217,8 +218,11 @@ void start() {
                 h = int(float(m->h) * (m->pixel_density > 0 ? m->pixel_density : 1.0f));
         g_scale = h > 0 ? static_cast<uint32_t>(std::clamp((h + 479) / 480, 1, 8)) : 2u;
     }
-    if (const char* s = std::getenv("QILIN_SCALE")) g_scale = static_cast<uint32_t>(std::atoi(s));
-    if (g_scale < 1 || g_scale > 8) rt::fatal("QILIN_SCALE must be 1 to 8");
+    if (const char* text = std::getenv("QILIN_SCALE")) {
+        const auto scale = render_scale(text);
+        if (!scale) rt::fatal("QILIN_SCALE must be 1 to 8");
+        g_scale = *scale;
+    }
     g_renderer = std::make_unique<renderer::Renderer>(g_display->gpu(), g_scale);
     g_renderer->set_anisotropy(g_settings.anisotropy);
     g_renderer->set_msaa(g_settings.msaa);
@@ -245,19 +249,13 @@ void start() {
     }
     // QILIN_SHOT=<folder>[,<every>[,<from>-<to>]]: every <every>th picture (60), only from picture
     // <from> to <to> if given (a dense look at a moment without a shot of the whole run).
-    if (const std::string shots = qilin::env_utf8("QILIN_SHOT"); !shots.empty()) {  // (a folder of any characters, on Windows too)
-        g_shot_folder = shots;
-        if (const size_t comma = g_shot_folder.find(','); comma != std::string::npos) {
-            char* end = nullptr;
-            g_shot_every = std::strtoull(g_shot_folder.c_str() + comma + 1, &end, 10);
-            if (*end == ',') {
-                g_shot_from = std::strtoull(end + 1, &end, 10);
-                if (*end != '-') rt::fatal("QILIN_SHOT: <folder>,<every>,<from>-<to>");
-                g_shot_to = std::strtoull(end + 1, &end, 10);
-            }
-            if (*end != '\0' || g_shot_every == 0 || g_shot_from > g_shot_to) rt::fatal("QILIN_SHOT: <folder>[,<every>[,<from>-<to>]], every at least 1");
-            g_shot_folder.resize(comma);
-        }
+    if (const std::string shots = qilin::env_utf8("QILIN_SHOT"); !shots.empty()) {
+        const auto options = capture_options(shots, true);
+        if (!options) rt::fatal("QILIN_SHOT: <folder>[,<every>[,<from>-<to>]], every at least 1");
+        g_shot_folder = options->folder;
+        g_shot_every = options->every;
+        g_shot_from = options->first;
+        g_shot_to = options->last;
     }
     measure_screen();
     std::fprintf(stderr, QILIN_APP ": drawing with %s\n", g_display->device_name().c_str());
