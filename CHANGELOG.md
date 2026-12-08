@@ -11,6 +11,16 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.11.5] - 2026-12-08
+
+### Fixed
+
+- Keep compiler cache entries separate when source paths, compiler arguments, or environment overrides differ.
+- Preserve complete launcher records during concurrent writes. Keep both streams when child output and errors share a log.
+- Validate update names and sizes, honor cancellation before unpacking, and preserve files when a new launcher name is already in use.
+- Validate headless screen size, render scale, and screenshot intervals before using them.
+- Require both endpoints when a screenshot range is set.
+
 ## [0.11.4] - 2026-12-07
 
 ### Fixed
