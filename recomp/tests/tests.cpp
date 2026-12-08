@@ -1820,21 +1820,21 @@ void test_scenery_interpolation() {
     rt::st32(kSky, rt::b32(350.0f));
 
     rt::Context c;
-    rt::wrapped(c, 0x8C02CBBCu, [](rt::Context& c) {
-        c.r[14] = kTask;
+    rt::wrapped(c, 0x8C02CBBCu, [](rt::Context& task) {
+        task.r[14] = kTask;
         rt::st32(kTask + 8, 0x8C041A90u);
-        rt::wrapped(c, 0x8C041A90u, [](rt::Context&) {
+        rt::wrapped(task, 0x8C041A90u, [](rt::Context&) {
             rt::st32(kCones, rt::b32(20.0f));
             rt::st32(0x8C5287FCu, 2);
             rt::st32(kCones + 232, rt::b32(30.0f));
         });
         rt::st32(kTask + 8, 0x8C04334Au);
-        rt::wrapped(c, 0x8C04334Au, [](rt::Context&) {
+        rt::wrapped(task, 0x8C04334Au, [](rt::Context&) {
             rt::st32(kVertices, rt::b32(4.0f));
             rt::st32(kVertices + 12, rt::b32(8.0f));
         });
         rt::st32(kTask + 8, 0x8C07660Cu);
-        rt::wrapped(c, 0x8C07660Cu, [](rt::Context&) { rt::st32(kSky, rt::b32(10.0f)); });
+        rt::wrapped(task, 0x8C07660Cu, [](rt::Context&) { rt::st32(kSky, rt::b32(10.0f)); });
     });
     CHECK(rt::ld32(kCones) == rt::b32(15.0f));
     CHECK(rt::ld32(kCones + 232) == rt::b32(30.0f));
