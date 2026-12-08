@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.11.6] - 2026-12-08
+
 ### Shared Dreamcast fixes
 
 - Match the SH-4's FTRC result for NaN and test single- and double-precision conversion boundaries and square root with subnormal inputs.
