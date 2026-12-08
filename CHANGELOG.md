@@ -41,6 +41,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 - **A box around the car with no lights or shadows in it** ([#6](https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues/6)). The car's tail-light glare is two additive quads in front of the car that write depth, and the game sends them before the road's lights and the car's shadow. The translucent list is sorted for each pixel (auto-sort mode), so on the console no translucent polygon's depth write hides another one. The renderer drew them in the order sent, each with its own depth write, so the glare's rectangles hid every farther translucent polygon sent after it. Depth writes are now off for the translucent list when it is sorted; a presorted list keeps them. `dreamcast_render_test` checks both modes.
 - Disc reader: a GD-ROM `.chd`'s track list is read as chdman writes it: FRAMES includes PAD, the unused gap between tracks, and each track is aligned to four frames on its own in the file. Reads past the image's logical end are refused. From 18 Wheeler (7e419db), checked there on chdman's images of a real disc; the synthetic CHD in `qilin_tests` now writes PAD as a gap, and a gapped image is tested.
+- PowerVR: `PT_ALPHA_REF` starts at its reset value, 0xFF, so only opaque punch-through texels pass until the game sets its own threshold (18 Wheeler's fix 2ff3f5b).
 
 ## [0.11.6] - 2026-12-08
 

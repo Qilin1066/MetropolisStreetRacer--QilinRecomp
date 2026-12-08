@@ -364,6 +364,10 @@ void texture_block(uint32_t a, const uint8_t* data, unsigned n) { vram_block(tex
 }  // namespace
 
 void map_pvr() {
+    // PT_ALPHA_REF's reset value (the system architecture manual): only fully opaque
+    // punch-through texels pass until the game sets its own threshold. A game that never
+    // sets it (18 Wheeler) otherwise drew every texel, black rectangles round its trees.
+    reg(kPtAlphaRef) = 0xFFu;
     rt::map({kLo, kHi, "PowerVR2 and system bus registers", read, write});
     rt::map({0x04000000u, 0x08000000u, "video memory", vram_read, vram_write, vram_block});
     rt::map({0x11000000u, 0x12000000u, "tile accelerator texture path", texture_read, texture_write, texture_block});
