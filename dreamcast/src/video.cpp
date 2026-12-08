@@ -617,8 +617,10 @@ maple::Controls controls(unsigned port) {
         if (!mapped[i]) pressure[i] = std::max(pressure[i], source_pressure[i]);
     const auto byte = [](float v) { return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
     c.lt = on[kCtlL] ? 255 : byte(pressure[0]), c.rt = on[kCtlR] ? 255 : byte(pressure[1]);
-    c.x = static_cast<uint8_t>(std::lround(std::clamp(p.lx, -1.0f, 1.0f) * 127.5f + 127.5f));
-    c.y = static_cast<uint8_t>(std::lround(std::clamp(p.ly, -1.0f, 1.0f) * 127.5f + 127.5f));
+    float lx = p.lx, ly = p.ly;
+    apply_stick_deadzone(lx, ly, g_settings.stick_deadzone);
+    c.x = static_cast<uint8_t>(std::lround(std::clamp(lx, -1.0f, 1.0f) * 127.5f + 127.5f));
+    c.y = static_cast<uint8_t>(std::lround(std::clamp(ly, -1.0f, 1.0f) * 127.5f + 127.5f));
     if (on[kCtlStickLeft] != on[kCtlStickRight]) c.x = on[kCtlStickLeft] ? 0 : 255;
     if (on[kCtlStickUp] != on[kCtlStickDown]) c.y = on[kCtlStickUp] ? 0 : 255;
     if (port != 0) return c;

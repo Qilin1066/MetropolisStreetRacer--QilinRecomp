@@ -45,6 +45,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Sound: the chip's DAC18B mode (MVOL bit 8) scales the mix down by its two extra bits, and a soft limiter replaces the hard clip at full scale (18 Wheeler's 25196dd).
 - SH-4: clearing SR.BL lets a waiting interrupt in at once, as lowering IMASK does (18 Wheeler's).
 
+### Added
+
+- **Stick dead zone** (F1 → Controls, or `stick_deadzone` in [controls]): 0 (the default: the game's own handling) to 50 percent of a pad's left stick's travel reads as the centre, the rest spread over the whole range (as Toy Commander's).
+
 ## [0.11.6] - 2026-12-08
 
 ### Shared Dreamcast fixes

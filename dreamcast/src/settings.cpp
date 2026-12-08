@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <system_error>
@@ -132,6 +133,18 @@ std::string binding_label(const Binding& b) {
                 if (p.bit == b.pad) return p.label;
     }
     return "?";
+}
+
+void apply_stick_deadzone(float& x, float& y, unsigned percent) {
+    if (percent == 0) return;
+    const float zone = float(std::min(percent, 50u)) / 100.0f;
+    const float length = std::sqrt(x * x + y * y);
+    if (length <= zone) {
+        x = y = 0.0f;
+        return;
+    }
+    const float scale = std::min(1.0f, (length - zone) / (1.0f - zone)) / length;
+    x *= scale, y *= scale;
 }
 
 Settings default_settings() {
@@ -358,6 +371,10 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             if (!number(s.rumble_strength, 0, 100)) return false;
             return true;
         }
+        if (name == "stick_deadzone") {
+            if (!number(s.stick_deadzone, 0, 50)) return false;
+            return true;
+        }
         if (name == "volume") {
             if (!number(s.volume, 0, 100)) return false;
             return true;
@@ -373,7 +390,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         unsigned c = 0;
         while (c < kControlCount && name != kControlNames[c]) ++c;
         if (c == kControlCount)
-            return fail("'" + name + "' isn't a control (a b x y start up down left right stick_up stick_down stick_left stick_right l r), rumble, rumble_strength, volume mute_unfocused or sound_device");
+            return fail("'" + name + "' isn't a control (a b x y start up down left right stick_up stick_down stick_left stick_right l r), rumble, rumble_strength, stick_deadzone, volume mute_unfocused or sound_device");
         if (seen[c]) return fail("'" + name + "' is set twice");
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
         std::istringstream items(value);
@@ -499,6 +516,9 @@ std::string settings_text(const Settings& s) {
         "rumble = " + b(s.rumble) + "\n"
         "# How strong it is, 0 to 100.\n"
         "rumble_strength = " + std::to_string(s.rumble_strength) + "\n"
+        "# A pad's left stick: how much of its travel from the centre reads as the centre, 0 (none: the\n"
+        "# game's own handling, as on the console) to 50 percent. For a worn stick that drifts.\n"
+        "stick_deadzone = " + std::to_string(s.stick_deadzone) + "\n"
         "# The sound's volume, 0 to 100, and whether it's silent while another window has the keyboard.\n"
         "volume = " + std::to_string(s.volume) + "\n"
         "mute_unfocused = " + b(s.mute_unfocused) + "\n"

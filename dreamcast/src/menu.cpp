@@ -496,6 +496,10 @@ void Menu::controls_page() {
     ImGui::BeginDisabled(!s_.rumble);
     if (ImGui::SliderInt("Rumble strength", &strength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.rumble_strength = unsigned(strength);
     ImGui::EndDisabled();
+    int deadzone = int(s_.stick_deadzone);
+    if (ImGui::SliderInt("Stick dead zone", &deadzone, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.stick_deadzone = unsigned(deadzone);
+    ImGui::SameLine();
+    ImGui::TextDisabled("(0: the game's own; more for a stick that drifts)");
 
     ImGui::SeparatorText("Dreamcast controller");
     ImGui::TextUnformatted("Trigger-to-trigger bindings preserve analogue control.");

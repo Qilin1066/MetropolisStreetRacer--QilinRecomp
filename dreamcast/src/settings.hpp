@@ -81,6 +81,7 @@ struct Settings {
     // [controls]
     bool rumble = true;  // the Jump Pack's rumble on the controller
     unsigned rumble_strength = 100;  // how strong, in percent
+    unsigned stick_deadzone = 0;     // a pad's left stick: this much of its travel from the centre reads as the centre, 0-50 percent
     unsigned volume = 100;           // the sound's, in percent
     bool mute_unfocused = false;     // silent while another window has the keyboard
     std::string sound_device;        // the playback device by name (empty: the system's default), from the next start
@@ -91,6 +92,10 @@ struct Settings {
 };
 
 Settings default_settings();
+// A stick's position (x, y each -1 to 1) with the dead zone taken out: inside `percent` of its
+// travel from the centre it reads as the centre, and beyond, the rest of its travel is spread
+// over the whole range again, in the direction it points.
+void apply_stick_deadzone(float& x, float& y, unsigned percent);
 // Sets a preset's enhancements (and its name); false for an unknown one.
 bool apply_preset(Settings& s, const std::string& name);
 // The picture as the display takes it.
