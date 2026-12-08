@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
@@ -16,6 +17,7 @@
 #include <print>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1149,6 +1151,7 @@ struct SyntheticDisc {
     std::vector<uint8_t> area = std::vector<uint8_t>(size_t(70) * 2048, 0);
 
     uint8_t* at(uint32_t sector) { return area.data() + size_t(sector - 45000) * 2048; }
+    const uint8_t* at(uint32_t sector) const { return area.data() + size_t(sector - 45000) * 2048; }
 
     static void both32(uint8_t* p, uint32_t v) {
         for (int i = 0; i < 4; ++i) p[i] = p[7 - i] = static_cast<uint8_t>(v >> (8 * i));
@@ -1217,6 +1220,62 @@ void write_file(const std::filesystem::path& p, std::span<const uint8_t> bytes) 
 
 void write_file(const std::filesystem::path& p, std::string_view text) {
     write_file(p, std::span(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
+}
+
+// A small uncompressed v5 GD-ROM CHD. Each physical hunk carries four
+// CD frames (sector plus subcode) and the map points at its whole-file index.
+void write_synthetic_chd(const std::filesystem::path& path, const SyntheticDisc& disc, bool corrupt) {
+    constexpr uint32_t unit = 2448, frames_per_hunk = 4, hunk = unit * frames_per_hunk;
+    constexpr size_t header_bytes = 124, metadata_start = 512;
+    const uint32_t frames[] = {4, 6, SyntheticDisc::kTrack3Sectors, SyntheticDisc::kTrack4Sectors, SyntheticDisc::kTrack5Sectors};
+    const uint32_t sizes[] = {2352, 2352, 2352, 2352, 2048};
+    const char* types[] = {"MODE1_RAW", "AUDIO", "MODE1_RAW", "AUDIO", "MODE1"};
+    std::array<std::vector<uint8_t>, 5> tracks{
+        raw_track(nullptr, 0, frames[0]),
+        std::vector<uint8_t>(size_t{frames[1]} * sizes[1], 0x11),
+        raw_track(disc.at(45000), 45000, frames[2]),
+        std::vector<uint8_t>(size_t{frames[3]} * sizes[3], 0x22),
+        std::vector<uint8_t>(disc.at(45050), disc.at(45050) + size_t{frames[4]} * sizes[4]),
+    };
+    if (corrupt) tracks[2][5 * sizes[2] + 15] = 2;
+    const auto padded = [](uint32_t count) { return (count + frames_per_hunk - 1) / frames_per_hunk * frames_per_hunk; };
+    uint32_t total_frames = 0;
+    for (const uint32_t count : frames) total_frames += padded(count);
+    const uint32_t hunks = total_frames / frames_per_hunk;
+    std::vector<uint8_t> image(size_t{hunks + 1} * hunk);
+    const auto big_endian = [&](size_t at, uint64_t value, unsigned bytes) {
+        for (unsigned i = 0; i < bytes; ++i) {
+            image[at + bytes - 1 - i] = uint8_t(value);
+            value >>= 8;
+        }
+    };
+    std::memcpy(image.data(), "MComprHD", 8);
+    big_endian(8, header_bytes, 4);
+    big_endian(12, 5, 4);
+    big_endian(32, uint64_t{total_frames} * unit, 8);
+    big_endian(40, header_bytes, 8);
+    big_endian(48, metadata_start, 8);
+    big_endian(56, hunk, 4);
+    big_endian(60, unit, 4);
+    for (uint32_t i = 0; i < hunks; ++i) big_endian(header_bytes + i * 4, i + 1, 4);
+
+    size_t metadata = metadata_start;
+    uint32_t logical = 0;
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        const uint32_t count = frames[i];
+        const auto label = std::format("TRACK:{} TYPE:{} SUBTYPE:NONE FRAMES:{} PAD:{} PREGAP:0 PGTYPE:NONE PGSUB:NONE POSTGAP:0",
+                                       i + 1, types[i], count, padded(count) - count);
+        const size_t next = metadata + 16 + label.size() + 1;
+        std::memcpy(image.data() + metadata, "CHGD", 4);
+        big_endian(metadata + 4, label.size() + 1, 4);
+        big_endian(metadata + 8, i + 1 == tracks.size() ? 0 : next, 8);
+        std::memcpy(image.data() + metadata + 16, label.c_str(), label.size() + 1);
+        metadata = next;
+        for (uint32_t k = 0; k < count; ++k)
+            std::memcpy(image.data() + hunk + size_t{logical + k} * unit, tracks[i].data() + size_t{k} * sizes[i], sizes[i]);
+        logical += padded(count);
+    }
+    write_file(path, image);
 }
 
 constexpr std::string_view kCue =
@@ -1290,6 +1349,69 @@ void test_gdrom() {
             CHECK(!disc->read(45039, 2, across));  // runs into the audio track
             CHECK(std::ranges::all_of(across, [](uint8_t byte) { return byte == 0xAB; }));
             CHECK(disc->read(45038, 2, across).has_value());
+        }
+    }
+
+    // ---- CHD hunk boundaries, mixed raw and cooked tracks, and revisits ----
+    write_synthetic_chd(dir / "disc.chd", s, false);
+    {
+        const auto disc = GdRom::open(dir / "disc.chd");
+        CHECK(disc.has_value());
+        if (disc) {
+            check_disc_contents(*disc, s);
+            std::array<uint8_t, 12 * 2048> span{};
+            CHECK(disc->read(45002, 12, span).has_value());
+            CHECK(std::memcmp(span.data(), s.at(45002), span.size()) == 0);
+            std::array<uint8_t, 2048> one{};
+            for (uint32_t sector : {45001u, 45009u, 45053u, 45013u, 45001u, 45053u}) {
+                CHECK(disc->read(sector, 1, one).has_value());
+                CHECK(std::memcmp(one.data(), s.at(sector), one.size()) == 0);
+            }
+            span.fill(0xA5);
+            CHECK(!disc->read(45039, 12, span));
+            CHECK(std::ranges::all_of(span, [](uint8_t byte) { return byte == 0xA5; }));
+
+            auto drive = msr::Drive::of_image(*disc);
+            const auto await_batch = [&](uint32_t sector, uint32_t count, uint8_t* out) {
+                const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                do {
+                    if (drive->read_prefetched(sector, count, out)) return true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                } while (std::chrono::steady_clock::now() < end);
+                return false;
+            };
+            drive->prefetch(45004, 16);
+            CHECK(await_batch(45015, 3, span.data()));
+            CHECK(std::memcmp(span.data(), s.at(45015), 3 * 2048) == 0);
+            // A stream requesting smaller pieces keeps the tail of the
+            // window even when the next read-ahead hint overlaps it.
+            drive->prefetch(45018, 16);
+            CHECK(drive->read_prefetched(45018, 2, span.data()));
+            CHECK(std::memcmp(span.data(), s.at(45018), 2 * 2048) == 0);
+            drive->discard_prefetch();
+            drive->prefetch(45000, 16);
+            drive->discard_prefetch();
+            drive->prefetch(45054, 4);
+            CHECK(await_batch(45055, 1, one.data()));
+            CHECK(std::memcmp(one.data(), s.at(45055), one.size()) == 0);
+            span.fill(0x6C);
+            CHECK(!drive->read_prefetched(45000, 1, span.data()));
+            CHECK(std::ranges::all_of(span, [](uint8_t b) { return b == 0x6C; }));
+        }
+    }
+    write_synthetic_chd(dir / "damaged.chd", s, true);
+    {
+        const auto disc = GdRom::open(dir / "damaged.chd");
+        CHECK(disc.has_value());
+        if (disc) {
+            std::array<uint8_t, 4 * 2048> span{};
+            const auto result = disc->read(45003, 4, span);
+            CHECK(!result && result.error().contains("45005") && result.error().contains("invalid Mode 1"));
+            auto drive = msr::Drive::of_image(*disc);
+            drive->prefetch(45003, 4);  // includes a bad sector beyond the current DMA
+            CHECK(drive->read_many(45003, 1, span.data()));
+            CHECK(std::memcmp(span.data(), s.at(45003), 2048) == 0);
+            CHECK(!drive->read_many(45005, 1, span.data()) && drive->error().contains("45005"));
         }
     }
 
@@ -1643,7 +1765,6 @@ void test_frame_rate_restart() {
     if (!memory.ok()) return;
     uint8_t* const saved = rt::g_mem;
     rt::g_mem = memory.base();
-    msr::install_frame_rate();
     msr::restart_frame_rate();
     dreamcast::game::set_frame_rate(144, 0);
     rt::st32(0x8C1BB960u, rt::b32(60.0f));
@@ -1665,6 +1786,70 @@ void test_frame_rate_restart() {
     for (unsigned i = 0; i < 16; ++i) CHECK(rt::ld32(0x8C200000u + 4 * i) == rt::b32(1.0f));
     rt::native_at(0x8C02D0E6u)->fn(c);
     CHECK(rt::ld32(0x8C1BB95Cu) == rt::b32(144.0f));  // player choice survives the restart
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
+void test_scenery_interpolation() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::pause_guest_time(true);
+    rt::g_frame_share = 0.5;
+
+    constexpr uint32_t kTask = 0x8C200000u, kCones = 0x8C210000u;
+    constexpr uint32_t kFlag = 0x8C220000u, kNodes = 0x8C221000u, kVertices = 0x8C222000u;
+    constexpr uint32_t kSky = 0x8C53B50Cu;
+    rt::st32(0x8C5287FCu, 1);
+    rt::st32(0x8C528800u, kCones);
+    rt::st32(kCones, rt::b32(10.0f));
+    rt::st32(0x8C528864u, 1);
+    rt::st32(0x8C528868u, kFlag);
+    rt::st32(kFlag + 16, 3);
+    rt::st32(kFlag + 20, kNodes);
+    // Descending and aliased vertices exercise the fallback lookup.
+    rt::st32(kNodes + 4, kVertices + 12);
+    rt::st32(kNodes + 24, kVertices);
+    rt::st32(kNodes + 44, kVertices + 12);
+    rt::st32(kVertices, rt::b32(2.0f));
+    rt::st32(kVertices + 12, rt::b32(4.0f));
+    rt::st32(kSky, rt::b32(350.0f));
+
+    rt::Context c;
+    rt::wrapped(c, 0x8C02CBBCu, [](rt::Context& c) {
+        c.r[14] = kTask;
+        rt::st32(kTask + 8, 0x8C041A90u);
+        rt::wrapped(c, 0x8C041A90u, [](rt::Context&) {
+            rt::st32(kCones, rt::b32(20.0f));
+            rt::st32(0x8C5287FCu, 2);
+            rt::st32(kCones + 232, rt::b32(30.0f));
+        });
+        rt::st32(kTask + 8, 0x8C04334Au);
+        rt::wrapped(c, 0x8C04334Au, [](rt::Context&) {
+            rt::st32(kVertices, rt::b32(4.0f));
+            rt::st32(kVertices + 12, rt::b32(8.0f));
+        });
+        rt::st32(kTask + 8, 0x8C07660Cu);
+        rt::wrapped(c, 0x8C07660Cu, [](rt::Context&) { rt::st32(kSky, rt::b32(10.0f)); });
+    });
+    CHECK(rt::ld32(kCones) == rt::b32(15.0f));
+    CHECK(rt::ld32(kCones + 232) == rt::b32(30.0f));
+    CHECK(rt::ld32(kVertices) == rt::b32(3.0f));
+    CHECK(rt::ld32(kVertices + 12) == rt::b32(6.0f));
+    CHECK(rt::ld32(kSky) == rt::b32(0.0f));
+
+    rt::st32(kCones, rt::b32(99.0f));
+    rt::wrapped(c, 0x8C02CBBCu, [](rt::Context&) {
+        CHECK(rt::ld32(kCones) == rt::b32(99.0f));
+        CHECK(rt::ld32(kVertices) == rt::b32(4.0f));
+        CHECK(rt::ld32(kVertices + 12) == rt::b32(8.0f));
+        CHECK(rt::ld32(kSky) == rt::b32(10.0f));
+    });
+    CHECK(rt::ld32(kCones) == rt::b32(99.0f));
     dreamcast::pause_guest_time(false);
     msr::restart_frame_rate();
     rt::g_mem = saved;
@@ -1924,6 +2109,11 @@ void test_folder_drive() {
     list(names["SUB"].first);
     CHECK(names.contains("B.TXT;1") && names["B.TXT;1"].second == 3000 && names["B.TXT;1"].first == 50010);
     CHECK(drive->read(names["B.TXT;1"].first + 1, s) && s[951] == 'b' && s[952] == 0);
+    std::vector<uint8_t> mixed(12 * 2048, 0xA5), expected(mixed.size());
+    std::memcpy(expected.data(), "hello", 5);
+    std::fill_n(expected.begin() + 10 * 2048, 3000, uint8_t{'b'});
+    CHECK(drive->read_many(50000, 12, mixed.data()) && mixed == expected);
+    CHECK(!drive->read_many(50011, 2, mixed.data()) && mixed == expected);
     CHECK(!drive->read(44999, s));
     drive.reset();
     const auto unicode_name = fs::path(u8"édit{a}.bin");
@@ -2082,7 +2272,9 @@ int main() {
     test_folder_drive();
     test_transfer_ranges();
 #ifdef QILIN_TEST_FRAME_RATE
+    msr::install_frame_rate();
     test_frame_rate_restart();
+    test_scenery_interpolation();
 #endif
     test_launcher();
     test_adx();

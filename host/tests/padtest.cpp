@@ -12,6 +12,7 @@
 #include <string>
 
 #include "qilin/host/display.hpp"
+#include "qilin/host/vulkan.hpp"
 
 // The test links pinned SDL statically. Set SDL's focus state without
 // depending on whether the desktop grants this process foreground activation.
@@ -189,6 +190,64 @@ int main() {
         check(SDL_SetWindowSize(window, 640, 360) && SDL_ShowWindow(window), "resize and show the Vulkan window");
         check(show_pixel(), "presentation resumes after the window returns");
         check(d.frame_times().size() == frames, "time spent hidden does not become a frame interval");
+
+        // A renderer-owned image uses the two submission slots in the
+        // window path. Also switch to an effect and back with work queued.
+        h::Gpu& gpu = d.gpu();
+        auto image = h::Image::create(gpu, 8, 8, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        VkCommandPoolCreateInfo pci{};
+        pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pci.queueFamilyIndex = gpu.family;
+        VkCommandPool pool = VK_NULL_HANDLE;
+        h::check(vkCreateCommandPool(gpu.device, &pci, nullptr, &pool), "vkCreateCommandPool");
+        VkCommandBufferAllocateInfo cai{};
+        cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cai.commandPool = pool;
+        cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cai.commandBufferCount = 1;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        h::check(vkAllocateCommandBuffers(gpu.device, &cai, &cmd), "vkAllocateCommandBuffers");
+        VkCommandBufferBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        h::check(vkBeginCommandBuffer(cmd, &begin), "vkBeginCommandBuffer");
+        h::transition(cmd, image.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkClearColorValue blue{{0.0f, 0.5f, 1.0f, 1.0f}};
+        const VkImageSubresourceRange colour{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &blue, 1, &colour);
+        h::transition(cmd, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        h::check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
+        VkCommandBufferSubmitInfo command{};
+        command.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+        command.commandBuffer = cmd;
+        VkSubmitInfo2 submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+        submit.commandBufferInfoCount = 1;
+        submit.pCommandBufferInfos = &command;
+        h::check(vkQueueSubmit2(gpu.queue, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit2");
+        const auto show_image = [&](uint64_t revision) {
+            for (int attempt = 0; attempt < 12; ++attempt) {
+                d.poll();
+                if (d.present_image(image.image, image.view, 8, 8, 1.0f, 8, true, revision)) return true;
+                SDL_Delay(5);
+            }
+            return false;
+        };
+        auto picture = d.picture();
+        picture.low_latency = false;
+        d.set_picture(picture);
+        bool shown = true;
+        for (uint64_t i = 1; i <= 6; ++i) shown &= show_image(i);
+        check(shown, "the window presents consecutive renderer-owned frames");
+        picture.smaa = true;
+        d.set_picture(picture);
+        check(show_image(7), "the window can enable effects after direct frames");
+        picture.smaa = false;
+        d.set_picture(picture);
+        check(show_image(8) && show_image(9), "the window resumes direct frames after an effect");
+        h::check(vkQueueWaitIdle(gpu.queue), "vkQueueWaitIdle");
+        vkDestroyCommandPool(gpu.device, pool, nullptr);
+        image.destroy(gpu);
     }
     check((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) != 0, "display destruction preserves another owner's audio");
     SDL_QuitSubSystem(SDL_INIT_AUDIO);

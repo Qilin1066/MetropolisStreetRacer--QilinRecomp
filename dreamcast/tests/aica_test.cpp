@@ -4,13 +4,19 @@
 #include <thread>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <array>
 
 #include "aica.hpp"
 #include "arm_guest.hpp"
 #include "bus.hpp"
 #include "clock.hpp"
+#include "gdrom.hpp"
 #include "guest.hpp"
+#include "memory.hpp"
+#include "pvr.hpp"
 #include "sh4.hpp"
 #include "sound.hpp"
 #include "sound_cpu.hpp"
@@ -209,6 +215,74 @@ void mixer_blocks() {
         split.insert(split.end(), result.begin(), result.end());
     }
     expect(split == whole, "uneven mixing batches changed the combined PCM and ADPCM output");
+
+    start += frames + 1;
+    play();
+    constexpr uint32_t kMuteFrames = 233;
+    bus_write(kSlot + 0x80 + 0x24, 0, 2);  // mute the looping PCM8 voice
+    play_to_sample(start + kMuteFrames);
+    bus_write(kSlot + 0x80 + 0x24, 0xF03, 2);
+    take();
+    play_to_sample(start + frames);
+    take();
+    expect(result.size() == (frames - kMuteFrames) * 2 &&
+           std::equal(result.begin(), result.end(), whole.begin() + 2 * kMuteFrames),
+           "unmuted PCM did not resume with the same pitch phase and sample history");
+}
+
+void disc_audio(qilin::GdRom& disc) {
+    using qilin::rt::bus_write;
+    namespace sound = dreamcast::sound;
+    namespace fs = std::filesystem;
+    constexpr uint32_t kSectors = 17, kSectorBytes = 2352, kFrames = kSectors * 588;
+    const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto path = fs::temp_directory_path() / ("qilin_aica_cdda_" + std::to_string(id) + ".bin");
+    const auto sample = [](uint32_t frame) { return static_cast<int16_t>(static_cast<int>(frame % 1003) - 501); };
+    {
+        std::ofstream file(path, std::ios::binary);
+        for (uint32_t i = 0; i < kFrames; ++i) {
+            const auto l = static_cast<uint16_t>(sample(i)), r = static_cast<uint16_t>(-sample(i));
+            const char frame[]{static_cast<char>(l), static_cast<char>(l >> 8), static_cast<char>(r), static_cast<char>(r >> 8)};
+            file.write(frame, sizeof(frame));
+        }
+        file.close();
+        expect(bool(file), "could not write CD audio fixture");
+    }
+    disc.tracks = {{1, false, false, 0, 8, kSectorBytes, 0, path},
+                   {2, false, false, 8, 9, kSectorBytes, 8 * kSectorBytes, path}};
+    for (uint32_t voice = 0; voice < 3; ++voice) bus_write(kSlot + voice * 0x80, 0, 2);
+    bus_write(kSlot, 0x8000, 2);
+    bus_write(0x00702040, 0xF1F, 2);  // external left input to left output
+    bus_write(0x00702044, 0xF0F, 2);  // external right input to right output
+    bus_write(0x00702800, 15, 2);
+    const uint64_t start = dreamcast::samples_at(guest_time, sound::kRate);
+    std::vector<int16_t> pcm;
+    {
+        auto held = sound::lock();
+        sound::cd_play(1, 2, 1);
+        sound::take_samples(pcm);
+    }
+    constexpr uint32_t kTotal = 2 * kFrames + 17;
+    for (uint32_t at = 0; at < kTotal;) {
+        const uint32_t count = std::min(kTotal - at, 4093u);
+        play_to_sample(start + at + count);
+        auto held = sound::lock();
+        sound::sync();
+        sound::take_samples(pcm);
+        expect(pcm.size() == 2 * count, "CD audio mixer returned the wrong frame count");
+        for (uint32_t i = 0; i < count; ++i) {
+            const int16_t want = at + i < 2 * kFrames ? sample((at + i) % kFrames) : 0;
+            expect(pcm[2 * i] == want && pcm[2 * i + 1] == -want, "CD audio changed at a track, buffer or repeat boundary");
+        }
+        at += count;
+    }
+    {
+        auto held = sound::lock();
+        const auto state = sound::cd_state();
+        expect(!state.playing && state.at == 150 + kSectors, "CD audio did not stop at the end after its repeat");
+    }
+    disc = {};
+    fs::remove(path);
 }
 
 void sound_timers() {
@@ -229,6 +303,78 @@ void sound_timers() {
     expect(interrupts == 1, "enabling an already pending AICA interrupt did not deliver it");
     bus_write(mci + 4, 0x40, 1);
     expect_read(mci, 2, 0x180);
+}
+
+void sound_dma() {
+    using qilin::rt::bus_write;
+    using qilin::rt::bus_write_block;
+    namespace dc = dreamcast;
+    namespace rt = qilin::rt;
+    namespace sound = dreamcast::sound;
+    rt::GuestMemory memory;
+    expect(memory.ok(), "G2 DMA: guest RAM is available");
+    uint8_t* const previous = rt::g_mem;
+    rt::g_mem = memory.base();
+    dc::map_pvr();
+    constexpr uint32_t chip = 0x00808000u, ram = 0x8CFFFFF0u, g2 = 0x005F7800u;
+    constexpr uint32_t bytes = 64;
+    uint8_t* const ram_end = memory.ram() + rt::GuestMemory::kRamSize - 16;
+
+    for (unsigned voice = 0; voice < 3; ++voice) bus_write(kSlot + voice * 0x80, 0, 2);
+    bus_write(kSlot, 0x8000, 2);
+    std::array<int16_t, bytes / 2> signal;
+    signal.fill(1000);
+    bus_write_block(chip, reinterpret_cast<const uint8_t*>(signal.data()), bytes);
+    bus_write(kSlot + 4, 0x8000u, 2);
+    bus_write(kSlot + 8, 0, 2);
+    bus_write(kSlot + 12, bytes / 2, 2);
+    bus_write(kSlot + 0x18, 0, 2);
+    bus_write(kSlot + 0x24, 0xF00, 2);
+    bus_write(kSlot + 0x28, 0, 2);
+
+    const auto transfer = [&](bool from_aica) {
+        bus_write(g2, chip, 4);
+        bus_write(g2 + 4, ram, 4);
+        bus_write(g2 + 8, 0x80000000u | bytes, 4);
+        bus_write(g2 + 0xC, from_aica ? 1u : 0u, 4);
+        bus_write(g2 + 0x14, 1, 4);
+        bus_write(g2 + 0x18, 1, 4);
+        expect_read(g2 + 0x14, 4, 0);
+        expect_read(g2 + 0x18, 4, 0);
+        expect((dc::pvr_register(0x005F6900u) & (1u << 15)) != 0, "G2 DMA: interrupt on completion");
+        bus_write(0x005F6900u, 1u << 15, 4);
+    };
+    std::vector<int16_t> audio;
+    const auto take = [&] {
+        auto held = sound::lock();
+        sound::sync();
+        sound::take_samples(audio);
+    };
+    const uint64_t start = dc::samples_at(guest_time, sound::kRate) + 1;
+    play_to_sample(start);
+    bus_write(kSlot, 0xC200, 2);
+    take();
+
+    signal.fill(2000);
+    const auto* input = reinterpret_cast<const uint8_t*>(signal.data());
+    std::memcpy(ram_end, input, 16);
+    std::memcpy(memory.ram(), input + 16, bytes - 16);
+    play_to_sample(start + 12);
+    transfer(false);
+    take();
+    expect(audio.size() == 24 && std::all_of(audio.begin(), audio.end(), [](int16_t s) { return s == 1000; }),
+           "G2 DMA: a refill across a RAM mirror must preserve the previous twelve frames");
+    play_to_sample(start + 20);
+    take();
+    expect(audio.size() == 16 && audio[14] == 2000 && audio[15] == 2000,
+           "G2 DMA: playback uses the new samples after the refill");
+
+    std::memset(ram_end, 0, 16);
+    std::memset(memory.ram(), 0, bytes - 16);
+    transfer(true);
+    expect(std::memcmp(ram_end, input, 16) == 0 && std::memcmp(memory.ram(), input + 16, bytes - 16) == 0,
+           "G2 DMA: sound RAM readback across the mirror matches the uploaded bytes");
+    rt::g_mem = previous;
 }
 
 void restart_sound_cpu() {
@@ -311,8 +457,11 @@ void sh4_timers() {
 
 namespace dreamcast {
 uint64_t guest_ns() { return guest_time; }
-void raise_external_event(unsigned) { ++interrupts; }
+void interrupt_pending() { ++interrupts; }
 }
+
+namespace dreamcast::maple { void start() { std::abort(); } }
+namespace dreamcast::video { void render() { std::abort(); } }
 
 namespace dreamcast::game {
 void timer_interrupt(qilin::rt::Context&, uint32_t event) {
@@ -348,7 +497,8 @@ extern const size_t g_jump_site_count = 0;
 
 int main() {
     using qilin::rt::bus_write;
-    dreamcast::map_aica(nullptr);
+    qilin::GdRom disc;
+    dreamcast::map_aica(&disc);
     msr::sound_cpu::install();
     bus_write(kSlot + 8, 2, 4);      // LSA
     bus_write(kSlot + 12, 0x104, 4); // LEA (exclusive)
@@ -378,6 +528,8 @@ int main() {
     sh4_timers();
     mixer_catch_up();
     mixer_blocks();
+    disc_audio(disc);
+    sound_dma();
     restart_sound_cpu();
     qilin::rt::end(0);  // process-lifetime sound worker, as in the game
 }

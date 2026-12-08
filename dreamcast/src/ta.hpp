@@ -9,6 +9,7 @@
 // decoder doesn't know stops.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -48,11 +49,19 @@ struct Modifier {
 
 struct Scene {
     std::vector<Vertex> vertices;
-    std::vector<Strip> strips;
     std::vector<float> modifier_triangles;
-    std::vector<Modifier> modifiers;
     uint32_t lists_ended = 0;  // a bit per List
+
+    // The decoder preserves submission order within each hardware list.
+    std::vector<Strip>& strips(List list) { return strips_[list]; }
+    const std::vector<Strip>& strips(List list) const { return strips_[list]; }
+    std::vector<Modifier>& modifiers(List list) { return modifiers_[list == kTranslucentModifier]; }
+    const std::vector<Modifier>& modifiers(List list) const { return modifiers_[list == kTranslucentModifier]; }
     void clear();
+
+private:
+    std::array<std::vector<Strip>, kPunchThrough + 1> strips_;
+    std::array<std::vector<Modifier>, 2> modifiers_;
 };
 
 // Maps the parameter input on the bus.

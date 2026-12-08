@@ -11,6 +11,32 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Improved
+
+- Let direct GPU frames use two window presentation slots, with independent Vulkan command buffers, descriptors and acquire semaphores.
+
+- Batch equal-depth translucent triangles in the CPU sorter and write sorted indices directly to the mapped draw buffer.
+
+- Build Vulkan vertices and indices directly in alternating mapped buffers and compute the depth range as vertices are emitted.
+
+- Decode textures directly into alternating Vulkan staging buffers so uploads need no extra pixel copy after waiting for the GPU.
+
+- Decode packed PowerVR colour textures eight pixels at a time on x64 and build Morton address tables with bit operations.
+
+- Keep adjacent textures cached after unrelated video RAM writes and reuse texture bindings across strips in the same render.
+
+- Advance muted and discarded PCM voices without decoding intermediate samples, and read and mix disc audio in contiguous batches.
+- Match ordered scenery fields in one pass and prepare interpolation once per simulation step at high frame rates.
+- Feed the audio device from a circular queue, with no queue compaction or intermediate callback buffer.
+
+- Read ahead on a background thread for streamed disc-image DMA. Discard stale batches when a stream is replaced, aborted, or reset and use the normal disc path when a requested batch is unavailable.
+- Read adjacent sectors from extracted disc folders in one host file read and zero-fill gaps in batches.
+- Read CHD sectors directly from cached hunks and keep several recent hunks to speed up nearby seeks.
+- Copy G2 sound RAM DMA in both directions under one mixer lock, including transfers across main RAM mirrors. Render elapsed audio before mirrored refills overwrite samples.
+- Transfer geometry and textures in bulk over graphics DMA, including across RAM mirrors. Gather interleaved VRAM directly into RAM for readback.
+- Decode complete tile-accelerator packets directly from DMA bursts, keeping only a split packet between transfers.
+- Store polygon and modifier-volume strips in their hardware lists as they arrive, and reuse vertex indices through a three-corner window when drawing strips.
+
 ## [0.11.6] - 2026-12-08
 
 ### Shared Dreamcast fixes

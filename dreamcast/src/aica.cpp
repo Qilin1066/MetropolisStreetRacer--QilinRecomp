@@ -409,13 +409,7 @@ void ram_write(uint32_t a, uint32_t v, unsigned n) {
     if (off == kFlag && v != 0 && g_driver_started) take_commands();
 }
 void ram_block(uint32_t a, const uint8_t* data, unsigned n) {
-    const uint32_t off = a - kRamLo;
-    if (off + n > kRamBytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
-    auto held = sound::lock();
-    sound::sync();  // samples before a DMA refill still use the old ring contents
-    std::memcpy(g_ram + off, data, n);
-    // As word by word: a block that sets the commands' flag has the driver take them.
-    if (g_driver_started && off <= kFlag && kFlag + 4 <= off + n && rd32(kFlag) != 0) take_commands();
+    write_sound_ram_dma(a, {data, n}, {});
 }
 
 // The registers are 32-bit words on the G2 bus, of which the chip uses the
@@ -486,6 +480,30 @@ void map_aica(const qilin::GdRom* disc) {
     sound::set_tick(driver_frame);
     rt::map({kRamLo, kRamLo + kRamBytes, "sound RAM", ram_read, ram_write, ram_block});
     rt::map({kRegLo, kRegLo + kRegBytes, "sound chip registers", reg_read, reg_write});
+}
+
+void write_sound_ram_dma(uint32_t address, std::span<const uint8_t> first, std::span<const uint8_t> second) {
+    const uint32_t off = address - kRamLo;
+    if (off >= kRamBytes || first.size() > kRamBytes - off || second.size() > kRamBytes - off - first.size())
+        throw rt::Stop{rt::Stop::Unsupported, 0, address};
+    auto held = sound::lock();
+    sound::sync();  // samples before a DMA refill still use the old ring contents
+    if (!first.empty()) std::memcpy(g_ram + off, first.data(), first.size());
+    if (!second.empty()) std::memcpy(g_ram + off + first.size(), second.data(), second.size());
+    const size_t end = off + first.size() + second.size();
+    if (g_driver_started && off <= kFlag && kFlag + 4 <= end && rd32(kFlag) != 0) take_commands();
+}
+
+bool read_sound_ram_dma(uint32_t address, std::span<uint8_t> first, std::span<uint8_t> second) {
+    const uint32_t off = address - kRamLo;
+    if (off >= kRamBytes || first.size() > kRamBytes - off || second.size() > kRamBytes - off - first.size())
+        throw rt::Stop{rt::Stop::Unsupported, 0, address};
+    auto held = sound::lock();
+    if (g_driver_started && off < g_driver.previous + 256u && off + first.size() + second.size() > g_driver.active)
+        return false;
+    if (!first.empty()) std::memcpy(first.data(), g_ram + off, first.size());
+    if (!second.empty()) std::memcpy(second.data(), g_ram + off + first.size(), second.size());
+    return true;
 }
 
 uint8_t* sound_ram() { return g_ram; }

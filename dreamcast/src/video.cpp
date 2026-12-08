@@ -13,6 +13,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -301,6 +302,23 @@ static void dump_ram_if_asked() {
 }
 float screen_widening() { return g_screen_widening.load(std::memory_order_relaxed); }
 
+// Diagnostics show the original submission order even though drawing
+// consumes each hardware list separately. Vertex offsets order the strips.
+template <class Visitor>
+static void for_submitted_strip(const ta::Scene& scene, Visitor visit) {
+    std::span<const ta::Strip> lists[] = {
+        scene.strips(ta::kOpaque), scene.strips(ta::kPunchThrough), scene.strips(ta::kTranslucent),
+    };
+    for (;;) {
+        std::span<const ta::Strip>* next = nullptr;
+        for (auto& list : lists)
+            if (!list.empty() && (!next || list.front().first < next->front().first)) next = &list;
+        if (!next) return;
+        visit(next->front());
+        *next = next->subspan(1);
+    }
+}
+
 void render() {
     if (!g_renderer) return;
     renderer::Source src;
@@ -347,12 +365,12 @@ void render() {
                      pvr_register(0x005F8048u), pvr_register(0x005F804Cu), src.width, src.height, pvr_register(kFbXClip), pvr_register(kFbYClip),
                      pvr_register(0x005F80F4u), pvr_register(0x005F802Cu), pvr_register(0x005F813Cu), pvr_register(kFbRSof1),
                      pvr_register(0x005F8054u), pvr_register(kFbRCtrl), pvr_register(kFbRSize), pvr_register(0x005F80F0u));
-        for (const ta::Strip& s : src.scene->strips)
-            if (s.textured) {
-                const uint32_t at = (s.tcw[0] & 0x1FFFFFu) << 3;
-                if (at >= 0x100000u && at < 0x800000u && (at & 0xFFF00000u) != 0 && at % 0x1000u == 0)
-                    std::fprintf(stderr, "  texture at %06X (TCW %08X)\n", at, s.tcw[0]);
-            }
+        for_submitted_strip(*src.scene, [](const ta::Strip& s) {
+            if (!s.textured) return;
+            const uint32_t at = (s.tcw[0] & 0x1FFFFFu) << 3;
+            if (at >= 0x100000u && at < 0x800000u && (at & 0xFFF00000u) != 0 && at % 0x1000u == 0)
+                std::fprintf(stderr, "  texture at %06X (TCW %08X)\n", at, s.tcw[0]);
+        });
     }
     // QILIN_DUMP_SCENE=<picture>: the first render at or after that picture,
     // strip by strip (list, words, vertex count, x/y extent, 1/w range), to stderr.
@@ -367,7 +385,7 @@ void render() {
         static bool dumped = false;
         if (!dumped) {
             dumped = true;
-            for (const ta::Strip& s : src.scene->strips) {
+            for_submitted_strip(*src.scene, [&](const ta::Strip& s) {
                 float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
                 for (uint32_t k = s.first; k < s.first + s.count; ++k) {
                     const ta::Vertex& v = src.scene->vertices[k];
@@ -376,7 +394,7 @@ void render() {
                 }
                 std::fprintf(stderr, "strip list %d pcw %08X isp %08X tsp %08X tcw %08X n %u x %.1f..%.1f y %.1f..%.1f z %g..%g\n",
                              int(s.list), s.pcw, s.isp, s.tsp[0], s.tcw[0], s.count, x0, x1, y0, y1, z0, z1);
-            }
+            });
         }
     }
     g_renderer->draw(src);

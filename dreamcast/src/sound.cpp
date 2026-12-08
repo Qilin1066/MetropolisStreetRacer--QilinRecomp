@@ -163,12 +163,40 @@ void advance(Channel& c, uint32_t lsa, uint32_t lea, bool loop) {
     if (c.index == lsa && !c.saved) c.saved = true, c.saved_signal = c.signal, c.saved_step = c.step, c.saved_sample = c.now;
 }
 
+// PCM has no decoder history. Keep the exact last two samples and the loop
+// status without reading the intervening samples from sound RAM.
+template <unsigned Format>
+void skip_pcm(Channel& c, uint32_t lsa, uint32_t lea, bool loop, uint64_t steps) {
+    const uint32_t until_end = lea > c.index ? lea - c.index : 1;
+    if (steps < until_end) {
+        c.index += static_cast<uint32_t>(steps);
+        c.before = steps == 1 ? c.now : decode_next<Format>(c, c.index - 1);
+        c.now = decode_next<Format>(c, c.index);
+        return;
+    }
+
+    c.index += until_end - 1;
+    if (until_end > 1) c.now = decode_next<Format>(c, c.index);
+    advance<Format>(c, lsa, lea, loop);
+    steps -= until_end;
+    if (c.ended || !steps) return;
+
+    const uint32_t length = lea > lsa ? lea - lsa : 1;
+    const uint32_t into = static_cast<uint32_t>(steps % length);
+    c.index = lsa + into;
+    c.before = decode_next<Format>(c, into != 0 ? c.index - 1 : lsa + length - 1);
+    c.now = decode_next<Format>(c, c.index);
+}
+
 // Advance old audio without mixing it. At a loop wrap, whole turns can
 // be omitted because PCM repeats and ADPCM restores its saved decoder state.
 void skip_channel(Channel& c, uint32_t lsa, uint32_t lea, bool loop, uint32_t pitch, uint64_t frames) {
     const uint64_t phase = c.phase + (frames % kPhaseUnits) * pitch;
     uint64_t steps = (frames / kPhaseUnits) * pitch + phase / kPhaseUnits;
     c.phase = static_cast<uint32_t>(phase % kPhaseUnits);
+    if (!steps || c.ended) return;
+    if (c.format == 0) return skip_pcm<0>(c, lsa, lea, loop, steps);
+    if (c.format == 1) return skip_pcm<1>(c, lsa, lea, loop, steps);
     while (steps && !c.ended) {
         const bool wraps = c.index + 1 >= lea;
         advance(c, lsa, lea, loop);
@@ -225,24 +253,6 @@ void cd_fill(uint32_t sector) {
     g_cd.reading = std::async(std::launch::async, [from = next, n = g_cd.ahead_count] { return g_cd.reader->read(from, n, g_cd.ahead); });
 }
 
-void cd_sample(float& left, float& right) {
-    if (!g_cd.playing) return;
-    const uint32_t sector = g_cd.at - kFrameOffset;
-    if (g_cd.buffer.empty() || sector < g_cd.buffered || sector >= g_cd.buffered + g_cd.buffer.size() / (2 * kFramesPerSector)) cd_fill(sector);
-    const size_t k = (size_t{sector - g_cd.buffered} * kFramesPerSector + g_cd.frame) * 2;
-    left = g_cd.buffer[k], right = g_cd.buffer[k + 1];
-    if (++g_cd.frame < kFramesPerSector) return;
-    g_cd.frame = 0;
-    if (++g_cd.at < g_cd.end) return;
-    // The end: again from the start for each repeat left (15: for ever), or stop there.
-    if (g_cd.repeats > 0) {
-        if (g_cd.repeats < 15) --g_cd.repeats;
-        g_cd.at = g_cd.start;
-    } else {
-        g_cd.playing = false;
-    }
-}
-
 void skip_cd(uint64_t frames) {
     if (!g_cd.playing) return;
     const uint64_t remaining = uint64_t{g_cd.end - g_cd.at} * kFramesPerSector - g_cd.frame;
@@ -282,6 +292,26 @@ struct Stereo {
     float left, right;
 };
 
+void mix_cd(Stereo* out, size_t frames, const float (&left)[2], const float (&right)[2]) {
+    while (frames && g_cd.playing) {
+        const uint32_t sector = g_cd.at - kFrameOffset;
+        const size_t buffered_sectors = g_cd.buffer.size() / (2 * kFramesPerSector);
+        if (sector < g_cd.buffered || sector - g_cd.buffered >= buffered_sectors) cd_fill(sector);
+
+        const size_t first = size_t{sector - g_cd.buffered} * kFramesPerSector + g_cd.frame;
+        const size_t count = std::min(frames, g_cd.buffer.size() / 2 - first);
+        const int16_t* pcm = g_cd.buffer.data() + 2 * first;
+        for (size_t i = 0; i < count; ++i) {
+            const float l = pcm[2 * i], r = pcm[2 * i + 1];
+            out[i].left += l * left[0] + r * left[1];
+            out[i].right += l * right[0] + r * right[1];
+        }
+        skip_cd(count);
+        frames -= count;
+        out += count;
+    }
+}
+
 template <unsigned Format>
 void mix_voice(const Voice& v, Stereo* out, size_t frames) {
     Channel& c = *v.channel;
@@ -314,8 +344,13 @@ void render(size_t samples, uint64_t skipped) {
         pan(levels & 0x1Fu, l, r);
         const float g = send_level((levels >> 8) & 15u) *
                         total_level((reg(base + 0x28) >> 8) & 0xFFu);
-        live[count++] = {&c, reg(base + 8), reg(base + 12), (reg(base) & 0x200u) != 0,
-                         (1024u + (pitch & 0x3FFu)) << (oct + 8), l * g, r * g};
+        const Voice voice{&c, reg(base + 8), reg(base + 12), (reg(base) & 0x200u) != 0,
+                          (1024u + (pitch & 0x3FFu)) << (oct + 8), l * g, r * g};
+        if (c.format <= 1 && voice.left == 0.0f && voice.right == 0.0f) {
+            skip_channel(c, voice.lsa, voice.lea, voice.loop, voice.step, skipped + samples);
+            continue;
+        }
+        live[count++] = voice;
     }
     if (skipped) {
         for (unsigned k = 0; k < count; ++k) {
@@ -352,14 +387,7 @@ void render(size_t samples, uint64_t skipped) {
             default: rt::fatal("sound: channel format %u (long ADPCM) isn't supported", voice.channel->format);
             }
         }
-        if (g_cd.playing) {
-            for (size_t i = 0; i < frames; ++i) {
-                float in_l = 0, in_r = 0;
-                cd_sample(in_l, in_r);
-                mix[i].left += in_l * cd_l[0] + in_r * cd_l[1];
-                mix[i].right += in_l * cd_r[0] + in_r * cd_r[1];
-            }
-        }
+        if (g_cd.playing) mix_cd(mix, frames, cd_l, cd_r);
         int16_t* out = g_out.data() + at + first * 2;
         for (size_t i = 0; i < frames; ++i) {
             out[2 * i] = static_cast<int16_t>(std::clamp(mix[i].left * master, -32768.0f, 32767.0f));

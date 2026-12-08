@@ -19,15 +19,28 @@ constexpr uint32_t linear_offset(uint32_t offset) {
     return ((offset & 4u) ? bank_bytes : 0) | ((offset >> 1) & (bank_bytes - 4)) | (offset & 3u);
 }
 
-// A write stamps physical 4 KB pages monotonically. The latest stamp in
-// each group covers aligned ranges without touching their individual pages.
+// Track 64-byte regions in each physical bank so nearby textures can stay
+// cached. A full-page write supersedes every region in it without updating
+// their stamps. Page and group summaries also bound large range queries.
 class WriteGenerations {
 public:
     void mark(uint32_t linear, uint32_t bytes, uint64_t generation) {
         if (!bytes) return;
-        const uint32_t first = linear >> kPageShift, last = (linear + bytes - 1) >> kPageShift;
-        std::fill(pages_ + first, pages_ + last + 1, generation);
-        std::fill(groups_ + first / kGroupPages, groups_ + last / kGroupPages + 1, generation);
+        const uint32_t end = linear + bytes;
+        const uint32_t first_page = linear / kPageBytes, last_page = (end - 1) / kPageBytes;
+        std::fill(pages_ + first_page, pages_ + last_page + 1, generation);
+        std::fill(groups_ + first_page / kGroupPages, groups_ + last_page / kGroupPages + 1, generation);
+
+        uint32_t full_begin = first_page;
+        if (linear % kPageBytes) {
+            const uint32_t partial_end = std::min(end, (first_page + 1) * kPageBytes);
+            mark_regions(linear, partial_end, generation);
+            if (partial_end == end) return;
+            ++full_begin;
+        }
+        const uint32_t full_end = end / kPageBytes;
+        std::fill(full_pages_ + full_begin, full_pages_ + full_end, generation);
+        if (end % kPageBytes) mark_regions(full_end * kPageBytes, end, generation);
     }
 
     uint64_t interleaved(uint32_t offset, uint32_t bytes) const {
@@ -44,27 +57,49 @@ public:
             if (first > last_word) continue;
             const uint32_t last = last_word - ((last_word ^ bank) & 1u);
             const uint32_t base = bank * bank_bytes;
-            const uint32_t first_page = (base + (first / 2) * 4) >> kPageShift;
-            const uint32_t last_page = (base + (last / 2) * 4) >> kPageShift;
-            newest = std::max(newest, range(first_page, last_page + 1));
+            newest = std::max(newest, range(base + (first / 2) * 4, base + (last / 2) * 4 + 4));
         }
         return newest;
     }
 
 private:
-    static constexpr uint32_t kPageShift = 12, kGroupPages = 32;
-    static constexpr uint32_t kPages = total_bytes >> kPageShift;
+    static constexpr uint32_t kRegionBytes = 64, kPageBytes = 4096, kGroupPages = 32;
+    static constexpr uint32_t kPages = total_bytes / kPageBytes;
+    uint64_t regions_[total_bytes / kRegionBytes]{};
     uint64_t pages_[kPages]{};
+    uint64_t full_pages_[kPages]{};
     uint64_t groups_[kPages / kGroupPages]{};
+
+    void mark_regions(uint32_t first, uint32_t end, uint64_t generation) {
+        std::fill(regions_ + first / kRegionBytes, regions_ + (end - 1) / kRegionBytes + 1, generation);
+    }
+
+    uint64_t partial_page(uint32_t first, uint32_t end) const {
+        const uint32_t page = first / kPageBytes;
+        uint64_t newest = full_pages_[page];
+        if (newest == pages_[page]) return newest;
+        for (uint32_t i = first / kRegionBytes, last = (end - 1) / kRegionBytes; i <= last; ++i)
+            newest = std::max(newest, regions_[i]);
+        return newest;
+    }
 
     uint64_t range(uint32_t first, uint32_t end) const {
         uint64_t newest = 0;
-        while (first < end && first % kGroupPages != 0) newest = std::max(newest, pages_[first++]);
-        while (end - first >= kGroupPages) {
-            newest = std::max(newest, groups_[first / kGroupPages]);
-            first += kGroupPages;
+        if (first % kPageBytes) {
+            const uint32_t partial_end = std::min(end, (first / kPageBytes + 1) * kPageBytes);
+            newest = partial_page(first, partial_end);
+            if (partial_end == end) return newest;
+            first = partial_end;
         }
-        while (first < end) newest = std::max(newest, pages_[first++]);
+        if (end % kPageBytes) newest = std::max(newest, partial_page(end / kPageBytes * kPageBytes, end));
+        uint32_t page = first / kPageBytes;
+        const uint32_t end_page = end / kPageBytes;
+        while (page < end_page && page % kGroupPages != 0) newest = std::max(newest, pages_[page++]);
+        while (end_page - page >= kGroupPages) {
+            newest = std::max(newest, groups_[page / kGroupPages]);
+            page += kGroupPages;
+        }
+        while (page < end_page) newest = std::max(newest, pages_[page++]);
         return newest;
     }
 };

@@ -13,7 +13,9 @@ namespace dreamcast::ta {
 namespace rt = qilin::rt;
 
 void Scene::clear() {
-    vertices.clear(), strips.clear(), modifier_triangles.clear(), modifiers.clear();
+    vertices.clear(), modifier_triangles.clear();
+    for (auto& list : strips_) list.clear();
+    for (auto& list : modifiers_) list.clear();
     lists_ended = 0;
 }
 
@@ -43,14 +45,14 @@ struct Decoder {
     unsigned vertex_size = 32;  // bytes of the current vertex type
     bool open_strip = false;
     // A 64-byte parameter's first half.
-    uint8_t pending[64];
-    unsigned pending_bytes = 0, want = 0;
+    uint32_t pending[16];
+    bool pending_half = false;
     // The modifier volume being gathered.
     bool open_modifier = false;
     // The last user tile clip (tiles: x min, y min, x max, y max).
     uint8_t clip[4] = {0, 0, 0x3F, 0x0F};
 
-    void take(const uint8_t* block);  // 32 bytes
+    void take(const uint8_t* data, unsigned bytes);  // whole 32-byte bursts
     void parameter(const uint32_t* w);
     void global(const uint32_t* w);
     void vertex(const uint32_t* w);
@@ -94,29 +96,31 @@ unsigned size_of(const Decoder& d, uint32_t pcw) {
     }
 }
 
-void Decoder::take(const uint8_t* block) {
-    if (want) {
-        std::memcpy(pending + 32, block, 32);
-        want = 0;
-        uint32_t w[16];
-        std::memcpy(w, pending, 64);
-        parameter(w);
-        return;
+void Decoder::take(const uint8_t* data, unsigned bytes) {
+    if (pending_half && bytes) {
+        std::memcpy(pending + 8, data, 32);
+        pending_half = false;
+        parameter(pending);
+        data += 32;
+        bytes -= 32;
     }
-    uint32_t first;
-    std::memcpy(&first, block, 4);
-    if (size_of(*this, first) == 64) {
-        std::memcpy(pending, block, 32);
-        want = 32;
-        return;
+
+    while (bytes) {
+        // Short packets also use a 64-byte object. The parameter handlers
+        // have room for either layout even when its second half is absent.
+        uint32_t words[16]{};
+        std::memcpy(words, data, 32);
+        const unsigned width = size_of(*this, words[0]);
+        if (width > bytes) {
+            std::memcpy(pending, words, 32);
+            pending_half = true;
+            return;
+        }
+        if (width == 64) std::memcpy(words + 8, data + 32, 32);
+        parameter(words);
+        data += width;
+        bytes -= width;
     }
-    // A 32-byte parameter, in a 64-byte buffer as the long ones are: the
-    // decoder reads a parameter's second half only when size_of said it has
-    // one, but the buffer never lets a disagreement read past it (GCC 14 sees
-    // the reads and can't see that).
-    uint32_t w[16] = {};
-    std::memcpy(w, block, 32);
-    parameter(w);
 }
 
 void Decoder::parameter(const uint32_t* w) {
@@ -180,20 +184,20 @@ void Decoder::vertex(const uint32_t* w) {
     if (modifier) {
         // Type 17: a triangle A, B, C.
         if (!open_modifier) {
-            scene.modifiers.push_back({list, pcw, isp, static_cast<uint32_t>(scene.modifier_triangles.size() / 9), 0, {clip[0], clip[1], clip[2], clip[3]}});
+            scene.modifiers(list).push_back({list, pcw, isp, static_cast<uint32_t>(scene.modifier_triangles.size() / 9), 0, {clip[0], clip[1], clip[2], clip[3]}});
             open_modifier = true;
         }
         for (int k = 1; k <= 9; ++k) scene.modifier_triangles.push_back(f(w[k]));
-        ++scene.modifiers.back().count;
+        ++scene.modifiers(list).back().count;
         if (end_of_strip(w[0])) open_modifier = false;
         return;
     }
     if (!open_strip) {
-        scene.strips.push_back({list, sprite, two_volumes, textured, pcw, isp, {tsp[0], tsp[1]}, {tcw[0], tcw[1]},
+        scene.strips(list).push_back({list, sprite, two_volumes, textured, pcw, isp, {tsp[0], tsp[1]}, {tcw[0], tcw[1]},
                                 static_cast<uint32_t>(scene.vertices.size()), 0, {clip[0], clip[1], clip[2], clip[3]}});
         open_strip = true;
     }
-    Strip& s = scene.strips.back();
+    Strip& s = scene.strips(list).back();
     if (sprite) {
         // Types 15 and 16: corners A, B, C, D (D without z: on ABC's plane),
         // as a strip A, B, D, C.
@@ -265,7 +269,7 @@ void Decoder::vertex(const uint32_t* w) {
 
 void Decoder::end_list() {
     if (!in_list) return;  // an empty list's end: nothing was opened
-    if (want) unknown(0);
+    if (pending_half) unknown(0);
     scene.lists_ended |= 1u << list;
     raise_event(kListEndEvent[list]);
     in_list = false, have_global = false, open_strip = false, open_modifier = false;
@@ -277,12 +281,12 @@ unsigned g_word_bytes = 0;
 
 void block_write(uint32_t a, const uint8_t* data, unsigned n) {
     if (a >= 0x10800000u || n % 32 || g_word_bytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
-    for (unsigned k = 0; k < n; k += 32) g.take(data + k);
+    g.take(data, n);
 }
 void word_write(uint32_t a, uint32_t v, unsigned n) {
     if (a >= 0x10800000u || n != 4 || (a & 31u) != g_word_bytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     std::memcpy(g_word_block + g_word_bytes, &v, 4);
-    if ((g_word_bytes += 4) == 32) g_word_bytes = 0, g.take(g_word_block);
+    if ((g_word_bytes += 4) == 32) g_word_bytes = 0, g.take(g_word_block, 32);
 }
 
 }  // namespace
@@ -318,7 +322,7 @@ void list_init(uint32_t base) {
         if (b.base == base) b.base = kNoBase;  // overwritten by the scene beginning
     g_building = base;
     g.scene.clear();
-    g.in_list = false, g.have_global = false, g.open_strip = false, g.want = 0, g.open_modifier = false;
+    g.in_list = false, g.have_global = false, g.open_strip = false, g.pending_half = false, g.open_modifier = false;
 }
 
 void feed(const uint8_t* data, unsigned n) { block_write(0x10000000u, data, n); }

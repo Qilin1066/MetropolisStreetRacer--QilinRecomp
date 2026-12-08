@@ -375,10 +375,10 @@ if(QILIN_HOST)
     target_include_directories(qilin_paths_test PRIVATE recomp/runtime)
     target_link_libraries(qilin_paths_test PRIVATE qilin_host qilin_file_store qilin_warnings)
     add_test(NAME qilin_paths_test COMMAND qilin_paths_test)
-    # The texture decoder and the renderer, without the game.
-    add_executable(dreamcast_render_test dreamcast/tests/render_test.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp)
+    # The tile accelerator, texture decoder and renderer, without the game.
+    add_executable(dreamcast_render_test dreamcast/tests/render_test.cpp dreamcast/src/ta.cpp dreamcast/src/pvr.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp)
     target_include_directories(dreamcast_render_test PRIVATE dreamcast/src recomp/runtime)
-    target_link_libraries(dreamcast_render_test PRIVATE qilin_host qilin_file_store qilin_warnings)
+    target_link_libraries(dreamcast_render_test PRIVATE qilin_host qilin_file_store qilin_platform qilin_warnings)
     add_test(NAME dreamcast_render_test COMMAND dreamcast_render_test)
     set_tests_properties(dreamcast_render_test PROPERTIES SKIP_RETURN_CODE 77)
     # The settings file's reader and writer, and the saves' history.
@@ -448,7 +448,7 @@ endif()
 # built without the lifted code too, so CI compiles it ----
 add_library(msr_port STATIC msr/src/onchip.cpp msr/src/bios.cpp msr/src/rtc.cpp msr/src/drive.cpp msr/src/launcher.cpp msr/src/adx.cpp msr/src/romfont.cpp msr/src/console.cpp msr/src/frame_rate.cpp)
 target_include_directories(msr_port PUBLIC msr/src)
-target_link_libraries(msr_port PUBLIC qilin_runtime qilin_disc PRIVATE qilin_warnings)
+target_link_libraries(msr_port PUBLIC qilin_runtime qilin_disc PRIVATE qilin_warnings Threads::Threads)
 target_include_directories(msr_port PRIVATE tools/player-kit/launcher)  # shared JSON parser
 if(QILIN_HOST)
     target_link_libraries(msr_port PUBLIC dreamcast_hw)  # flash memory (the boot ROM's FLASHROM calls)

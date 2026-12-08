@@ -69,7 +69,7 @@ struct GdFile {
 // starts with none open.
 struct GdReader {
     std::ifstream file;
-    std::shared_ptr<GdChd> chd;  // a .chd's: opened at the first read, kept with its last hunk
+    std::shared_ptr<GdChd> chd;  // a .chd's: opened at the first read, with a small hunk cache
     size_t track = SIZE_MAX;  // the open file's track (an index into GdRom::tracks); SIZE_MAX: none
     uint32_t next = 0;        // the sector the file is positioned at
     GdReader() = default;

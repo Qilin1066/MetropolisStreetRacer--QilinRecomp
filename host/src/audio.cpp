@@ -165,12 +165,13 @@ void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
     if (bytes <= 0) return;
     const size_t frames = std::min((static_cast<size_t>(bytes) + 3) / 4,
                                    static_cast<size_t>(std::numeric_limits<int>::max()) / 4);
-    feeding_.resize(frames * 2);
     callbacks_.fetch_add(1, std::memory_order_relaxed);
-    bool ran_dry;
-    const size_t n = queue_.pull(feeding_.data(), frames, ran_dry);
+    bool ran_dry, submitted = true;
+    queue_.drain(frames, ran_dry, [&](const int16_t* samples, size_t count) {
+        if (submitted) submitted = SDL_PutAudioStreamData(stream, samples, static_cast<int>(count * 4));
+    });
     if (ran_dry) empty_.fetch_add(1, std::memory_order_relaxed);
-    if (n && !SDL_PutAudioStreamData(stream, feeding_.data(), static_cast<int>(n * 4))) mark_failed("cannot queue samples");  // (short of it, the device plays silence)
+    if (!submitted) mark_failed("cannot queue samples");
 }
 
 void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {

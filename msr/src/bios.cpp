@@ -171,7 +171,7 @@ Request g_last;
 // call 7 has been asked; 1 between pieces; 2, complete, once no data is left.
 // Abort (call 8) ends it.
 constexpr uint32_t kSectorBytes = transfer::kSectorBytes;
-constexpr uint32_t kReadBatch = 16;
+constexpr uint32_t kReadBatch = Drive::kStreamBatchSectors;
 
 struct Stream {
     uint32_t id = 0;
@@ -183,6 +183,16 @@ struct Stream {
     bool to_report = false;  // opened, or a piece moved, and call 7 not asked since
 };
 Stream g_stream;
+
+void cancel_stream() {
+    g_stream.id = 0;  // a new request overwrites the cursors before using the buffer
+    if (g_drive) g_drive->discard_prefetch();
+}
+
+void hint_stream(uint64_t bytes) {
+    if (bytes) g_drive->prefetch(g_stream.sector, static_cast<uint32_t>(std::min<uint64_t>(kReadBatch, (bytes - 1) / kSectorBytes + 1)));
+}
+
 uint32_t g_next_id = 1;
 // The GD-ROM DMA's end (event 0xA40), raised as the DMA is done. Raising it only marks the
 // event in the system bus's interrupt status (msr/src/main.cpp): the game takes it at its next
@@ -279,9 +289,11 @@ void gd_send_command(rt::Context& c) {
         // A stream the game leaves unfinished (the file system streams ahead, then seeks
         // elsewhere) ends when the next one starts: the drive takes one streaming read at a time,
         // and a new command ends the one in progress. A later call naming the old one stops.
+        cancel_stream();
         g_stream.id = r.id, g_stream.sector = frame - kFrameOffset, g_stream.buffered = 0, g_stream.offset = 0, g_stream.sent = 0;
         g_stream.left = *bytes;
         g_stream.to_report = true;
+        hint_stream(g_stream.left);
         break;
     }
     case kVersion: {
@@ -342,16 +354,19 @@ void gd_dma_transfer(rt::Context& c) {
     while (bytes) {
         if (g_stream.offset == g_stream.buffered) {
             const uint32_t sectors = std::min(kReadBatch, (bytes - 1) / kSectorBytes + 1);
-            if (!g_drive->read_many(g_stream.sector, sectors, g_stream.buffer.data()))
+            uint8_t* const out = g_stream.buffer.data();
+            if (!g_drive->read_prefetched(g_stream.sector, sectors, out) && !g_drive->read_many(g_stream.sector, sectors, out))
                 rt::fatal("GD-ROM: %s", g_drive->error().c_str());
             g_stream.sector += sectors;
             g_stream.buffered = sectors * kSectorBytes;
             g_stream.offset = 0;
+            hint_stream(g_stream.left - g_stream.buffered);
         }
         const uint32_t n = std::min(bytes, g_stream.buffered - g_stream.offset);
         to_guest(c, to, g_stream.buffer.data() + g_stream.offset, n);
         to += n, bytes -= n, g_stream.offset += n, g_stream.left -= n, g_stream.sent += n;
     }
+    if (!g_stream.left) g_drive->discard_prefetch();
     g_dma_end_pending = true;
     deliver_pending(c);
     g_stream.to_report = true;
@@ -371,7 +386,7 @@ void gd_dma_check(rt::Context& c) {
 // Call 8: abandons request r4: a stream ends; anything else is already done.
 void gd_abort(rt::Context& c) {
     deliver_pending(c);
-    if (c.r[4] != 0 && c.r[4] == g_stream.id) g_stream = Stream{};
+    if (c.r[4] != 0 && c.r[4] == g_stream.id) cancel_stream();
     c.r[0] = 0;
 }
 
@@ -451,7 +466,7 @@ void gdrom_call(rt::Context& c) {
     case 6: return gd_dma_transfer(c);
     case 7: return gd_dma_check(c);
     case 8: return gd_abort(c);
-    case 9: deliver_pending(c), g_stream = Stream{}, c.r[0] = 0; return;  // reset: a stream ends
+    case 9: deliver_pending(c), cancel_stream(), c.r[0] = 0; return;  // reset: a stream ends
     default: unknown("GDROM (0x8C0000BC)", c);
     }
 }
@@ -479,7 +494,7 @@ void set_bus_event(void (*raise)(rt::Context& c, uint32_t event)) { g_raise_bus_
 void restart_bios() {
     g_dma_end_unreported = false;
     g_last = Request{};
-    g_stream = Stream{};
+    cancel_stream();
     g_dma_end_pending = false;
 }
 

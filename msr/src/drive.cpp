@@ -4,10 +4,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <condition_variable>
+#include <exception>
 #include <limits>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
+#include <thread>
 
 #include "gdrom.hpp"
 #include "json.hpp"
@@ -19,6 +23,90 @@ namespace {
 
 constexpr uint32_t kHighDensity = 45000;
 constexpr uint32_t kSector = 2048;
+
+// One speculative batch and one staging batch per image. This thread uses
+// a separate disc reader so demand I/O and CD audio never share its files
+// or decompression state. Only submission and completed copies take the lock.
+class ReadAhead {
+public:
+    explicit ReadAhead(const qilin::GdRom& disc)
+        : disc_(disc), cached_(kMaxBytes), staging_(kMaxBytes), thread_([this] { run(); }) {}
+    ~ReadAhead() {
+        {
+            const std::lock_guard held(mutex_);
+            stopping_ = true;
+        }
+        changed_.notify_one();
+        thread_.join();
+    }
+
+    void request(uint32_t sector, uint32_t count) {
+        if (!count) return;
+        const std::lock_guard held(mutex_);
+        // Keep partially consumed windows. Also keep a failed window until
+        // the stream moves past it so speculative errors aren't retried.
+        if (state_ != State::idle && covers(sector, 1)) return;
+        ++generation_;
+        sector_ = sector;
+        count_ = std::min(count, Drive::kStreamBatchSectors);
+        state_ = State::queued;
+        changed_.notify_one();
+    }
+
+    bool copy(uint32_t sector, uint32_t count, uint8_t* out) {
+        if (!count) return false;
+        const std::lock_guard held(mutex_);
+        if (state_ != State::ready || !covers(sector, count)) return false;
+        std::memcpy(out, cached_.data() + size_t{sector - sector_} * kSector, size_t{count} * kSector);
+        return true;
+    }
+
+    void discard() {
+        const std::lock_guard held(mutex_);
+        ++generation_;
+        state_ = State::idle;
+    }
+
+private:
+    static constexpr size_t kMaxBytes = size_t{Drive::kStreamBatchSectors} * kSector;
+    enum class State { idle, queued, reading, ready, failed };
+    qilin::GdRom disc_;
+    std::vector<uint8_t> cached_, staging_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    uint64_t generation_ = 0;
+    uint32_t sector_ = 0, count_ = 0;
+    State state_ = State::idle;
+    bool stopping_ = false;
+    std::thread thread_;
+
+    bool covers(uint32_t sector, uint32_t count) const {
+        return sector >= sector_ && uint64_t{sector - sector_} + count <= count_;
+    }
+
+    void run() {
+        std::unique_lock held(mutex_);
+        for (;;) {
+            changed_.wait(held, [&] { return stopping_ || state_ == State::queued; });
+            if (stopping_) return;
+            const auto generation = generation_;
+            const uint32_t sector = sector_, count = count_;
+            state_ = State::reading;
+            held.unlock();
+            const size_t bytes = size_t{count} * kSector;
+            bool ok = false;
+            try {
+                ok = disc_.read(sector, count, {staging_.data(), bytes}).has_value();
+            } catch (const std::exception&) {
+                // Speculative I/O must not stop normal demand reads.
+            }
+            held.lock();
+            if (generation != generation_) continue;
+            if (ok) cached_.swap(staging_);
+            state_ = ok ? State::ready : State::failed;
+        }
+    }
+};
 
 // ---- the image: the disc reader over the player's dump ----
 class ImageDrive final : public Drive {
@@ -37,8 +125,29 @@ public:
     }
     const qilin::GdRom* image() const override { return &disc_; }
 
+    void prefetch(uint32_t sector, uint32_t count) override {
+        if (!count || read_ahead_unavailable_) return;
+        if (!ahead_) {
+            try {
+                ahead_ = std::make_unique<ReadAhead>(disc_);
+            } catch (const std::exception&) {
+                read_ahead_unavailable_ = true;
+                return;
+            }
+        }
+        ahead_->request(sector, count);
+    }
+    bool read_prefetched(uint32_t sector, uint32_t count, uint8_t* out) override {
+        return ahead_ && ahead_->copy(sector, count, out);
+    }
+    void discard_prefetch() override {
+        if (ahead_) ahead_->discard();
+    }
+
 private:
     qilin::GdRom disc_;
+    std::unique_ptr<ReadAhead> ahead_;
+    bool read_ahead_unavailable_ = false;
 };
 
 // ---- a folder, as an ISO 9660 file system built in memory ----
@@ -109,6 +218,7 @@ public:
             e.sector = next, e.size = static_cast<uint32_t>(sectors * kSector);
             next += static_cast<uint32_t>(sectors);
         }
+        metadata_end_ = next;
         // The files at the sectors the disc has them (disc.json, written by qilin extract): the game
         // reads some by sector numbers of its own, not through the file system (IMAGES/LOADING.TGA
         // at 293133), so a layout of the port's own would hand it the wrong file.
@@ -146,43 +256,40 @@ public:
         return true;
     }
 
-    bool read(uint32_t sector, uint8_t* out) override {
-        std::memset(out, 0, kSector);
-        if (sector < kHighDensity || sector >= end_) return error_ = "sector " + std::to_string(sector) + " isn't on the disc", false;
-        const uint32_t k = sector - kHighDensity;
-        if (k < 16) return std::memcpy(out, ip_.data() + size_t{k} * kSector, kSector), true;
-        if (k == 16) return volume_descriptor(out), true;
-        if (k == 17) return out[0] = 255, std::memcpy(out + 1, "CD001", 5), out[6] = 1, true;
-        if (k >= 18 && k < 18 + 2 * path_sectors_) {
-            const bool big = k >= 18 + path_sectors_;
-            const auto& table = big ? path_m_ : path_l_;
-            const size_t offset = size_t(k - 18 - (big ? path_sectors_ : 0)) * kSector;
-            std::memcpy(out, table.data() + offset, std::min<size_t>(kSector, table.size() - offset));
-            return true;
+    bool read(uint32_t sector, uint8_t* out) override { return read_many(sector, 1, out); }
+
+    bool read_many(uint32_t sector, uint32_t count, uint8_t* out) override {
+        if (!count) return true;
+        if (sector < kHighDensity || sector >= end_) return missing_sector(sector);
+        if (count > end_ - sector) return missing_sector(end_);
+        while (count && sector < metadata_end_) {
+            read_metadata(sector, out);
+            ++sector;
+            --count;
+            out += kSector;
         }
-        for (size_t d : dirs_) {
-            const Entry& e = entries_[d];
-            if (sector >= e.sector && sector < e.sector + e.size / kSector) return directory(e, sector - e.sector, out), true;
+        while (count) {
+            const auto after = files_.upper_bound(sector);
+            uint32_t run = after == files_.end() ? count : std::min(count, after->first - sector);
+            const Entry* file = nullptr;
+            uint64_t offset = 0;
+            if (after != files_.begin()) {
+                const Entry& candidate = entries_[std::prev(after)->second];
+                offset = uint64_t(sector - candidate.sector) * kSector;
+                if (offset < candidate.size) {
+                    file = &candidate;
+                    const uint64_t available = candidate.size - offset;
+                    run = std::min(run, static_cast<uint32_t>((available + kSector - 1) / kSector));
+                }
+            }
+            const size_t output = size_t{run} * kSector;
+            const size_t payload = file ? static_cast<size_t>(std::min<uint64_t>(file->size - offset, output)) : 0;
+            if (file && !read_file_run(*file, offset, out, payload)) return false;
+            if (payload < output) std::memset(out + payload, 0, output - payload);
+            sector += run;
+            count -= run;
+            out += output;
         }
-        auto it = files_.upper_bound(sector);
-        if (it == files_.begin()) return true;  // between structures: zeros
-        const Entry& f = entries_[std::prev(it)->second];
-        const uint64_t offset = uint64_t(sector - f.sector) * kSector;
-        if (offset >= f.size) return true;
-        // The file read last stays open, positioned after it: the drive reads a file's sectors
-        // one after another, so that is one open and no seeks for the run.
-        if (&f != open_entry_) {
-            open_ = std::ifstream(f.path, std::ios::binary);
-            open_entry_ = &f, open_at_ = UINT64_MAX;
-        }
-        if (open_at_ != offset) open_.clear(), open_.seekg(static_cast<std::streamoff>(offset));
-        const uint64_t n = std::min<uint64_t>(kSector, f.size - offset);
-        open_.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(n));
-        if (!open_) {
-            open_ = std::ifstream(), open_entry_ = nullptr;
-            return error_ = "cannot read " + qilin::utf8_path(f.path), false;
-        }
-        open_at_ = offset + n;
         return true;
     }
 
@@ -193,6 +300,50 @@ public:
     }
 
 private:
+    bool missing_sector(uint32_t sector) {
+        error_ = "sector " + std::to_string(sector) + " isn't on the disc";
+        return false;
+    }
+
+    void read_metadata(uint32_t sector, uint8_t* out) const {
+        std::memset(out, 0, kSector);
+        const uint32_t k = sector - kHighDensity;
+        if (k < 16) { std::memcpy(out, ip_.data() + size_t{k} * kSector, kSector); return; }
+        if (k == 16) { volume_descriptor(out); return; }
+        if (k == 17) { out[0] = 255, std::memcpy(out + 1, "CD001", 5), out[6] = 1; return; }
+        if (k >= 18 && k < 18 + 2 * path_sectors_) {
+            const bool big = k >= 18 + path_sectors_;
+            const auto& table = big ? path_m_ : path_l_;
+            const size_t offset = size_t(k - 18 - (big ? path_sectors_ : 0)) * kSector;
+            std::memcpy(out, table.data() + offset, std::min<size_t>(kSector, table.size() - offset));
+            return;
+        }
+        for (size_t d : dirs_) {
+            const Entry& e = entries_[d];
+            if (sector >= e.sector && sector < e.sector + e.size / kSector) {
+                directory(e, sector - e.sector, out);
+                return;
+            }
+        }
+    }
+
+    bool read_file_run(const Entry& f, uint64_t offset, uint8_t* out, size_t n) {
+        // The file read last stays open, positioned after it: the drive reads a file's sectors
+        // one after another, so that is one open and no seeks for the run.
+        if (&f != open_entry_) {
+            open_ = std::ifstream(f.path, std::ios::binary);
+            open_entry_ = &f, open_at_ = UINT64_MAX;
+        }
+        if (open_at_ != offset) open_.clear(), open_.seekg(static_cast<std::streamoff>(offset));
+        open_.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(n));
+        if (!open_) {
+            open_ = std::ifstream(), open_entry_ = nullptr;
+            return error_ = "cannot read " + qilin::utf8_path(f.path), false;
+        }
+        open_at_ = offset + n;
+        return true;
+    }
+
     static std::string upper(std::string t) {
         for (char& ch : t)
             if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
@@ -353,7 +504,7 @@ private:
     std::vector<size_t> dirs_;
     std::vector<uint8_t> path_l_, path_m_;
     std::map<uint32_t, size_t> files_;  // first sector -> entry
-    uint32_t end_ = 0, path_sectors_ = 1;
+    uint32_t end_ = 0, metadata_end_ = 0, path_sectors_ = 1;
     std::ifstream open_;                  // the file read last (read)
     const Entry* open_entry_ = nullptr;   // its entry
     uint64_t open_at_ = 0;                // where it is positioned

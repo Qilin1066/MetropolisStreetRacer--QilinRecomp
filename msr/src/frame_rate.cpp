@@ -548,11 +548,14 @@ constexpr std::array<SceneryTask, 12> kScenery{{
 struct Scenery {  // a task's state, kScenery's in order
     uint64_t steps = 0;
     Fields before, after;
+    std::vector<uint32_t> was;
+    std::vector<size_t> order;
     struct Pair {
-        uint32_t at, from, to;  // `from`, `to` its value before and after the step (bits)
-        float loop;
+        uint32_t at, to;  // the address and true value after the step
+        float start, delta, loop;
     };
     std::vector<Pair> pairs;
+    bool moved = false;
 };
 std::array<Scenery, kScenery.size()> g_scenery;
 // The task's entry (the runner's r14) names its frame function.
@@ -564,30 +567,6 @@ const SceneryTask* scenery_of(rt::Context& c, Scenery*& state) {
     return nullptr;
 }
 
-// One of the task's steps, its fields' values before and after paired.
-void scenery_step(const SceneryTask& task, Scenery& t, rt::Context& c, rt::Body body) {
-    t.before.clear(), t.after.clear(), t.pairs.clear();
-    task.list(t.before, t.steps);
-    std::vector<uint32_t> was(t.before.size());
-    for (size_t i = 0; i < t.before.size(); ++i) was[i] = rt::ld32(t.before[i].at);
-    at_game_rate(c, body);
-    ++t.steps;
-    task.list(t.after, t.steps);
-    // The fields before the step, by address (objects come and go between the two lists).
-    std::vector<uint32_t> order(t.before.size());
-    for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return t.before[a].at < t.before[b].at; });
-    for (const Field& f : t.after) {
-        const auto it = std::lower_bound(order.begin(), order.end(), f.at, [&](uint32_t i, uint32_t at) { return t.before[i].at < at; });
-        if (it == order.end() || t.before[*it].at != f.at) continue;
-        const size_t k = *it;
-        const uint32_t from = was[k], to = rt::ld32(f.at);
-        if (from == to || t.before[k].key != f.key) continue;
-        if (f.forward && rt::f32(to) < rt::f32(from)) continue;
-        t.pairs.push_back({f.at, from, to, f.loop});
-    }
-}
-
 // A value that can be a field: zero, or a finite float neither tiny nor huge. A field listed wrong
 // (an integer or an address where a float was read from the code) is shown as it is: an address's
 // bits are a float of about 1e-31, an integer's below 1e-38.
@@ -597,25 +576,74 @@ bool blendable(uint32_t bits) {
     return std::isfinite(v) && v > 1e-20f && v < 1e9f;
 }
 
+// One of the task's steps, its fields' values before and after paired.
+void scenery_step(const SceneryTask& task, Scenery& t, rt::Context& c, rt::Body body) {
+    t.before.clear(), t.after.clear(), t.pairs.clear();
+    t.moved = false;
+    task.list(t.before, t.steps);
+    t.was.resize(t.before.size());
+    bool ordered = true;
+    for (size_t i = 0; i < t.before.size(); ++i) {
+        t.was[i] = rt::ld32(t.before[i].at);
+        if (i != 0 && t.before[i - 1].at >= t.before[i].at) ordered = false;
+    }
+
+    at_game_rate(c, body);
+    ++t.steps;
+    task.list(t.after, t.steps);
+    if (t.before.empty() || t.after.empty()) return;
+
+    const auto pair = [&](const Field& f, size_t i) {
+        if (t.before[i].key != f.key) return;
+        const uint32_t from = t.was[i], to = rt::ld32(f.at);
+        if (from == to) return;
+        const float a = rt::f32(from), b = rt::f32(to);
+        if (f.forward && b < a) return;
+        t.moved = true;  // the birds' wing animation uses this even for a field we cannot blend
+        if (!blendable(from) || !blendable(to)) return;
+        float delta = b - a;
+        if (f.loop > 0.0f) {
+            if (delta > 0.5f * f.loop) delta -= f.loop;
+            if (delta < -0.5f * f.loop) delta += f.loop;
+        }
+        t.pairs.push_back({f.at, to, a, delta, f.loop});
+    };
+
+    // Most pools already emit addresses in order. Advance through both lists once, including
+    // when objects appear or disappear. Keep the original lookup for aliased or unordered fields.
+    if (ordered && std::is_sorted(t.after.begin(), t.after.end(), [](const Field& a, const Field& b) { return a.at < b.at; })) {
+        size_t i = 0;
+        for (const Field& f : t.after) {
+            while (i < t.before.size() && t.before[i].at < f.at) ++i;
+            if (i == t.before.size()) break;
+            if (t.before[i].at == f.at) pair(f, i);
+        }
+        return;
+    }
+    t.order.resize(t.before.size());
+    for (size_t i = 0; i < t.order.size(); ++i) t.order[i] = i;
+    std::sort(t.order.begin(), t.order.end(), [&](size_t a, size_t b) { return t.before[a].at < t.before[b].at; });
+    for (const Field& f : t.after) {
+        const auto it = std::lower_bound(t.order.begin(), t.order.end(), f.at, [&](size_t i, uint32_t at) { return t.before[i].at < at; });
+        if (it != t.order.end() && t.before[*it].at == f.at) pair(f, *it);
+    }
+}
+
 // After the game's tasks: each field `t` of the way through its last step.
 void show_scenery(double t) {
     const float f = static_cast<float>(std::clamp(t, 0.0, 1.0));
     for (const Scenery& task : g_scenery)
         for (const Scenery::Pair& p : task.pairs) {
             if (rt::ld32(p.at) != p.to) continue;  // changed since: that's its value
-            const float a = rt::f32(p.from), b = rt::f32(p.to);
-            if (!blendable(p.from) || !blendable(p.to)) continue;
-            float step = b - a;
-            if (p.loop > 0.0f) {  // round the loop the short way, the result back inside it
-                if (step > 0.5f * p.loop) step -= p.loop;
-                if (step < -0.5f * p.loop) step += p.loop;
-            }
-            float v = a + step * f;
+            float v = p.start + p.delta * f;
             if (p.loop > 0.0f) {
                 if (v >= p.loop) v -= p.loop;
                 if (v < 0.0f) v += p.loop;
             }
-            show_word(p.at, rt::b32(v));
+            const uint32_t value = rt::b32(v);
+            if (value == p.to) continue;
+            g_shown.push_back({p.at, p.to, value});
+            rt::st32(p.at, value);
         }
 }
 
@@ -692,7 +720,7 @@ void birds_draw(rt::Context& c, rt::Body body) {
     static_assert(kScenery[8].frame == 0x8C03ECDCu, "kScenery[8] is BIRDS");
     const Scenery& state = g_scenery[8];  // kScenery[8]: BIRDS
     const double t = shown();
-    if (rt::g_frame_share >= 1.0 || state.pairs.empty() || t >= 1.0) return body(c);
+    if (rt::g_frame_share >= 1.0 || !state.moved || t >= 1.0) return body(c);
     uint32_t table[10];
     for (unsigned k = 0; k < 10; ++k) {
         table[k] = rt::ld32(kWingTable + 4 * k);
@@ -803,7 +831,11 @@ void rain_draw(rt::Context& c, rt::Body body) {
 // At the game's own rate (the menus, between races, the choice set back): nothing of the last
 // race's steps is shown again.
 void forget_between_steps() {
-    for (Scenery& t : g_scenery) t.pairs.clear(), t.steps = 0;
+    for (Scenery& t : g_scenery) {
+        t.pairs.clear();
+        t.moved = false;
+        t.steps = 0;
+    }
     g_fades.clear();
     for (RainCamera& r : g_rain) r.step = UINT64_MAX;
     for (IntroCamera& i : g_intros) i.have = false;

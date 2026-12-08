@@ -176,10 +176,18 @@ struct Display::Impl {
     std::vector<VkImage> swap_images;
     std::vector<VkImageView> swap_views;
     std::vector<VkSemaphore> rendered;  // one per swapchain image
-    VkSemaphore acquired = VK_NULL_HANDLE;
-    VkFence done = VK_NULL_HANDLE;
+    struct Submission {
+        VkSemaphore acquired = VK_NULL_HANDLE;
+        VkFence done = VK_NULL_HANDLE;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+    };
+    static constexpr unsigned kSubmissionCount = 2;
+    Submission submissions[kSubmissionCount];
+    unsigned next_submission = 0;
     VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
+
+    Submission& latest_submission() { return submissions[next_submission ^ 1u]; }
     Buffer staging;
     Image frame;      // the uploaded frame
     Image target;     // headless: what's presented
@@ -296,7 +304,6 @@ struct Display::Impl {
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkDescriptorPool dpool = VK_NULL_HANDLE;
-    VkDescriptorSet set = VK_NULL_HANDLE;
     VkSampler linear = VK_NULL_HANDLE, nearest = VK_NULL_HANDLE;
     VkFormat pipeline_format = VK_FORMAT_UNDEFINED;
     VkPipeline pipelines[2] = {};  // by Look
@@ -361,9 +368,9 @@ struct Display::Impl {
         pli.pushConstantRangeCount = 1;
         pli.pPushConstantRanges = &pr;
         check(vkCreatePipelineLayout(gpu.device, &pli, nullptr, &layout), "vkCreatePipelineLayout");
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSubmissionCount};
         VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dpi.maxSets = 1;
+        dpi.maxSets = kSubmissionCount;
         dpi.poolSizeCount = 1;
         dpi.pPoolSizes = &size;
         check(vkCreateDescriptorPool(gpu.device, &dpi, nullptr, &dpool), "vkCreateDescriptorPool");
@@ -371,7 +378,8 @@ struct Display::Impl {
         ai.descriptorPool = dpool;
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &set_layout;
-        check(vkAllocateDescriptorSets(gpu.device, &ai, &set), "vkAllocateDescriptorSets");
+        for (Submission& slot : submissions)
+            check(vkAllocateDescriptorSets(gpu.device, &ai, &slot.set), "vkAllocateDescriptorSets");
         VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
         sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -787,7 +795,7 @@ struct Display::Impl {
         vkUpdateDescriptorSets(gpu.device, n, w, 0, nullptr);
     }
 
-    // The display fence protects all effect images. Keep completed passes
+    // The latest submission's fence protects all effect images. Keep completed passes
     // for this source revision, including across swapchain rebuilds.
     Effects prepare_fx(const FxSource& source, VkExtent2D shown) {
         if (source.revision == 0 || source != fx_source) {
@@ -836,7 +844,7 @@ struct Display::Impl {
     }
 
     // The effects' commands, with the picture (sw x sh) ready to sample.
-    void record_fx(const Effects& fx) {
+    void record_fx(VkCommandBuffer cmd, const Effects& fx) {
         const uint32_t sw = fx.width, sh = fx.height;
         if (fx.smaa) {
             const float metrics[4] = {1.0f / float(sw), 1.0f / float(sh), float(sw), float(sh)};
@@ -913,8 +921,9 @@ struct Display::Impl {
 
     // Record: the source ready to sample (uploading the frame if it's ours),
     // then the drawing into dst, left in final_layout.
-    void record(VkImage dst, VkImageView dst_view, VkExtent2D dst_size, VkImageLayout final_layout, float aspect, uint32_t lines,
-                VkImage src, bool upload, const Effects& fx) {
+    void record(const Submission& slot, VkImage dst, VkImageView dst_view, VkExtent2D dst_size, VkImageLayout final_layout,
+                float aspect, uint32_t lines, VkImage src, bool upload, const Effects& fx) {
+        const VkCommandBuffer cmd = slot.cmd;
         if (upload) {
             transition(cmd, frame.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             VkBufferImageCopy region{};
@@ -925,7 +934,7 @@ struct Display::Impl {
         } else if (src && fx.sample_source) {
             transition(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
-        record_fx(fx);
+        record_fx(cmd, fx);
         transition(cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         color.imageView = dst_view;
@@ -946,7 +955,7 @@ struct Display::Impl {
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &whole);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[picture.look == Look::crt ? 1 : 0]);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &slot.set, 0, nullptr);
         const Push p{{lines ? float(std::lround(lines * aspect)) : pic_w, lines ? float(lines) : pic_h}, picture.scanlines, picture.mask};
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -1024,12 +1033,14 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
     cai.commandPool = d.pool;
     cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cai.commandBufferCount = 1;
-    check(vkAllocateCommandBuffers(d.gpu.device, &cai, &d.cmd), "vkAllocateCommandBuffers");
     VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    check(vkCreateSemaphore(d.gpu.device, &si, nullptr, &d.acquired), "vkCreateSemaphore");
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-    check(vkCreateFence(d.gpu.device, &fi, nullptr, &d.done), "vkCreateFence");
+    for (Impl::Submission& slot : d.submissions) {
+        check(vkAllocateCommandBuffers(d.gpu.device, &cai, &slot.cmd), "vkAllocateCommandBuffers");
+        if (d.window) check(vkCreateSemaphore(d.gpu.device, &si, nullptr, &slot.acquired), "vkCreateSemaphore");
+        check(vkCreateFence(d.gpu.device, &fi, nullptr, &slot.done), "vkCreateFence");
+    }
     if (d.window && options.fullscreen) set_fullscreen(true);  // created borderless: now the mode that shows frames evenly
 }
 
@@ -1049,8 +1060,10 @@ Display::~Display() {
         vkDestroyDescriptorSetLayout(d.gpu.device, d.set_layout, nullptr);
         for (VkShaderModule m : {d.vert, d.plain, d.crt}) vkDestroyShaderModule(d.gpu.device, m, nullptr);
         for (VkSemaphore s : d.rendered) vkDestroySemaphore(d.gpu.device, s, nullptr);
-        vkDestroySemaphore(d.gpu.device, d.acquired, nullptr);
-        vkDestroyFence(d.gpu.device, d.done, nullptr);
+        for (const Impl::Submission& slot : d.submissions) {
+            if (slot.acquired) vkDestroySemaphore(d.gpu.device, slot.acquired, nullptr);
+            vkDestroyFence(d.gpu.device, slot.done, nullptr);
+        }
         vkDestroyCommandPool(d.gpu.device, d.pool, nullptr);
         d.destroy_views();
         if (d.swapchain) vkDestroySwapchainKHR(d.gpu.device, d.swapchain, nullptr);
@@ -1276,6 +1289,7 @@ void Display::rumble(unsigned player, float strength) {
 bool Display::Impl::show(VkImage src, VkImageView view, uint32_t sw, uint32_t sh, float aspect, uint32_t lines, const uint8_t* rgba,
                          uint64_t source_revision) {
     Impl& d = *this;
+    Submission& slot = d.submissions[d.next_submission];
     VkImage dst;
     VkImageView dst_view;
     VkExtent2D dst_size;
@@ -1297,9 +1311,13 @@ bool Display::Impl::show(VkImage src, VkImageView view, uint32_t sw, uint32_t sh
         const auto record_wait = [&] {
             d.present_stats.wait_ms += std::chrono::duration<double, std::milli>(PresentClock::now() - started).count();
         };
-        // The fence covers the acquire semaphore too. On timeout keep all
-        // submission resources intact and let the caller retry the latest picture.
-        const VkResult fence = vkWaitForFences(d.gpu.device, 1, &d.done, VK_TRUE, remaining_ns(deadline));
+        // Direct GPU frames can reuse the older slot. CPU uploads and
+        // effects use shared storage, so wait for the latest submission.
+        // Without present-wait, keep one submission in low-latency FIFO.
+        const bool overlap = src && !d.picture.smaa && !d.picture.fsr &&
+                             (!d.vsync_built || !d.low_latency_built || d.gpu.present_wait);
+        const VkFence ready = overlap ? slot.done : d.latest_submission().done;
+        const VkResult fence = vkWaitForFences(d.gpu.device, 1, &ready, VK_TRUE, remaining_ns(deadline));
         if (fence == VK_TIMEOUT) {
             record_wait();
             ++d.present_stats.gpu_timeouts;
@@ -1319,7 +1337,7 @@ bool Display::Impl::show(VkImage src, VkImageView view, uint32_t sw, uint32_t sh
             }
         }
         const VkResult r = vkAcquireNextImageKHR(d.gpu.device, d.swapchain, remaining_ns(deadline),
-                                               d.acquired, VK_NULL_HANDLE, &index);
+                                               slot.acquired, VK_NULL_HANDLE, &index);
         record_wait();
         if (r == VK_TIMEOUT || r == VK_NOT_READY) {
             ++d.present_stats.acquire_timeouts;
@@ -1330,7 +1348,7 @@ bool Display::Impl::show(VkImage src, VkImageView view, uint32_t sw, uint32_t sh
         dst_view = d.swap_views[index];
         dst_size = d.extent;
     } else {
-        check(vkWaitForFences(d.gpu.device, 1, &d.done, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        check(vkWaitForFences(d.gpu.device, 1, &d.latest_submission().done, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         dst = d.target.image;
         dst_view = d.target.view;
         dst_size = {d.target.width, d.target.height};
@@ -1358,25 +1376,25 @@ bool Display::Impl::show(VkImage src, VkImageView view, uint32_t sw, uint32_t sh
     VkDescriptorImageInfo ii{d.picture.smooth || d.picture.look == Look::crt || fx.use_fsr ? d.linear : d.nearest, fx.view,
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    wr.dstSet = d.set;
+    wr.dstSet = slot.set;
     wr.descriptorCount = 1;
     wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     wr.pImageInfo = &ii;
     vkUpdateDescriptorSets(d.gpu.device, 1, &wr, 0, nullptr);
 
-    check(vkResetFences(d.gpu.device, 1, &d.done), "vkResetFences");
-    check(vkResetCommandBuffer(d.cmd, 0), "vkResetCommandBuffer");
+    check(vkResetFences(d.gpu.device, 1, &slot.done), "vkResetFences");
+    check(vkResetCommandBuffer(slot.cmd, 0), "vkResetCommandBuffer");
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    check(vkBeginCommandBuffer(d.cmd, &bi), "vkBeginCommandBuffer");
-    d.record(dst, dst_view, dst_size, d.window ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspect,
+    check(vkBeginCommandBuffer(slot.cmd, &bi), "vkBeginCommandBuffer");
+    d.record(slot, dst, dst_view, dst_size, d.window ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspect,
              lines, src, rgba != nullptr, fx);
-    check(vkEndCommandBuffer(d.cmd), "vkEndCommandBuffer");
+    check(vkEndCommandBuffer(slot.cmd), "vkEndCommandBuffer");
 
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-    cbi.commandBuffer = d.cmd;
+    cbi.commandBuffer = slot.cmd;
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    wait.semaphore = d.acquired;
+    wait.semaphore = slot.acquired;
     wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.commandBufferInfoCount = 1;
@@ -1389,7 +1407,8 @@ bool Display::Impl::show(VkImage src, VkImageView view, uint32_t sw, uint32_t sh
         si.signalSemaphoreInfoCount = 1;
         si.pSignalSemaphoreInfos = &signal;
     }
-    check(vkQueueSubmit2(d.gpu.queue, 1, &si, d.done), "vkQueueSubmit2");
+    check(vkQueueSubmit2(d.gpu.queue, 1, &si, slot.done), "vkQueueSubmit2");
+    d.next_submission ^= 1u;
     d.present_stats.uploads += rgba != nullptr;
     d.present_stats.smaa_passes += fx.smaa ? 3u : 0u;
     d.present_stats.fsr_passes += uint32_t(fx.easu) + uint32_t(fx.rcas);
@@ -1454,24 +1473,25 @@ Gpu& Display::gpu() { return impl_->gpu; }
 std::vector<uint8_t> Display::read_back() {
     Impl& d = *impl_;
     if (d.window) die("read_back is for headless displays");
-    check(vkWaitForFences(d.gpu.device, 1, &d.done, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    const Impl::Submission& slot = d.latest_submission();
+    check(vkWaitForFences(d.gpu.device, 1, &slot.done, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     Buffer out = Buffer::host_visible(d.gpu, VkDeviceSize{d.target.width} * d.target.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    check(vkResetFences(d.gpu.device, 1, &d.done), "vkResetFences");
-    check(vkResetCommandBuffer(d.cmd, 0), "vkResetCommandBuffer");
+    check(vkResetFences(d.gpu.device, 1, &slot.done), "vkResetFences");
+    check(vkResetCommandBuffer(slot.cmd, 0), "vkResetCommandBuffer");
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    check(vkBeginCommandBuffer(d.cmd, &bi), "vkBeginCommandBuffer");
+    check(vkBeginCommandBuffer(slot.cmd, &bi), "vkBeginCommandBuffer");
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.imageExtent = {d.target.width, d.target.height, 1};
-    vkCmdCopyImageToBuffer(d.cmd, d.target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out.buffer, 1, &region);
-    check(vkEndCommandBuffer(d.cmd), "vkEndCommandBuffer");
+    vkCmdCopyImageToBuffer(slot.cmd, d.target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out.buffer, 1, &region);
+    check(vkEndCommandBuffer(slot.cmd), "vkEndCommandBuffer");
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-    cbi.commandBuffer = d.cmd;
+    cbi.commandBuffer = slot.cmd;
     VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cbi;
-    check(vkQueueSubmit2(d.gpu.queue, 1, &si, d.done), "vkQueueSubmit2");
-    check(vkWaitForFences(d.gpu.device, 1, &d.done, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    check(vkQueueSubmit2(d.gpu.queue, 1, &si, slot.done), "vkQueueSubmit2");
+    check(vkWaitForFences(d.gpu.device, 1, &slot.done, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     const auto* p = static_cast<const uint8_t*>(out.mapped);
     std::vector<uint8_t> pixels(p, p + out.size);
     out.destroy(d.gpu);

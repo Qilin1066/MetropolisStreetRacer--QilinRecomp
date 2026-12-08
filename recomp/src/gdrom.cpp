@@ -1,6 +1,8 @@
 #include "gdrom.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -20,7 +22,7 @@ namespace qilin {
 
 namespace {
 
-constexpr uint32_t kRawSector = 2352;
+constexpr uint32_t kRawSector = 2352, kChdFrameBytes = kRawSector + 96;
 constexpr uint32_t kRawHeader = 16;  // sync (12), address (3), mode (1)
 constexpr uint32_t kIsoFirstDescriptor = 16;
 constexpr size_t kMaxFiles = 100000;
@@ -223,8 +225,15 @@ struct GdChd {
     std::FILE* stdio = nullptr;
     chd_file* chd = nullptr;
     uint32_t hunk_bytes = 0, unit_bytes = 0, hunks = 0, frames_per_hunk = 0;
-    std::vector<uint8_t> hunk;
-    uint32_t hunk_no = UINT32_MAX;
+    struct CachedHunk {
+        std::vector<uint8_t> bytes;
+        uint32_t number = UINT32_MAX;
+        uint64_t last_use = 0;
+    };
+    static constexpr uint32_t kMaxCachedHunks = 4, kCacheBytes = 4u << 20;
+    std::array<CachedHunk, kMaxCachedHunks> cache;
+    uint32_t cache_slots = 1;
+    uint64_t access = 0;
 
     GdChd() = default;
     GdChd(const GdChd&) = delete;
@@ -247,24 +256,46 @@ struct GdChd {
         const chd_header* h = chd_get_header(chd);
         hunk_bytes = h->hunkbytes, unit_bytes = h->unitbytes, hunks = h->totalhunks;
         // A CD's units are frames: a sector's 2352 bytes and 96 of subcode.
-        if (unit_bytes != kRawSector + 96 || hunk_bytes == 0 || hunk_bytes % unit_bytes)
+        if (unit_bytes != kChdFrameBytes || hunk_bytes == 0 || hunk_bytes % unit_bytes)
             return fail(name + ": not a CD or GD-ROM image (its units are " + std::to_string(unit_bytes) + " bytes, not 2448)");
         frames_per_hunk = hunk_bytes / unit_bytes;
-        hunk.resize(hunk_bytes);
+        // Allow one oversized hunk if the image requires it. Normal CD
+        // hunks fit several entries in the reader's cache budget.
+        cache_slots = std::clamp(kCacheBytes / hunk_bytes, 1u, kMaxCachedHunks);
         return {};
     }
 
-    // Frame `frame`'s first `bytes` bytes into `out`.
-    std::expected<void, std::string> read_frame(uint64_t frame, uint8_t* out, uint32_t bytes) {
-        const uint64_t h = frame / frames_per_hunk;
-        if (h >= hunks) return fail("frame " + std::to_string(frame) + " lies beyond the CHD's end");
-        if (h != hunk_no) {
-            hunk_no = UINT32_MAX;
-            if (const chd_error e = chd_read(chd, static_cast<uint32_t>(h), hunk.data()); e != CHDERR_NONE)
-                return fail("cannot read hunk " + std::to_string(h) + " of the CHD: " + chd_error_string(e));
-            hunk_no = static_cast<uint32_t>(h);
+    // The contiguous frames from this hunk. The view is valid until the
+    // next read, so callers can consume it without an intermediate copy.
+    std::expected<std::span<const uint8_t>, std::string> frames(uint64_t frame, uint32_t limit) {
+        const uint64_t number = frame / frames_per_hunk;
+        if (number >= hunks) return fail("frame " + std::to_string(frame) + " lies beyond the CHD's end");
+        CachedHunk* entry = &cache[0];
+        for (uint32_t i = 0; i < cache_slots; ++i) {
+            CachedHunk& candidate = cache[i];
+            if (candidate.number == number) {
+                entry = &candidate;
+                break;
+            }
+            if (candidate.last_use < entry->last_use) entry = &candidate;
         }
-        std::memcpy(out, hunk.data() + (frame % frames_per_hunk) * unit_bytes, bytes);
+        if (entry->number != number) {
+            entry->number = UINT32_MAX;
+            entry->bytes.resize(hunk_bytes);
+            if (const chd_error e = chd_read(chd, static_cast<uint32_t>(number), entry->bytes.data()); e != CHDERR_NONE)
+                return fail("cannot read hunk " + std::to_string(number) + " of the CHD: " + chd_error_string(e));
+            entry->number = static_cast<uint32_t>(number);
+        }
+        entry->last_use = ++access;
+        const auto first = static_cast<uint32_t>(frame % frames_per_hunk);
+        const uint32_t count = std::min(limit, frames_per_hunk - first);
+        return std::span<const uint8_t>(entry->bytes.data() + first * unit_bytes, count * unit_bytes);
+    }
+
+    std::expected<void, std::string> read_frame(uint64_t frame, uint8_t* out, uint32_t bytes) {
+        const auto source = frames(frame, 1);
+        if (!source) return std::unexpected(source.error());
+        std::memcpy(out, source->data(), bytes);
         return {};
     }
 };
@@ -563,43 +594,47 @@ std::expected<void, std::string> read_file_sectors(const GdRom& disc, GdReader& 
     return {};
 }
 
-// Sector s as stored (its track's sector_size bytes) into out, from where seek put r.
-std::expected<void, std::string> read_stored(const GdRom& disc, GdReader& r, uint32_t s, uint8_t* out) {
-    const GdTrack& t = disc.tracks[r.track];
-    if (r.chd) {
-        if (auto ok = r.chd->read_frame(uint64_t{t.chd_frame} + (s - t.start), out, t.sector_size); !ok) {
-            r.close();
-            return fail("sector " + std::to_string(s) + ": " + ok.error());
-        }
-        return {};
-    }
-    return read_file_sectors(disc, r, s, 1, out);
-}
 }  // namespace
 
 std::expected<std::vector<int16_t>, std::string> GdRom::read_audio(uint32_t sector, uint32_t count) const {
     // Validate the whole request before reserving samples: guest counts can be malformed.
     if (auto range = check_range(*this, sector, count, false); !range) return std::unexpected(range.error());
-    std::vector<int16_t> out;
-    out.reserve(size_t{count} * (kRawSector / 2));
-    uint8_t raw[kRawSector];
-    for (uint32_t n = 0; n < count; ++n, ++sector) {
-        switch (seek(*this, audio_, sector, false)) {
+    constexpr uint32_t kSamples = kRawSector / sizeof(int16_t);
+    std::vector<int16_t> out(size_t{count} * kSamples);
+    for (uint32_t i = 0; i < count;) {
+        const uint32_t sector_at = sector + i;
+        switch (seek(*this, audio_, sector_at, false)) {
         case Seek::ok: break;
-        case Seek::nowhere: return fail("sector " + std::to_string(sector) + " is not on the disc");
-        case Seek::wrong_kind: return fail("sector " + std::to_string(sector) + " is in data track " + std::to_string(track_number(tracks, sector)));
+        case Seek::nowhere: return fail("sector " + std::to_string(sector_at) + " is not on the disc");
+        case Seek::wrong_kind: return fail("sector " + std::to_string(sector_at) + " is in data track " + std::to_string(track_number(tracks, sector_at)));
         case Seek::cannot_open: {
             const std::string file = chd.empty() ? utf8_path(tracks[audio_.track].file) : utf8_path(chd);
             audio_.close();
             return fail("cannot open " + file);
         }
         }
-        const bool swapped = tracks[audio_.track].swapped;
-        if (auto ok = read_stored(*this, audio_, sector, raw); !ok) return std::unexpected(ok.error());
-        if (swapped)
-            for (uint32_t k = 0; k < kRawSector; k += 2) out.push_back(static_cast<int16_t>(raw[k] << 8 | raw[k + 1]));
-        else
-            for (uint32_t k = 0; k < kRawSector; k += 2) out.push_back(static_cast<int16_t>(raw[k] | raw[k + 1] << 8));
+        const GdTrack& track = tracks[audio_.track];
+        if (track.sector_size != kRawSector) return fail("invalid CD audio sector size");
+        uint32_t run = std::min(count - i, track.end() - sector_at);
+        int16_t* dest = out.data() + size_t{i} * kSamples;
+        if (audio_.chd) {
+            const auto cached = audio_.chd->frames(uint64_t{track.chd_frame} + (sector_at - track.start), run);
+            if (!cached) {
+                audio_.close();
+                return fail("sector " + std::to_string(sector_at) + ": " + cached.error());
+            }
+            run = static_cast<uint32_t>(cached->size() / kChdFrameBytes);
+            for (uint32_t k = 0; k < run; ++k)
+                std::memcpy(dest + size_t{k} * kSamples, cached->data() + size_t{k} * kChdFrameBytes, kRawSector);
+        } else {
+            auto ok = read_file_sectors(*this, audio_, sector_at, run, reinterpret_cast<uint8_t*>(dest));
+            if (!ok) return std::unexpected(ok.error());
+        }
+        if (track.swapped != (std::endian::native == std::endian::big)) {
+            const size_t samples = size_t{run} * kSamples;
+            for (size_t k = 0; k < samples; ++k) dest[k] = std::byteswap(dest[k]);
+        }
+        i += run;
     }
     return out;
 }
@@ -625,25 +660,42 @@ std::expected<void, std::string> GdRom::read(uint32_t sector, uint32_t count, st
         }
         const GdTrack& track = tracks[data_.track];
         uint8_t* dest = out.data() + size_t(i) * kSectorData;
-        // CHD's reader already caches an entire hunk. For track files,
-        // read contiguous sectors in one call and keep raw validation per sector.
-        uint32_t run = data_.chd ? 1u : std::min(count - i, track.end() - s);
-        if (track.sector_size != kSectorData) run = std::min(run, kRawBatch);
-        uint8_t* const stored = track.sector_size == kSectorData ? dest : raw;
-        const auto ok = data_.chd ? read_stored(*this, data_, s, stored) : read_file_sectors(*this, data_, s, run, stored);
-        if (!ok) return std::unexpected(ok.error());
-        if (stored == raw) {
-            for (uint32_t k = 0; k < run; ++k) {
-                const uint8_t* block = raw + size_t{k} * kRawSector;
+        uint32_t run = std::min(count - i, track.end() - s);
+        const bool has_header = track.sector_size != kSectorData;
+        const uint8_t* stored = raw;
+        uint32_t stride = track.sector_size;
+        if (data_.chd) {
+            const auto cached = data_.chd->frames(uint64_t{track.chd_frame} + (s - track.start), run);
+            if (!cached) {
+                data_.close();
+                return fail("sector " + std::to_string(s) + ": " + cached.error());
+            }
+            stored = cached->data();
+            stride = kChdFrameBytes;
+            run = static_cast<uint32_t>(cached->size() / stride);
+        } else {
+            if (has_header) run = std::min(run, kRawBatch);
+            const auto ok = read_file_sectors(*this, data_, s, run, has_header ? raw : dest);
+            if (!ok) return std::unexpected(ok.error());
+            if (!has_header) {
+                i += run;
+                continue;
+            }
+        }
+        for (uint32_t k = 0; k < run; ++k) {
+            const uint8_t* block = stored + size_t{k} * stride;
+            if (has_header) {
                 const auto address = header_address(block);
-                if (block[15] != 1 || address != s + k) {
+                const bool mode1 = block[15] == 1;
+                if (!mode1 || address != s + k) {
                     const std::string name = "sector " + std::to_string(s + k) + " (track " + std::to_string(track.number) + ")";
                     data_.close();
-                    if (!address || block[15] != 1) return fail(name + " has an invalid Mode 1 sector header");
+                    if (!address || !mode1) return fail(name + " has an invalid Mode 1 sector header");
                     return fail(name + " carries the address of sector " + std::to_string(*address));
                 }
-                std::memcpy(dest + size_t{k} * kSectorData, block + kRawHeader, kSectorData);
+                block += kRawHeader;
             }
+            std::memcpy(dest + size_t{k} * kSectorData, block, kSectorData);
         }
         i += run;
     }

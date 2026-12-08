@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "aica.hpp"
 #include "bus.hpp"
 #include "guest.hpp"
 #include "interrupts.hpp"
@@ -63,12 +64,26 @@ uint32_t read(uint32_t a, unsigned n) {
 }
 
 void vram_block(uint32_t a, const uint8_t* data, unsigned n);
+void vram_read_block(uint32_t a, uint8_t* data, unsigned n);
 uint32_t vram_read(uint32_t a, unsigned n);
+void vram_write(uint32_t a, uint32_t v, unsigned n);
 
 bool main_dma_span(uint32_t address, uint32_t bytes) {
     const uint32_t physical = address & 0x1FFFFFFFu;
     return (physical & 3u) == 0 && physical >= 0x0C000000u && physical < 0x10000000u
         && bytes <= 0x10000000u - physical;
+}
+
+uint32_t ram_dma_run(uint32_t address, uint32_t remaining) {
+    constexpr uint32_t ram_size = 16u << 20;
+    return std::min(remaining, ram_size - (address & (ram_size - 1)));
+}
+
+uint8_t* dma_ram_destination(uint32_t address, uint32_t bytes) {
+#if defined(QILIN_WATCH) && !defined(QILIN_CHECKED_MEMORY)
+    if (rt::g_watch_hi) return nullptr;  // keep watch_store on the word path
+#endif
+    return rt::ram_range(address, bytes);
 }
 
 // The tile accelerator's texture path, 0x11000000-0x11FFFFFF (and through
@@ -78,6 +93,20 @@ bool main_dma_span(uint32_t address, uint32_t bytes) {
 uint32_t texture_path(uint32_t a) {
     const uint32_t mode = reg((a & 0x00800000u) ? 0x005F6888u : 0x005F6884u) & 1u;
     return (mode ? 0x05000000u : 0x04000000u) | (a & 0x007FFFFFu);
+}
+
+void texture_dma(uint32_t address, const uint8_t* data, uint32_t bytes) {
+    while (bytes) {
+        // The hardware selects LMMODE once per 32-byte burst. A valid
+        // 4-byte-aligned start can put one burst across a window boundary.
+        constexpr uint32_t window = vram_layout::total_bytes;
+        const uint32_t until_switch = window - (address & (window - 1));
+        const uint32_t run = std::min(bytes, (until_switch + 31u) & ~31u);
+        vram_block(texture_path(address), data, run);
+        address += run;
+        data += run;
+        bytes -= run;
+    }
 }
 
 // TA_LIST_INIT (0x005F8144): bit 31 starts a new scene's lists, in the
@@ -110,18 +139,25 @@ void dma_to_chip() {
     const uint32_t area = to & 0x03800000u;
     const bool to_ta = area == 0, to_texture = (area & 0x03000000u) == 0x01000000u;
     if (!to_ta && !to_texture) throw rt::Stop{rt::Stop::Unsupported, 0, to};
-    uint8_t block[32];
     const uint32_t source = 0xA0000000u | (ch.sar & 0x1FFFFFFFu);
-    const uint8_t* from = rt::ram_range(source, bytes);  // the source as host memory, when it is all RAM
-    for (uint32_t k = 0; k < bytes; k += 32) {
-        const uint8_t* b = from ? from + k : block;
-        if (!from)
-            for (uint32_t i = 0; i < 32; i += 4) {
-                const uint32_t w = rt::ld32(source + k + i);
-                std::memcpy(block + i, &w, 4);
+    for (uint32_t done = 0; done < bytes;) {
+        const uint32_t address = source + done;
+        uint32_t run = ram_dma_run(address, bytes - done) & ~31u;
+        const uint8_t* from = rt::ram_range(address, run);
+        uint8_t burst[32];
+        if (!from) {
+            // A burst straddles two RAM mirrors, or checked memory needs
+            // to see its constituent loads.
+            for (uint32_t i = 0; i < sizeof burst; i += 4) {
+                const uint32_t word = rt::ld32(address + i);
+                std::memcpy(burst + i, &word, sizeof word);
             }
-        if (to_ta) ta::feed(b, 32);
-        else vram_block(texture_path(to + k), b, 32);
+            from = burst;
+            run = sizeof burst;
+        }
+        if (to_ta) ta::feed(from, run);
+        else texture_dma(to + done, from, run);
+        done += run;
     }
     end_dma_channel2(bytes);
     reg(kC2Dst) = 0;
@@ -145,17 +181,20 @@ void pvr_dma() {
         throw rt::Stop{rt::Stop::Unsupported, 0, to};
     if (!main_dma_span(ram, bytes)) throw rt::Stop{rt::Stop::Unsupported, 0, ram};
     const uint32_t address = 0xA0000000u | (ram & 0x1FFFFFFFu);
-    if (from_vram) {
-        for (uint32_t k = 0; k < bytes; k += 4) rt::st32(address + k, vram_read(to + k, 4));
-    } else if (const uint8_t* mem = rt::ram_range(address, bytes)) {
-        vram_block(to, mem, bytes);
-    } else {
-        // Main RAM repeats every 16 MB. Preserve checked accesses and split
-        // transfers crossing a mirror boundary into the bus's native words.
-        for (uint32_t k = 0; k < bytes; k += 4) {
-            const uint32_t word = rt::ld32(address + k);
-            vram_block(to + k, reinterpret_cast<const uint8_t*>(&word), 4);
+    for (uint32_t done = 0; done < bytes;) {
+        const uint32_t ram_at = address + done, vram_at = vram + done;
+        const uint32_t run = ram_dma_run(ram_at, bytes - done);
+        uint8_t* mem = from_vram ? dma_ram_destination(ram_at, run) : rt::ram_range(ram_at, run);
+        if (mem) {
+            if (from_vram) vram_read_block(vram_at, mem, run);
+            else vram_block(vram_at, mem, run);
+        } else {
+            for (uint32_t k = 0; k < run; k += 4) {
+                if (from_vram) rt::st32(ram_at + k, vram_read(vram_at + k, 4));
+                else vram_write(vram_at + k, rt::ld32(ram_at + k), 4);
+            }
         }
+        done += run;
     }
     reg(kPdst) = 0;
     raise_event(11);
@@ -166,9 +205,26 @@ void pvr_dma() {
 // address, LEN (+0x08) bytes (bit 31: enable cleared at the end), DIR (+0x0C)
 // 0 from RAM and 1 to it, TSEL (+0x10) the starts allowed besides ST (Kamui's
 // sound library writes 5), EN (+0x14), ST (+0x18) starts it. Only a start by
-// ST is done: the hardware starts TSEL allows never come in the port. Done at once, a word at a time through the bus; then ST
-// reads 0 and normal event 15 + n (its end) is raised. Anything else stops.
+// ST is done: the hardware starts TSEL allows never come in the port. Sound
+// RAM transfers use one lock; register accesses retain their bus semantics.
+// Then ST reads 0 and normal event 15 + n (its end) is raised.
 constexpr uint32_t kG2Lo = 0x005F7800u, kG2Hi = 0x005F7880u;
+bool g2_sound_ram(uint32_t chip, uint32_t address, uint32_t bytes, bool to_ram) {
+    // Sound RAM is smaller than a main RAM mirror, so at most two spans
+    // are needed. Validate both before touching either end of the DMA.
+    const uint32_t first_size = ram_dma_run(address, bytes);
+    const uint32_t second_size = bytes - first_size;
+    const auto span_at = [to_ram](uint32_t at, uint32_t size) {
+        uint8_t* data = to_ram ? dma_ram_destination(at, size) : rt::ram_range(at, size);
+        return data ? std::span<uint8_t>{data, size} : std::span<uint8_t>{};
+    };
+    const auto first = span_at(address, first_size), second = span_at(address + first_size, second_size);
+    if (first.size() != first_size || second.size() != second_size) return false;
+    if (to_ram) return read_sound_ram_dma(chip, first, second);
+    write_sound_ram_dma(chip, first, second);
+    return true;
+}
+
 void g2_dma(uint32_t base) {
     const uint32_t g2 = reg(base), ram = reg(base + 4), len = reg(base + 8);
     const uint32_t bytes = len & 0x7FFFFFFFu;
@@ -182,13 +238,13 @@ void g2_dma(uint32_t base) {
         throw rt::Stop{rt::Stop::Unsupported, 0, g2};
     }
     if (!main_dma_span(ram, bytes)) throw rt::Stop{rt::Stop::Unsupported, 0, ram};
-    const uint32_t from = 0xA0000000u | ((to_ram ? g2 : ram) & 0x1FFFFFFFu);
-    const uint32_t dest = 0xA0000000u | ((to_ram ? ram : g2) & 0x1FFFFFFFu);
-    // From RAM (sound samples, the driver): one block to the sound chip's memory, which takes
-    // it under one lock, instead of a bus access and a lock for each word.
-    if (const uint8_t* src = to_ram ? nullptr : rt::ram_range(from, bytes)) rt::bus_write_block(dest, src, bytes);
-    else
+    const uint32_t ram_address = 0xA0000000u | (ram & 0x1FFFFFFFu);
+    if (!in_sound_ram || !g2_sound_ram(chip, ram_address, bytes, to_ram)) {
+        const uint32_t chip_address = 0xA0000000u | chip;
+        const uint32_t from = to_ram ? chip_address : ram_address;
+        const uint32_t dest = to_ram ? ram_address : chip_address;
         for (uint32_t k = 0; k < bytes; k += 4) rt::st32(dest + k, rt::ld32(from + k));
+    }
     if (len & 0x80000000u) reg(base + 0x14) = 0;
     reg(base + 0x18) = 0;
     raise_event(15 + (base - kG2Lo) / 0x20u);
@@ -254,6 +310,17 @@ uint32_t vram_read(uint32_t a, unsigned n) {
     uint32_t v = 0;
     std::memcpy(&v, g_vram + vram_offset(a, n), n);
     return v;
+}
+void vram_read_block(uint32_t a, uint8_t* data, unsigned n) {
+    while (n) {
+        const uint32_t offset = a & (vram_layout::total_bytes - 1);
+        const uint32_t run = std::min(n, vram_layout::total_bytes - offset);
+        if (a & 0x01000000u) std::memcpy(data, g_vram + offset, run);
+        else vram_layout::read(g_vram, offset, data, run);
+        a += run;
+        data += run;
+        n -= run;
+    }
 }
 vram_layout::WriteGenerations g_vram_generations;
 uint64_t g_writes = 0;

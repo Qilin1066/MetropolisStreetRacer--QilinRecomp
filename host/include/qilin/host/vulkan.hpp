@@ -78,7 +78,8 @@ struct Buffer {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void* mapped = nullptr;
     VkDeviceSize size = 0;
-    static Buffer host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
+    static Buffer host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
+                               VkMemoryPropertyFlags preferred = 0);
     // In the GPU's own memory, not mapped (written by the GPU, or by copies).
     static Buffer device_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
     void destroy(const Gpu& gpu);

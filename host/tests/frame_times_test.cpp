@@ -109,6 +109,42 @@ int main() {
         (void)got;
     }
 
+    {
+        using qilin::host::AudioQueue;
+        AudioQueue queue(4, 8);
+        int16_t input[32], output[32]{};
+        for (size_t i = 0; i < std::size(input); ++i) input[i] = static_cast<int16_t>(i + 1);
+        bool dry = false;
+        queue.push(input, 6);
+        check(queue.pull(output, 4, dry) == 4 && !dry, "the ring advances by a partial pull");
+        queue.push(input + 12, 4);
+        size_t spans = 0, written = 0;
+        const size_t drained = queue.drain(6, dry, [&](const int16_t* data, size_t frames) {
+            ++spans;
+            std::copy_n(data, frames * 2, output + written);
+            written += frames * 2;
+        });
+        check(drained == 6 && spans == 2 && !dry && std::equal(output, output + 12, input + 8),
+              "the SDL-style drain gets both sides of a wrapped ring in order");
+
+        queue.clear();
+        queue.push(input, 6);
+        queue.pull(output, 4, dry);
+        queue.push(input + 12, 3);
+        queue.push(input + 18, 3);  // grow a ring that already wraps
+        check(queue.pull(output, 8, dry) == 8 && !dry && std::equal(output, output + 16, input + 8),
+              "ring growth preserves queued samples across the wrap");
+
+        queue.clear();
+        queue.push(input, 8);
+        queue.pull(output, 3, dry);
+        queue.set_limits(3, 4);
+        check(queue.size() == 5 && queue.push(input + 16, 2) == 4,
+              "lowering limits applies the new drop policy on the next push");
+        check(queue.pull(output, 3, dry) == 3 && !dry && std::equal(output, output + 6, input + 14),
+              "dropping stale samples keeps the newest old frame and the submitted frames");
+    }
+
     if (failures) return EXIT_FAILURE;
     std::puts("frame_times_test: ok");
     return EXIT_SUCCESS;
