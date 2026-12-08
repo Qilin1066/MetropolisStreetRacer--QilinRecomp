@@ -225,6 +225,7 @@ struct GdChd {
     std::FILE* stdio = nullptr;
     chd_file* chd = nullptr;
     uint32_t hunk_bytes = 0, unit_bytes = 0, hunks = 0, frames_per_hunk = 0;
+    uint64_t frame_count = 0;  // the frames the image holds (its logical size)
     struct CachedHunk {
         std::vector<uint8_t> bytes;
         uint32_t number = UINT32_MAX;
@@ -259,6 +260,7 @@ struct GdChd {
         if (unit_bytes != kChdFrameBytes || hunk_bytes == 0 || hunk_bytes % unit_bytes)
             return fail(name + ": not a CD or GD-ROM image (its units are " + std::to_string(unit_bytes) + " bytes, not 2448)");
         frames_per_hunk = hunk_bytes / unit_bytes;
+        frame_count = h->logicalbytes / unit_bytes;
         // Allow one oversized hunk if the image requires it. Normal CD
         // hunks fit several entries in the reader's cache budget.
         cache_slots = std::clamp(kCacheBytes / hunk_bytes, 1u, kMaxCachedHunks);
@@ -269,7 +271,7 @@ struct GdChd {
     // next read, so callers can consume it without an intermediate copy.
     std::expected<std::span<const uint8_t>, std::string> frames(uint64_t frame, uint32_t limit) {
         const uint64_t number = frame / frames_per_hunk;
-        if (number >= hunks) return fail("frame " + std::to_string(frame) + " lies beyond the CHD's end");
+        if (frame >= frame_count || number >= hunks) return fail("frame " + std::to_string(frame) + " lies beyond the CHD's end");
         CachedHunk* entry = &cache[0];
         for (uint32_t i = 0; i < cache_slots; ++i) {
             CachedHunk& candidate = cache[i];
@@ -329,8 +331,12 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
     if (auto r = chd.open(path); !r) return std::unexpected(r.error());
     GdRom disc;
     disc.chd = path;
+    // A GD-ROM CHD's (CHGD) FRAMES includes PAD, the unused sectors between
+    // tracks; the file rounds each track up to a multiple of four frames on
+    // its own (18 Wheeler--QilinRecomp's fix, checked there on chdman's
+    // images of a real disc; MAME's util/cdrom.cpp lays them out so).
     uint64_t frame = 0;  // in the CHD
-    uint32_t next = 0;   // on the disc
+    uint64_t next = 0;   // on the disc
     for (uint32_t i = 0;; ++i) {
         char meta[512] = {};
         uint32_t length = 0;
@@ -359,20 +365,21 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
         else if (kind == "MODE1_RAW") t.data = true, t.sector_size = kRawSector;
         else return fail(name + ": track " + std::to_string(n) + " is " + type + ", which is not supported");
         if (frames == 0 || frames > kMaxDiscSectors) return fail(name + ": track " + std::to_string(n) + " has " + std::to_string(frames) + " frames");
+        if (pad >= frames) return fail(name + ": track " + std::to_string(n) + "'s padding leaves no sectors");
         t.high_density = n >= 3;
         if (n == 3) next = kHighDensityStart;
         // A pregap is either in the track's frames ('V' types) or not stored.
         const bool stored = pgtype[0] == 'V';
-        if (stored && pregap >= frames) return fail(name + ": track " + std::to_string(n) + "'s pregap is longer than it");
-        const uint64_t start = uint64_t(next) + (stored ? 0 : pregap);
+        if (stored && pregap >= frames - pad) return fail(name + ": track " + std::to_string(n) + "'s pregap is longer than it");
+        const uint64_t start = next + (stored ? 0 : pregap);
         if (start + frames + postgap > kMaxDiscSectors || frame > UINT32_MAX)
             return fail(name + ": track " + std::to_string(n) + " runs past the disc's end");
         t.start = static_cast<uint32_t>(start);
-        t.sectors = frames;
+        t.sectors = frames - pad;
         t.chd_frame = static_cast<uint32_t>(frame);
-        frame += uint64_t{frames} + pad;
-        if (frame > uint64_t{chd.hunks} * chd.frames_per_hunk) return fail(name + ": its tracks run beyond its data");
-        next = t.end() + postgap;
+        frame += (uint64_t{frames} + 3) & ~uint64_t{3};
+        if (frame > chd.frame_count) return fail(name + ": its tracks run beyond its data");
+        next = start + frames + postgap;
         disc.tracks.push_back(t);
     }
     for (GdTrack& t : disc.tracks) {
