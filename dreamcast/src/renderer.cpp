@@ -1860,6 +1860,13 @@ struct Renderer::Impl {
             }
         }
         const bool auto_sort = !src.presort && draws.size() > translucent_draws;
+        // Sorted, the translucent list is blended from the farthest to the
+        // nearest at each pixel, so no translucent polygon's depth write hides
+        // another: drawn in the order sent with their own writes, a near one
+        // sent first (MSR's tail-light glare, an additive quad in front of the
+        // car) kept every farther one sent later out of its rectangle (issue 6).
+        if (auto_sort)
+            for (size_t i = translucent_draws; i < draws.size(); ++i) draws[i].depth_write = false;
         const bool gpu_sort = auto_sort && can_gpu_sort && draws.size() - translucent_draws <= kSortOrderMask + 1u;
         // If the device or settings already require triangle sorting, do
         // that CPU work while the previous render is still on the GPU.
