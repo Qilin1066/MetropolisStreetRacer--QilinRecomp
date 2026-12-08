@@ -331,6 +331,21 @@ void mix_voice(const Voice& v, Stereo* out, size_t frames) {
     }
 }
 
+// The mix's last step (18 Wheeler's): a soft knee that approaches the 16-bit
+// ceiling without flattening loud samples, one gain for both channels so the
+// stereo balance holds. Below 3/4 of full scale nothing changes.
+void limit_output(float& left, float& right) {
+    constexpr float ceiling = 32767.0f;
+    constexpr float knee = 24576.0f;
+    constexpr float headroom = ceiling - knee;
+    const float peak = std::max(std::abs(left), std::abs(right));
+    if (peak <= knee) return;
+    const float excess = peak - knee;
+    const float gain = (knee + headroom * (excess / (excess + headroom))) / peak;
+    left *= gain;
+    right *= gain;
+}
+
 void render(size_t samples, uint64_t skipped) {
     Voice live[64];
     unsigned count = 0;
@@ -369,7 +384,10 @@ void render(size_t samples, uint64_t skipped) {
         pan(v & 0x1Fu, cd_l[k], cd_r[k]);
         cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
     }
-    const float master = send_level(reg(0x2800) & 15u);
+    const uint32_t output = reg(0x2800);
+    // DAC18B (bit 8) leaves two extra bits of mixer headroom: the sum is
+    // scaled to the host's 16-bit range before the output limiter.
+    const float master = send_level(output & 15u) * ((output & 0x100u) ? 0.25f : 1.0f);
     // Mix a block one voice at a time so its sample stream and decoder
     // state stay hot. Each sample still sums voices in channel order.
     constexpr size_t kBlockFrames = 128;
@@ -390,8 +408,10 @@ void render(size_t samples, uint64_t skipped) {
         if (g_cd.playing) mix_cd(mix, frames, cd_l, cd_r);
         int16_t* out = g_out.data() + at + first * 2;
         for (size_t i = 0; i < frames; ++i) {
-            out[2 * i] = static_cast<int16_t>(std::clamp(mix[i].left * master, -32768.0f, 32767.0f));
-            out[2 * i + 1] = static_cast<int16_t>(std::clamp(mix[i].right * master, -32768.0f, 32767.0f));
+            float left = mix[i].left * master, right = mix[i].right * master;
+            limit_output(left, right);
+            out[2 * i] = static_cast<int16_t>(left);
+            out[2 * i + 1] = static_cast<int16_t>(right);
         }
         first += frames;
     }
