@@ -1173,6 +1173,22 @@ int renderer() {
                "widening: the overlay is centred (the game's x 54 at 70)");
         expect(wide.size() == size_t{96} * 48 * 4 && wide_at(88, 24)[0] < 50 && wide_at(88, 24)[1] > 200,
                "widening: the overlay stops at the game's screen edge, the world showing past it");
+        // A textured 2D panel against the screen's left edge, its full height, over a world (18
+        // Wheeler's stage map): the picture was composed for 4:3, so it stays 4:3.
+        const uint32_t textured = one_zero | no_fog | 1u << 6;
+        ta::Scene panel = world;
+        add_quad(panel, ta::kOpaque, 0x08u, always, textured, 0, 0, 16, 48, 0.7f, {1, 1, 1, 1});
+        const auto panelled = draw(panel, [](dreamcast::renderer::Source& s) { s.widen = 1.5f; });
+        expect(panelled.size() == size_t{64} * 48 * 4, "widening: a full-height panel against the screen's edge keeps the picture 4:3");
+        // A textured sprite twice the screen's width over all of it (18 Wheeler's fade between
+        // scenes) is a fill: spread with the scene, it covers the wider picture to its edges.
+        ta::Scene faded = world;
+        add_quad(faded, ta::kOpaque, 0x08u, always, textured, 0, 0, 128, 48, 0.7f, {1, 1, 1, 1});
+        const auto fill = draw(faded, [](dreamcast::renderer::Source& s) { s.widen = 1.5f; });
+        const auto fill_at = [&fill](int x, int y) { return &fill[size_t(y * 96 + x) * 4]; };
+        expect(fill.size() == size_t{96} * 48 * 4 && fill_at(4, 24)[2] > 200 && fill_at(4, 24)[1] < 50 &&
+                   fill_at(92, 24)[2] > 200 && fill_at(92, 24)[1] < 50,
+               "widening: a fill wider than the screen covers the wider picture to both edges");
     }
     std::printf("render_test: post-depth coverage %s\n", display.gpu().post_depth_coverage ? "available" : "unavailable (MSAA fallback)");
     // A uniformly translucent ribbon must not reveal its internal triangle

@@ -22,6 +22,10 @@ struct Viewports {
     float frame_tile = 0;  // textured nine-slice preview; zero for thin boundary lines
     float maximum_depth = 1.0e30f;
     float minimum_depth = 0;  // preview HUD layer; keep menu labels/selectors separate
+    // Pieces wholly inside one of these stay where the game draws them and join
+    // no group: a mirror or a prompt between the corners would otherwise join
+    // them into one group in the middle. Empty rectangles are unused.
+    std::array<Rect, 4> centred{};
 };
 struct Placement {
     float x = 0, y = 0;  // translation from the original centred overlay

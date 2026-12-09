@@ -191,5 +191,24 @@ int main() {
     panel.strips(ta::kTranslucent).erase(panel.strips(ta::kTranslucent).begin());
     check(!hud::adjustment_frame(panel, racer.safe[0], 32), "incomplete textured panel cannot identify a border preview");
     std::printf("Native HUD/aspect geometry: %d failures\n", failures);
+    // A piece in a centred rectangle (a mirror between two corner panels) stays as drawn and joins
+    // nothing: the panels on either side of it still reach their corners.
+    {
+        hud::Viewports views;
+        views.count = 1;
+        views.player[0] = views.safe[0] = {0, 0, 640, 480};
+        ta::Scene cab;
+        quad(cab, 32, 32, 128, 96);    // left panel, 32..160
+        quad(cab, 160, 0, 320, 96);    // the mirror, 160..480, touching both
+        quad(cab, 480, 32, 128, 96);   // right panel, 480..608
+        const float wide = 16.0f / 9.0f * 0.75f;
+        const auto joined = hud::place(cab, views, 640, 480, wide);
+        check(joined.size() == 3 && near(joined[0].x, joined[2].x), "without a centred rectangle the mirror joins both panels into one group");
+        views.centred[0] = {160, 0, 320, 96};
+        const auto apart = hud::place(cab, views, 640, 480, wide);
+        const float reach = (wide - 1.0f) * 320.0f;
+        check(apart.size() == 3 && near(apart[0].x, -reach) && near(apart[2].x, reach) && apart[1].player < 0,
+              "a centred mirror stays as drawn, and the panels beside it reach their corners");
+    }
     return failures ? 1 : 0;
 }

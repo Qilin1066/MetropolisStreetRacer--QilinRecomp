@@ -39,6 +39,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ### Changed
 
+- Renderer, on wide screens: a picture with a 2D panel against the screen's left or right edge, its full height, is shown at 4:3 (the game composed it for that frame), and a 2D sprite covering more than the whole screen (a fade) is spread with the scene to cover the wider picture. The HUD viewports take up to four centred rectangles: a piece wholly inside one stays where the game draws it and joins no group. Render and HUD tests cover each.
 - Widescreen races: the HUD's corner pieces (This Lap, Target Time, the speedometer) move out to the wide screen's corners, keeping the game's own margins; pieces in the middle stay there. This is Toy Commander's HUD placement (`dreamcast/src/hud.cpp`), now shared: `msr/src/game.cpp`'s `hud_viewports` gives the race's 4:3 screen as one player. The renderer, the video code and the pixel shader are now the same in all three ports.
 - Interrupts are delivered as in 18 Wheeler, through two game hooks (`dreamcast/src/game.hpp`): `graphics_interrupt` (level 6) and `system_bus_interrupt` (level 4). Level 4 now runs the game's handler while any event enabled in IML4 is pending (normal, external and error), instead of acknowledging and raising each normal or external event again for it; none is taken while SR.BL is set. The physics log of the documented race script is byte-identical before and after.
 - The recompiler's sources (`recomp/src/`, `recomp/runtime/`) are 18 Wheeler's, byte for byte. This game's own builds and disc moved to `msr/recomp/known_builds.cpp`; fatal messages still start `msr:` (from `QILIN_APP`).
@@ -94,6 +95,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ### Added
 
+- `QILIN_CLOCK=2000-11-30T12:00:00`: the console's clock starts at that local time and runs with guest time, so a scripted run sees the same time of day every time and two runs of one script compare byte for byte. With it, the documented race script gives identical physics logs at 1280x960 and 2560x1080 (1,457 world steps to picture 7,300), the widened HUD placement included.
 - **Widescreen** to 21:9 and beyond (`aspect` in `msr.ini`, auto by default; F1 → Display offers it): races and the attract demo show more of the world across, never stretched. The game's view (`0x8C1AC3F0`) is widened after the camera's drawing sets it up each picture: the projection's x scale and the sides' culling plane, with the projection-times-camera matrix worked out again by the game's own functions. The HUD and captions stay 4:3 in the middle; menus, the title and other 2D screens stay 4:3. The physics is unchanged (`QILIN_PHYSICS_LOG` identical with and without). `QILIN_TRACE_WIDEN` logs it (docs/runtime.md, "Widescreen").
 - **Stick dead zone** (F1 → Controls, or `stick_deadzone` in [controls]): 0 (the default: the game's own handling) to 50 percent of a pad's left stick's travel reads as the centre, the rest spread over the whole range (as Toy Commander's).
 

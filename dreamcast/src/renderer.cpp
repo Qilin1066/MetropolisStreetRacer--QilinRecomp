@@ -1398,7 +1398,13 @@ struct Renderer::Impl {
     // picture (a fade, a flash: widened with the scene to cover it). A
     // picture across the whole screen stays a 4:3 picture, never stretched.
     static bool overlay(const Source& src, const ta::Strip& s, const ta::Vertex* v) {
-        return hud::overlay(src.width, s, v) && !hud::player_fill(src.hud_viewports, s, v);
+        if (!hud::overlay(src.width, s, v) || hud::player_fill(src.hud_viewports, s, v)) return false;
+        // Something covering more than the whole screen (18 Wheeler's fades between scenes, a
+        // sprite twice its width) is a fill over the picture, spread with the scene to cover it.
+        float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+        for (uint32_t k = 1; k < s.count; ++k)
+            x0 = std::min(x0, v[k].x), x1 = std::max(x1, v[k].x), y0 = std::min(y0, v[k].y), y1 = std::max(y1, v[k].y);
+        return !(x0 <= 0.0f && x1 - x0 > float(src.width) && y0 <= 0.0f && y1 >= float(src.height));
     }
     // Flat: every vertex at one depth, or a sprite (a rectangle facing the
     // screen; the games' 2D sprites can give their corners unrelated depths).
@@ -1407,6 +1413,27 @@ struct Renderer::Impl {
         for (uint32_t k = 1; k < s.count; ++k)
             if (v[k].z != v[0].z) return false;
         return true;
+    }
+    // A 2D panel set against the screen's left or right edge, its full height
+    // (18 Wheeler's stage map, beside the harbour it flies over, with the
+    // stage's name across both): the game composed the picture for its 4:3
+    // frame, so it is shown so, never widened; widened, the panel would end in
+    // the middle of the screen with the world beyond it. (Something wider
+    // than the screen, a wipe passing over it, isn't a panel.)
+    static bool side_panel(const Source& src) {
+        const ta::Scene& scene = *src.scene;
+        const float w = float(src.width), h = float(src.height);
+        for (const ta::List list : {ta::kOpaque, ta::kPunchThrough, ta::kTranslucent})
+            for (const ta::Strip& s : scene.strips(list)) {
+                if (s.count < 3 || !s.textured) continue;
+                const ta::Vertex* v = scene.vertices.data() + s.first;
+                if (!overlay(src, s, v)) continue;
+                float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+                for (uint32_t k = 1; k < s.count; ++k)
+                    x0 = std::min(x0, v[k].x), x1 = std::max(x1, v[k].x), y0 = std::min(y0, v[k].y), y1 = std::max(y1, v[k].y);
+                if (y0 <= 0.0f && y1 >= h && x1 - x0 < w && (x0 <= 0.0f || x1 >= w)) return true;
+            }
+        return false;
     }
     // A picture with nothing of a world in it, every polygon flat (the menus
     // and their backdrops, the logos, a loading screen; a world always has
@@ -1869,7 +1896,8 @@ struct Renderer::Impl {
     Picture draw(const Source& given) {
         Source src = given;
         // (Not a scene whose HUD the game places, or one it calls a menu: those are its own to shape.)
-        if (src.widen > 1.0f && !src.ui_scene && src.hud_viewports.count == 0 && flat_picture(*src.scene)) src.widen = 1.0f;
+        if (src.widen > 1.0f && !src.ui_scene && src.hud_viewports.count == 0 && (flat_picture(*src.scene) || side_panel(src)))
+            src.widen = 1.0f;
         ++frame;
         collect_pack_images();
         stats.draws = stats.triangles = stats.culled = stats.uploads = stats.dropped = 0;

@@ -150,6 +150,8 @@ std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports,
         for (unsigned k = 0; preview_sprite && k < s.count; ++k)
             preview_sprite = v[k].z == v[0].z && std::isfinite(v[k].x) && std::isfinite(v[k].y);
         if (!overlay(width, s, v) && !preview_sprite) return;
+        for (const Rect& r : viewports.centred)
+            if (r.width > 0 && r.height > 0 && contains(r, b, 1.0f)) return;
         if (viewports.preview && !s.textured && frame_edge(b, viewports.safe[0])) {
             result[i].player = 0;
             result[i].frame = true;

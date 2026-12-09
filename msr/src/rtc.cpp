@@ -3,9 +3,13 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <optional>
 
 #include "bus.hpp"
+#include "clock.hpp"
 #include "guest.hpp"
 #include "system.hpp"
 
@@ -28,7 +32,33 @@ bool g_enabled = false;     // +8 bit 0: writes to the time are allowed
     throw rt::Stop{rt::Stop::Unsupported, 0, a};
 }
 
+using namespace std::chrono;
+
+// A local date and time as seconds from 1970, as the console's clock counts them (no timezone).
+int64_t local_seconds(int y, unsigned mo, unsigned d, int h, int mi, int s) {
+    return duration_cast<seconds>(sys_days{year{y} / month{mo} / day{d}}.time_since_epoch() + hours{h} + minutes{mi} + seconds{s}).count();
+}
+
+// QILIN_CLOCK=2000-11-30T12:00:00: the clock starts at that local time and runs with guest time,
+// not the host's, so a scripted run sees the same time of day (MSR's races follow it) every time.
+std::optional<int64_t> fixed_start() {
+    static const std::optional<int64_t> start = []() -> std::optional<int64_t> {
+        const char* text = std::getenv("QILIN_CLOCK");
+        if (!text || !*text) return std::nullopt;
+        int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+        char end = 0;
+        if (std::sscanf(text, "%4d-%2d-%2dT%2d:%2d:%2d%c", &y, &mo, &d, &h, &mi, &s, &end) != 6 ||
+            !year_month_day{year{y}, month{static_cast<unsigned>(mo)}, day{static_cast<unsigned>(d)}}.ok() ||
+            y < 1950 || y > 2085 || h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59)
+            rt::fatal("QILIN_CLOCK=%s: give a local date and time as 2000-11-30T12:00:00", text);
+        return local_seconds(y, static_cast<unsigned>(mo), static_cast<unsigned>(d), h, mi, s);
+    }();
+    return start;
+}
+
 uint32_t now() {
+    if (const auto start = fixed_start())
+        return static_cast<uint32_t>(*start + static_cast<int64_t>(dreamcast::guest_ns() / 1'000'000'000u) + kFrom1950 + g_offset);
     // The console's clock has no timezone: MSR treats its date as local time.
     // Encode the host's local calendar as seconds, rather than giving it UTC.
     const std::time_t host = std::time(nullptr);
@@ -39,11 +69,9 @@ uint32_t now() {
     const bool converted = host != static_cast<std::time_t>(-1) && localtime_r(&host, &local) != nullptr;
 #endif
     if (!converted) rt::fatal("the host's clock can't be read as a local date (for the console's clock)");
-    using namespace std::chrono;
-    const auto date = year{local.tm_year + 1900} / month{static_cast<unsigned>(local.tm_mon + 1)} /
-                      day{static_cast<unsigned>(local.tm_mday)};
-    const auto time = sys_days{date}.time_since_epoch() + hours{local.tm_hour} + minutes{local.tm_min} + seconds{local.tm_sec};
-    return static_cast<uint32_t>(duration_cast<seconds>(time).count() + kFrom1950 + g_offset);
+    return static_cast<uint32_t>(local_seconds(local.tm_year + 1900, static_cast<unsigned>(local.tm_mon + 1),
+                                               static_cast<unsigned>(local.tm_mday), local.tm_hour, local.tm_min, local.tm_sec) +
+                                 kFrom1950 + g_offset);
 }
 
 uint32_t read(uint32_t a, unsigned n) {
