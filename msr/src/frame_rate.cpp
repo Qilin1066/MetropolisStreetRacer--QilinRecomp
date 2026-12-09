@@ -741,7 +741,8 @@ void birds_draw(rt::Context& c, rt::Body body) {
 // share of the turn.
 constexpr uint32_t kCameraScale = 0x8C10A014u, kScaleTargets = 0x8C1146FCu, kScaleChoice = 0x8C1146F4u;
 constexpr uint32_t kSwayOn = 0x8C1AC394u, kSwayAngle = 0x8C10A03Cu;
-void camera_draw(rt::Context& c, rt::Body body) {
+void (*g_after_camera)(rt::Context& c) = nullptr;
+void camera_draw_body(rt::Context& c, rt::Body body) {
     const double share = rt::g_frame_share;
     if (share >= 1.0) return body(c);
     const float sway = fl(kSwayAngle);
@@ -762,6 +763,10 @@ void camera_draw(rt::Context& c, rt::Body body) {
         if (v > 360.0f) v -= 360.0f;
         rt::st32(kSwayAngle, rt::b32(v));
     }
+}
+void camera_draw(rt::Context& c, rt::Body body) {
+    camera_draw_body(c, body);
+    if (g_after_camera) g_after_camera(c);
 }
 
 // The cars' lights fade (0x8C036310, r4 a float, r5 up or down): by the step at 0x8C54C9C0 (0.2),
@@ -951,6 +956,8 @@ void restart_frame_rate() {
     rt::reset_frame_steps();
     // Keep the player's chosen rate and display refresh across the restart.
 }
+
+void set_after_camera(void (*hook)(rt::Context& c)) { g_after_camera = hook; }
 
 void install_frame_rate() {
     rt::provide(kNatives);

@@ -265,11 +265,8 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         const VkPhysicalDeviceLimits& limits = g.properties.limits;
         const VkSampleCountFlags counts =
             limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts & limits.framebufferStencilSampleCounts;
-        for (uint32_t samples = 8; samples > 1; samples >>= 1)
-            if (counts & samples) {
-                g.max_samples = samples;
-                break;
-            }
+        g.sample_counts = (counts & (VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT | VK_SAMPLE_COUNT_8_BIT)) | VK_SAMPLE_COUNT_1_BIT;
+        g.max_samples = g.samples_up_to(8);
     }
     g.logic_op = have.logicOp;
     g.wide_lines = have.wideLines;
@@ -417,8 +414,8 @@ bool is_depth(VkFormat f) {
 
 Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t levels,
                      uint32_t samples) {
-    if (samples != 1 && (levels != 1 || (samples & (samples - 1)) || samples > gpu.max_samples))
-        die("a multisampled image of %u samples and %u levels (the device: up to %u samples)", samples, levels, gpu.max_samples);
+    if (samples != 1 && (levels != 1 || !gpu.takes_samples(samples)))
+        die("a multisampled image of %u samples and %u levels (the device takes counts %#x)", samples, levels, gpu.sample_counts);
     Image im;
     im.format = format;
     im.width = width;

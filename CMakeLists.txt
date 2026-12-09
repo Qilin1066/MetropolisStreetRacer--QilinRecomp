@@ -351,6 +351,8 @@ if(QILIN_HOST)
     target_include_directories(dreamcast_hw PUBLIC dreamcast/src)
     target_link_libraries(dreamcast_hw PUBLIC qilin_runtime dreamcast_menu qilin_disc qilin_file_store PRIVATE SDL3::SDL3-static qilin_warnings)
     target_compile_definitions(dreamcast_hw PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
+    # The settings menu offers the picture's shape: MSR widens its races' world (msr/src/game.cpp).
+    target_compile_definitions(dreamcast_hw PRIVATE QILIN_ASPECT_NOTE="Races and the attract demo are drawn wider. Menus and the HUD stay 4:3.")
     # Vulkan structures are written {sType} with the rest zeroed: that's the idiom, not a mistake.
     if(NOT MSVC)
         set_source_files_properties(host/src/vulkan.cpp host/src/display.cpp host/src/audio.cpp host/src/paths.cpp host/src/ios.cpp host/tests/vktest.cpp
@@ -375,6 +377,13 @@ if(QILIN_HOST)
     target_include_directories(qilin_paths_test PRIVATE recomp/runtime)
     target_link_libraries(qilin_paths_test PRIVATE qilin_host qilin_file_store qilin_warnings)
     add_test(NAME qilin_paths_test COMMAND qilin_paths_test)
+    if(WIN32)
+        # The data folder without QILIN_SAVE_DIR, from each layout of a download or a build.
+        add_test(NAME qilin_portable_paths_test COMMAND ${CMAKE_COMMAND}
+                 "-DPROGRAM=$<TARGET_FILE:qilin_paths_test>" "-DGAME=msr" -DBESIDE=OFF
+                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/portable-paths-check/$<CONFIG>"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/host/tests/portable_paths_test.cmake")
+    endif()
     # The tile accelerator, texture decoder and renderer, without the game.
     add_executable(dreamcast_render_test dreamcast/tests/render_test.cpp dreamcast/src/ta.cpp dreamcast/src/pvr.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp)
     target_include_directories(dreamcast_render_test PRIVATE dreamcast/src recomp/runtime)

@@ -1390,14 +1390,41 @@ struct Renderer::Impl {
     // picture (a fade, a flash: widened with the scene to cover it). A
     // picture across the whole screen stays a 4:3 picture, never stretched.
     static bool overlay(const Source& src, const ta::Strip& s, const ta::Vertex* v) {
-        const float z = v[0].z;
+        if (!flat_in_front(s, v)) return false;
         float x0 = v[0].x, x1 = v[0].x;
-        for (uint32_t k = 1; k < s.count; ++k) {
-            if (v[k].z != z) return false;
-            x0 = std::min(x0, v[k].x), x1 = std::max(x1, v[k].x);
-        }
-        if (depth_mode(s.isp) != 7 && !(z >= 0.5f)) return false;
+        for (uint32_t k = 1; k < s.count; ++k) x0 = std::min(x0, v[k].x), x1 = std::max(x1, v[k].x);
         return s.textured || x0 > 0.0f || x1 < float(src.width);
+    }
+    // Flat: every vertex at one depth, or a sprite (a rectangle facing the
+    // screen; the games' 2D sprites can give their corners unrelated depths).
+    static bool flat(const ta::Strip& s, const ta::Vertex* v) {
+        if (s.sprite) return true;
+        for (uint32_t k = 1; k < s.count; ++k)
+            if (v[k].z != v[0].z) return false;
+        return true;
+    }
+    static bool flat_in_front(const ta::Strip& s, const ta::Vertex* v) {
+        if (!flat(s, v)) return false;
+        float z = v[0].z;
+        for (uint32_t k = 1; k < s.count; ++k) z = std::min(z, v[k].z);
+        return depth_mode(s.isp) == 7 || z >= 0.5f;
+    }
+    // A picture with nothing of a world in it, every polygon flat (the menus
+    // and their backdrops, the logos, a loading screen; a world always has
+    // polygons at more than one depth): it is the game's 4:3 picture, shown
+    // so, never widened. Widened, its parts that the game puts at or past its
+    // screen's edges (a menu's buttons running off it) would end in the middle
+    // of the wider screen.
+    static bool flat_picture(const ta::Scene& scene) {
+        if (!scene.modifiers(ta::kOpaqueModifier).empty() || !scene.modifiers(ta::kTranslucentModifier).empty()) return false;
+        bool any = false;
+        for (const ta::List list : {ta::kOpaque, ta::kPunchThrough, ta::kTranslucent})
+            for (const ta::Strip& s : scene.strips(list)) {
+                if (s.count < 3) continue;
+                if (!flat(s, scene.vertices.data() + s.first)) return false;
+                any = true;
+            }
+        return any;
     }
 
     void add_strip(const Source& src, const ta::Strip& s, const ta::Vertex* v, bool background, int vol = 0) {
@@ -1412,6 +1439,16 @@ struct Renderer::Impl {
         d.depth = background ? 7u : depth_mode(s.isp);
         d.depth_write = !z_write_off(s.isp);
         d.overlay = !background && src.widen != 1.0f && overlay(src, s, v);
+        if (d.overlay) {
+            // Kept to the game's own screen, the centred 4:3 part (in the game's pixels, pvr.frag): what
+            // it puts past its edges (text waiting to slide in) stays out of sight, as on the console.
+            const uint32_t x1 = std::clamp((src.width + 31) / 32, 1u, 64u) - 1, y1 = std::clamp((src.height + 31) / 32, 1u, 16u) - 1;
+            const uint32_t own = (s.pcw >> 16) & 3u;
+            if (own == 0) {  // (its own clip, inside: already within its screen; outside: kept as it is)
+                d.flags |= 2u << kClipShift;
+                d.clip = x1 << 16 | y1 << 24;
+            }
+        }
         if (opaque_volumes && !translucent) d.stencil = !background && modified(s) ? Stencil::mark_shadow : Stencil::mark_none;
         if (vol == 1 && !translucent) {
             // Where the first volume's surface is the one seen and inside a
@@ -1816,7 +1853,9 @@ struct Renderer::Impl {
     // the wait below, nothing that work uses is written or freed (new images,
     // samplers and descriptor sets only; target() waits itself before it
     // replaces an attachment).
-    Picture draw(const Source& src) {
+    Picture draw(const Source& given) {
+        Source src = given;
+        if (src.widen != 1.0f && flat_picture(*src.scene)) src.widen = 1.0f;
         ++frame;
         collect_pack_images();
         stats.draws = stats.triangles = stats.culled = stats.uploads = stats.dropped = 0;
@@ -2053,8 +2092,7 @@ struct Renderer::Impl {
     // the depth buffer and the multisampled image are made again for it; the
     // pictures already drawn stay.
     void set_msaa(unsigned count) {
-        uint32_t n = 1;
-        while (n * 2 <= count && n * 2 <= gpu.max_samples) n *= 2;
+        const uint32_t n = gpu.samples_up_to(count);  // a count the device takes (not every one below its most)
         if (n == samples) return;
         wait();  // only this renderer's work uses them
         for (auto& [k, p] : pipelines) vkDestroyPipeline(gpu.device, p, nullptr);

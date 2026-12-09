@@ -498,6 +498,8 @@ inline void st_pair(uint32_t a, const uint32_t* bank, unsigned n) {
 // hardware. fsrra is the reciprocal of the rounded square root (the same
 // measurement) and fsca the exact value rounded to single. Each is in one
 // place so that it can be replaced when the hardware's results are known.
+// (Toy Commander's runtime, whose registers are floats, passes a NaN operand's
+// payload through instead of giving the default NaN: the one difference.)
 inline uint32_t fipr4(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1, uint32_t b2, uint32_t b3) {
     const auto d = [](uint32_t x) { return static_cast<double>(f32(in(x))); };
     return out(static_cast<float>(d(a0) * d(b0) + d(a1) * d(b1) + d(a2) * d(b2) + d(a3) * d(b3)));

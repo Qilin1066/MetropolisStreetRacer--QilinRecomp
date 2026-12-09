@@ -55,6 +55,17 @@ struct Gpu {
     // Multisampling: the most samples a pixel the device renders colour,
     // depth and stencil with together (1, 2, 4, 8; every 1.3 device has 4).
     uint32_t max_samples = 1;
+    // Every count it takes (VK_SAMPLE_COUNT_*_BIT): not every one below the most
+    // (Mesa's lavapipe has 1 and 4, not 2).
+    uint32_t sample_counts = 1;
+    bool takes_samples(uint32_t n) const { return n == 1 || (n <= 64 && (sample_counts & n)); }
+    // The most samples it takes, up to `n`.
+    uint32_t samples_up_to(uint32_t n) const {
+        uint32_t most = 1;
+        for (uint32_t s = 2; s <= n && s <= 64; s *= 2)
+            if (takes_samples(s)) most = s;
+        return most;
+    }
     // Every device here that could draw (the settings menu offers them).
     std::vector<std::string> usable;
 

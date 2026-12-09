@@ -17,7 +17,9 @@ namespace dreamcast::video {
 // and creates the renderer and the settings menu. QILIN_HEADLESS=1: no window
 // and no menu (for machines without a display, and tests). QILIN_SCALE=<n>:
 // host pixels per game pixel (the settings' internal_scale otherwise).
-// QILIN_SHOT writes selected pictures as frame_<number>.ppm in its folder.
+// QILIN_SHOT writes selected pictures as frame_<number>.ppm in its folder
+// (with QILIN_SHOT_SCREEN=1, headless, also as the screen shows them,
+// screen_<number>.ppm); QILIN_RESIZE resizes the headless screen on the way.
 // QILIN_PICTURES ends the run after presenting the requested picture.
 void start();
 
@@ -53,7 +55,7 @@ void poll();
 std::string audio_device();
 void apply_audio_settings(qilin::host::AudioOut& output);
 // How much wider than 4:3 the screen is (its width over height, times 3/4),
-// from 1 (4:3 or narrower) to 3: what the game's camera is widened by
+// positive for every screen shape (below 1 for portrait): what the game's camera is widened by
 // (game.hpp). Safe from any thread.
 float screen_widening();
 

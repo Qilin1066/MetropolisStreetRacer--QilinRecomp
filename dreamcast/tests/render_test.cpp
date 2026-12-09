@@ -695,7 +695,7 @@ int renderer() {
     // gets pixels of both colours mixed; without multisampling, none.
     {
         r.set_msaa(4);
-        expect(r.msaa() == std::min(4u, display.gpu().max_samples), "renderer: 4x multisampling, or the device's most");
+        expect(r.msaa() == display.gpu().samples_up_to(4), "renderer: 4x multisampling, or the device's most");
         r.draw(src);
         expect(r.read_back() == px, "renderer: the same picture multisampled (the edges on pixels' edges)");
         r.draw(src);
@@ -727,6 +727,9 @@ int renderer() {
         const int hard = mixed();
         expect(hard == 0, "renderer: without multisampling every pixel is one colour or the other");
         if (display.gpu().max_samples > 1) expect(smooth > 0, "renderer: multisampled, the diagonal edge's pixels are mixed");
+        expect(r.read_back() != px, "renderer: the other framebuffer has a different image");
+        expect(r.read_back(r.picture(src.frame_buffer)) == px, "renderer: read back the selected framebuffer after drawing to another");
+        expect(r.read_back(r.picture(0x123456)).empty(), "renderer: no readback for an unknown framebuffer");
         r.draw(src);
         expect(r.read_back() == px, "renderer: the first picture again, multisampling off");
     }
@@ -1150,11 +1153,32 @@ int renderer() {
         const auto sent = draw(sc, [](dreamcast::renderer::Source& s) { s.presort = true; });
         expect(pixel_is(sent, 16, 24, 0, 0, 0) && pixel_is(sent, 48, 24, 127, 0, 0), "presort: the near quad's depth write kept");
     }
+    // Widening (Source::widen): a picture of 2D polygons only (a menu) stays the game's 4:3; in one
+    // with a world, a 2D overlay is centred and kept to the game's own screen, so what it puts past
+    // the edge stays out of sight.
+    {
+        const uint32_t ge = 6u << 29;
+        ta::Scene flat;
+        add_quad(flat, ta::kOpaque, 0, always, one_zero | no_fog, 8, 8, 40, 40, 0.5f, {1, 0, 0, 1});
+        const auto menu = draw(flat, [](dreamcast::renderer::Source& s) { s.widen = 1.5f; });
+        expect(menu.size() == size_t{64} * 48 * 4, "widening: a picture of 2D polygons only stays 4:3");
+        ta::Scene world;
+        const size_t ground = add_quad(world, ta::kOpaque, 0, ge, one_zero | no_fog, 0, 0, 64, 48, 0.1f, {0, 1, 0, 1});
+        world.vertices[world.strips(ta::kOpaque)[ground].first + 1].z = 0.12f;  // not flat: a world
+        add_quad(world, ta::kOpaque, 0, always, one_zero | no_fog, 48, 8, 96, 40, 0.6f, {1, 0, 0, 1});
+        const auto wide = draw(world, [](dreamcast::renderer::Source& s) { s.widen = 1.5f; });
+        const auto wide_at = [&wide](int x, int y) { return &wide[size_t(y * 96 + x) * 4]; };
+        expect(wide.size() == size_t{96} * 48 * 4, "widening: a picture with a world is drawn wider");
+        expect(wide.size() == size_t{96} * 48 * 4 && wide_at(70, 24)[0] > 200 && wide_at(70, 24)[1] < 50,
+               "widening: the overlay is centred (the game's x 54 at 70)");
+        expect(wide.size() == size_t{96} * 48 * 4 && wide_at(88, 24)[0] < 50 && wide_at(88, 24)[1] > 200,
+               "widening: the overlay stops at the game's screen edge, the world showing past it");
+    }
     std::printf("render_test: post-depth coverage %s\n", display.gpu().post_depth_coverage ? "available" : "unavailable (MSAA fallback)");
     // A uniformly translucent ribbon must not reveal its internal triangle
     // edges with MSAA. Issue #4's wing trails exposed this as a spider web.
     for (unsigned samples : {1u, 2u, 4u, 8u}) {
-        if (samples > display.gpu().max_samples) continue;
+        if (!display.gpu().takes_samples(samples)) continue;  // lavapipe: 1 and 4, not 2
         r.set_msaa(samples);
         ta::Scene ribbon;
         const uint32_t ge = 6u << 29, no_write = 1u << 26;

@@ -714,18 +714,19 @@ void Menu::display_page() {
     if (limit <= 1.0f) ImGui::TextDisabled("This GPU has no anisotropic filtering.");
     else if (float(s_.anisotropy) > limit) ImGui::TextDisabled("This GPU has up to %.0fx: %.0fx is used.", double(limit), double(limit));
     else ImGui::TextDisabled("For the textures the game filters; its unfiltered ones stay as they are.");
-    const unsigned most = display_.gpu().max_samples;
+    const auto& gpu = display_.gpu();
     static constexpr unsigned kSamples[] = {1, 2, 4, 8};
     std::snprintf(label, sizeof label, s_.msaa == 1 ? "Off (the console's)" : "%ux", s_.msaa);
     if (ImGui::BeginCombo("Anti-aliasing (MSAA)", label)) {
         for (unsigned n : kSamples) {
-            if (n > most) continue;
+            if (!gpu.takes_samples(n)) continue;
             std::snprintf(label, sizeof label, n == 1 ? "Off (the console's)" : "%ux", n);
             if (ImGui::Selectable(label, s_.msaa == n)) s_.msaa = n;
         }
         ImGui::EndCombo();
     }
-    if (s_.msaa > most) ImGui::TextDisabled("This GPU has up to %ux: %ux is used.", most, most);
+    if (const unsigned used = gpu.samples_up_to(s_.msaa); used != s_.msaa)
+        ImGui::TextDisabled("This GPU doesn't take %ux: %ux is used.", s_.msaa, used);
     else ImGui::TextDisabled("Smooths polygons' edges; more samples, more GPU work.");
     ImGui::Checkbox("SMAA anti-aliasing", &s_.smaa);
     ImGui::SameLine();

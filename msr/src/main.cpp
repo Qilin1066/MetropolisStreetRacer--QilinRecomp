@@ -352,6 +352,7 @@ int run(int argc, char** argv) {
     msr::install_launcher();
     msr::install_console_settings();
     msr::install_frame_rate();
+    msr::set_after_camera(msr::widen_view);  // widescreen (game.cpp)
     // A GD-ROM DMA's end is the system bus's normal event 14 (0xA40), delivered at the next poll.
     // (Only the normal events 0xA00-0xAE0 are that; another would wrap into a wrong event.)
     msr::set_bus_event([](rt::Context& c, uint32_t event) {
@@ -385,6 +386,7 @@ int run(int argc, char** argv) {
             rt::end_guest_threads();
             msr::restart_bios();
             msr::restart_frame_rate();
+            msr::restart_widescreen();
             load_program(disc.program, disc.ip_bin);
             if (!msr::write_argument_block({rt::g_mem + msr::kArgumentBlock, msr::kArgumentBlockSize}, start.args))
                 rt::fatal("the arguments for the game's restart don't fit its argument block");

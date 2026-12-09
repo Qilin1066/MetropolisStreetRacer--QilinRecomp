@@ -1160,6 +1160,13 @@ void test_floating_point() {
         m[0] = bits(2.0f), m[10] = bits(3.0f), m[15] = bits(1.0f);        // rows 0, 2 and 3
         ftrv(m, w, 0);
         CHECK(w[0] == bits(2.0f) && w[1] == bits(1.0f) && w[2] == bits(3.0f) && w[3] == 0);
+        // Rows that differ, so a transposed matrix gives other results (Toy Commander's lift_run
+        // case): row r is (r+1, 10(r+1), 100(r+1), 1000(r+1)), stored column-major.
+        for (unsigned r = 0; r < 4; ++r)
+            for (unsigned col = 0; col < 4; ++col) m[r + 4 * col] = bits(float((r + 1) * (col == 0 ? 1 : col == 1 ? 10 : col == 2 ? 100 : 1000)));
+        uint32_t x[4] = {bits(1.0f), bits(2.0f), bits(3.0f), bits(4.0f)};
+        ftrv(m, x, 0);
+        for (unsigned r = 0; r < 4; ++r) CHECK(x[r] == bits(float(4321 * (r + 1))));
     }
     CHECK(fsrra(bits(4.0f)) == bits(0.5f));
     fsca(0, bank, 0);

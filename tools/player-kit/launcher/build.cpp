@@ -354,10 +354,10 @@ std::expected<std::vector<std::string>, std::string> compile_lifted(const Compil
         // Raspberry Pi); the compiler file itself always, also when it is outside the kit.
         std::string listing;
         const auto add = [&](std::string_view rel, const fs::path& path) {
-            std::error_code ec;
-            const auto size = fs::file_size(path, ec);
-            const auto time = ec ? fs::file_time_type{} : fs::last_write_time(path, ec);
-            listing += std::string(rel) + "|" + (ec ? std::string("?") : std::to_string(size) + "|" +
+            std::error_code stat_error;  // (not `ec`: GCC's -Wshadow, an outer one)
+            const auto size = fs::file_size(path, stat_error);
+            const auto time = stat_error ? fs::file_time_type{} : fs::last_write_time(path, stat_error);
+            listing += std::string(rel) + "|" + (stat_error ? std::string("?") : std::to_string(size) + "|" +
                                                      std::to_string(static_cast<long long>(time.time_since_epoch().count()))) + "\n";
         };
         add("compiler", job.compiler);

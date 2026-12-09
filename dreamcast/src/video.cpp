@@ -1,5 +1,6 @@
 // The port's screen (video.hpp).
 #include "video.hpp"
+#include "aspect.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -49,11 +50,14 @@ std::filesystem::path g_data;
 std::unique_ptr<Menu> g_menu;
 std::thread::id g_thread;
 frame_tools::Captures g_shots, g_dumps;
-frame_tools::InputScript g_inputs_script;
 uint64_t g_pictures = 0, g_picture_limit = 0;
 std::optional<uint64_t> g_scene_picture;
 uint32_t g_scale = 2, g_last_drawn = 0;
 std::optional<uint32_t> g_last_presented;  // renderer framebuffer address, never a Vulkan handle
+// QILIN_SHOT_SCREEN=1 (headless): each shot also as the screen shows it (screen_<n>.ppm: the
+// window's picture after scaling, SMAA, FSR and the look), at the headless target's size.
+bool g_shot_screen = false;
+uint32_t g_target_width = 0, g_target_height = 0;
 bool g_drawn = false;  // new guest render since the last vertical blank
 bool g_present_pending = false;  // the compositor still needs the latest frame
 // The widening the screen asks for (screen_widening), kept by the window's
@@ -62,12 +66,44 @@ std::atomic<float> g_screen_widening{1.0f};
 
 [[noreturn]] void quit();
 
+// Headless resize regression runs: QILIN_RESIZE=540x960@3000,720x720@3200,...
+// Uses real display extents and the normal camera/renderer resize path (Toy Commander's).
+void scripted_resize() {
+    struct Resize { unsigned width, height; uint64_t from; };
+    static const std::vector<Resize> sizes = [] {
+        std::vector<Resize> out;
+        const char* raw = std::getenv("QILIN_RESIZE");
+        if (!raw) return out;
+        std::string_view all = raw;
+        for (;;) {
+            const size_t comma = all.find(',');
+            const std::string_view item = all.substr(0, comma);
+            const size_t at = item.find('@');
+            const auto size = at == item.npos ? std::nullopt : frame_tools::screen_size(item.substr(0, at));
+            uint64_t from = 0;
+            if (!size || !frame_tools::number(item.substr(at + 1), from) || (!out.empty() && from <= out.back().from))
+                rt::fatal("QILIN_RESIZE: ordered <width>x<height>@<picture>, each side 64 to 8192");
+            out.push_back({size->width, size->height, from});
+            if (comma == all.npos) break;
+            all.remove_prefix(comma + 1);
+        }
+        return out;
+    }();
+    static size_t next = 0;
+    while (next < sizes.size() && g_pictures >= sizes[next].from) {
+        const auto& size = sizes[next++];
+        if (!g_display->resize_headless(size.width, size.height)) rt::fatal("QILIN_RESIZE is for headless runs");
+        g_target_width = size.width, g_target_height = size.height;
+    }
+}
+
 void measure_screen() {
+    scripted_resize();
     // The screen's shape, or the shape the settings ask for (aspect): the window letterboxes or
-    // pillarboxes a picture of another shape.
+    // pillarboxes a picture of another shape. Below 1 on a portrait screen: each game's
+    // widen_to takes what its camera can.
     const float aspect = g_display->screen_aspect();
-    if (aspect > 0.0f)
-        g_screen_widening.store(std::clamp(aspect_ratio(g_settings, aspect) * 0.75f, 1.0f, 3.0f), std::memory_order_relaxed);
+    if (aspect > 0.0f) g_screen_widening.store(aspect::factor(aspect_ratio(g_settings, aspect)), std::memory_order_relaxed);
 }
 
 // iPadOS: the app in the background (the display saw it at its last poll):
@@ -164,8 +200,8 @@ void background(renderer::Source& src) {
     s.first = 0, s.count = 4;
 }
 
-void shot(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h) {
-    const std::string path = g_shots.folder + "/frame_" + std::to_string(g_pictures) + ".ppm";
+void shot(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, const char* name = "frame_") {
+    const std::string path = g_shots.folder + "/" + name + std::to_string(g_pictures) + ".ppm";
     static std::vector<uint8_t> rgb;
     if (!frame_tools::ppm_pixels(rgba, w, h, rgb)) rt::fatal("QILIN_SHOT: no valid %ux%u image for %s", w, h, path.c_str());
     std::FILE* f = qilin::open_utf8(path, "wb");
@@ -206,16 +242,6 @@ void set_texture_packs() {
 }  // namespace
 
 void start() {
-    // QILIN_PRESS (frame_tools.hpp), and QILIN_PRESS_2 to _4 for ports B to D.
-    {
-        const auto text = [](const char* name) {
-            const char* value = std::getenv(name);
-            return std::string_view(value ? value : "");
-        };
-        const auto error = g_inputs_script.load_ports({text("QILIN_PRESS"), text("QILIN_PRESS_2"), text("QILIN_PRESS_3"),
-                                                       text("QILIN_PRESS_4")});
-        if (!error.empty()) rt::fatal("QILIN_PRESS: %s", error.c_str());
-    }
     if (const char* limit = std::getenv("QILIN_PICTURES");
         limit && (!frame_tools::number(limit, g_picture_limit) || g_picture_limit == 0))
         rt::fatal("QILIN_PICTURES must be a positive picture count");
@@ -260,6 +286,9 @@ void start() {
     o.picture = picture_of(g_settings);
     qilin::host::Gpu::prefer(g_settings.gpu);
     g_display = std::make_unique<qilin::host::Display>(o);
+    g_target_width = o.width, g_target_height = o.height;
+    const char* screen_too = std::getenv("QILIN_SHOT_SCREEN");
+    g_shot_screen = o.headless && !g_shots.folder.empty() && screen_too && *screen_too && *screen_too != '0';
     g_thread = std::this_thread::get_id();
     g_scale = g_settings.scale;
     if (g_scale == 0) {  // auto: the smallest whole multiple whose 480 picture lines fill the screen's height
@@ -288,6 +317,9 @@ void start() {
             g_menu->notify(text);
         }
         g_menu->offer_frame_rates(game::frame_rate_choice());
+#if defined(QILIN_ASPECT_NOTE)  // (CMake: a game that widens its world, game::widen_to)
+        g_menu->offer_aspect(QILIN_ASPECT_NOTE);
+#endif
         g_menu->set_running_scale(g_scale);
         g_menu->set_frame_source([](std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
             if (!g_renderer || !g_last_presented) return false;
@@ -308,8 +340,9 @@ void start() {
 // running game's state between pictures.
 static void dump_ram_if_asked() {
     if (!g_dumps.includes(g_pictures)) return;
-    const uint8_t* ram = rt::ram_range(0x8C000000u, 0x01000000u);
-    if (!ram) rt::fatal("QILIN_DUMP: main RAM isn't mapped");
+    // (Main RAM read as it is, in checked builds too: guest memory is indexed by address.)
+    if (!rt::g_mem) rt::fatal("QILIN_DUMP: main RAM isn't mapped");
+    const uint8_t* ram = rt::g_mem + 0x8C000000u;
     const std::string path = g_dumps.folder + "/ram_" + std::to_string(g_pictures) + ".bin";
     std::FILE* f = qilin::open_utf8(path, "wb");
     const bool written = f && std::fwrite(ram, 1, 0x01000000u, f) == 0x01000000u;
@@ -491,6 +524,7 @@ void vblank() {
         p = g_renderer->picture(address);
     }
     if (!p.image) return;
+    bool shoot = false;
     if (g_drawn) {
         // Keep guest picture numbers, captures and replay timing independent
         // of whether the host compositor can accept this frame immediately.
@@ -498,9 +532,12 @@ void vblank() {
         g_present_pending = true;
         ++g_pictures;
         dump_ram_if_asked();
-        if (g_shots.includes(g_pictures)) shot(g_renderer->read_back(address), p.width, p.height);
+        shoot = g_shots.includes(g_pictures);
+        if (shoot) shot(g_renderer->read_back(address), p.width, p.height);
     }
+    // 4:3, widened as it was drawn: never stretched (a movie is never widened).
     if (g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / g_scale, true, p.revision)) {
+        if (shoot && g_shot_screen) shot(g_display->read_back(), g_target_width, g_target_height, "screen_");
         g_last_presented = address;
         g_present_pending = false;
         if (g_menu) g_menu->frame_shown();  // (F9: a capture takes it)
@@ -519,6 +556,25 @@ void show(uint32_t width, uint32_t height, const uint8_t* rgba) {
 }
 
 namespace {
+// QILIN_PRESS, and QILIN_PRESS_2 to _4 for ports B to D (frame_tools.hpp),
+// read at the first use: the Maple driver's first look for controllers can
+// come before the window (Toy Commander's). A scripted port is connected
+// without a pad, so a headless run takes the real Maple and multiplayer paths.
+void apply_scripted(maple::Controls& c, unsigned port) {
+    static const frame_tools::InputScript script = [] {
+        const auto text = [](const char* name) {
+            const char* value = std::getenv(name);
+            return std::string_view(value ? value : "");
+        };
+        frame_tools::InputScript loaded;
+        const auto error = loaded.load_ports({text("QILIN_PRESS"), text("QILIN_PRESS_2"), text("QILIN_PRESS_3"),
+                                              text("QILIN_PRESS_4")});
+        if (!error.empty()) rt::fatal("QILIN_PRESS: %s", error.c_str());
+        return loaded;
+    }();
+    script.apply(port, g_pictures, c);
+}
+
 // The bindings (settings.hpp) with each key's code looked up once, again
 // when the menu changes them.
 struct Input {
@@ -548,18 +604,15 @@ void look_up_controls() {
 }
 }  // namespace
 
-maple::Controls controls(unsigned port) {
+// A port's controller through the bindings (settings.hpp). Port A always has a
+// controller, with keyboard and mouse fallbacks; the others are the host's other
+// pads. While the menu is open it has the input: port A stays connected with
+// nothing pressed, the others are disconnected.
+maple::Controls pad_controls(unsigned port) {
     maple::Controls c;
-    if (!g_display || port > 3) return c;
     const auto p = g_display->pad_state(port);
-    // Port A always has a controller, with keyboard and mouse fallbacks.
-    // Opening the menu neutralizes its inputs without disconnecting it.
     c.connected = port == 0 || (p.connected && (!g_menu || !g_menu->is_open()));
-    if (g_menu && g_menu->is_open()) return c;
-    if (!c.connected) {
-        g_inputs_script.apply(port, g_pictures, c);  // a replay's port is connected without a pad
-        return c;
-    }
+    if (!c.connected || (g_menu && g_menu->is_open())) return c;
     if (!g_inputs_ready || (g_menu && g_menu->take_controls_changed())) look_up_controls();
     using namespace qilin::host;
     const uint32_t held = p.buttons | (p.lt > 0.5f ? uint32_t{kPadLT} : 0u) | (p.rt > 0.5f ? uint32_t{kPadRT} : 0u);
@@ -604,7 +657,20 @@ maple::Controls controls(unsigned port) {
     c.y = static_cast<uint8_t>(std::lround(std::clamp(ly, -1.0f, 1.0f) * 127.5f + 127.5f));
     if (on[kCtlStickLeft] != on[kCtlStickRight]) c.x = on[kCtlStickLeft] ? 0 : 255;
     if (on[kCtlStickUp] != on[kCtlStickDown]) c.y = on[kCtlStickUp] ? 0 : 255;
-    g_inputs_script.apply(port, g_pictures, c);
+    return c;
+}
+
+maple::Controls controls(unsigned port) {
+    maple::Controls c;
+    if (port > 3) return c;
+    if (!g_display) {
+        // Scripted pads are there for the driver's first look for controllers,
+        // which can come before the window.
+        apply_scripted(c, port);
+        return c;
+    }
+    c = pad_controls(port);
+    if (!(g_menu && g_menu->is_open())) apply_scripted(c, port);
     return c;
 }
 
