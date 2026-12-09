@@ -1,12 +1,10 @@
 // The port's screen (video.hpp).
 #include "video.hpp"
-#include "video_options.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <iterator>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +20,7 @@
 #include <SDL3/SDL.h>
 
 #include "clock.hpp"
+#include "frame_tools.hpp"
 #include "game.hpp"
 #include "guest.hpp"
 #include "menu.hpp"
@@ -49,9 +48,10 @@ Settings g_settings;
 std::filesystem::path g_data;
 std::unique_ptr<Menu> g_menu;
 std::thread::id g_thread;
-std::string g_shot_folder;
-uint64_t g_shot_every = 60, g_pictures = 0;
-uint64_t g_shot_from = 0, g_shot_to = UINT64_MAX;  // QILIN_SHOT's window of pictures
+frame_tools::Captures g_shots, g_dumps;
+frame_tools::InputScript g_inputs_script;
+uint64_t g_pictures = 0, g_picture_limit = 0;
+std::optional<uint64_t> g_scene_picture;
 uint32_t g_scale = 2, g_last_drawn = 0;
 std::optional<uint32_t> g_last_presented;  // renderer framebuffer address, never a Vulkan handle
 bool g_drawn = false;  // new guest render since the last vertical blank
@@ -60,18 +60,14 @@ bool g_present_pending = false;  // the compositor still needs the latest frame
 // thread for the guest's.
 std::atomic<float> g_screen_widening{1.0f};
 
-// The program ends here (the window closed, Quit in the menu): the pipelines
-// made since the saver's last write kept first, as nothing runs after _Exit
-// (18 Wheeler's).
-[[noreturn]] void quit() {
-    if (g_renderer) g_renderer->save_pipelines();
-    std::fflush(nullptr);
-    std::_Exit(0);  // guest threads are parked on host threads: no static destructors
-}
+[[noreturn]] void quit();
 
 void measure_screen() {
+    // The screen's shape, or the shape the settings ask for (aspect): the window letterboxes or
+    // pillarboxes a picture of another shape.
     const float aspect = g_display->screen_aspect();
-    if (aspect > 0.0f) g_screen_widening.store(std::clamp(aspect * 0.75f, 1.0f, 3.0f), std::memory_order_relaxed);
+    if (aspect > 0.0f)
+        g_screen_widening.store(std::clamp(aspect_ratio(g_settings, aspect) * 0.75f, 1.0f, 3.0f), std::memory_order_relaxed);
 }
 
 // iPadOS: the app in the background (the display saw it at its last poll):
@@ -169,16 +165,28 @@ void background(renderer::Source& src) {
 }
 
 void shot(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h) {
-    if (!w || !h || rgba.size() % 4 != 0 || rgba.size() / 4 != uint64_t(w) * h)
-        rt::fatal("QILIN_SHOT: no complete image was read back");
-    const std::string path = g_shot_folder + "/frame_" + std::to_string(g_pictures) + ".ppm";
+    const std::string path = g_shots.folder + "/frame_" + std::to_string(g_pictures) + ".ppm";
+    static std::vector<uint8_t> rgb;
+    if (!frame_tools::ppm_pixels(rgba, w, h, rgb)) rt::fatal("QILIN_SHOT: no valid %ux%u image for %s", w, h, path.c_str());
     std::FILE* f = qilin::open_utf8(path, "wb");
     if (!f) rt::fatal("can't write %s: %s", path.c_str(), std::strerror(errno));
-    const bool header = std::fprintf(f, "P6\n%u %u\n255\n", w, h) >= 0;
-    std::vector<uint8_t> rgb(rgba.size() / 4 * 3);
-    for (size_t k = 0, o = 0; k + 3 < rgba.size(); k += 4, o += 3) rgb[o] = rgba[k], rgb[o + 1] = rgba[k + 1], rgb[o + 2] = rgba[k + 2];
-    const bool written = header && std::fwrite(rgb.data(), 1, rgb.size(), f) == rgb.size();
+    const bool written = std::fprintf(f, "P6\n%u %u\n255\n", w, h) > 0 &&
+                         std::fwrite(rgb.data(), 1, rgb.size(), f) == rgb.size();
     if (std::fclose(f) != 0 || !written) rt::fatal("can't write %s", path.c_str());
+}
+
+void prepare_capture_folder(const frame_tools::Captures& captures, const char* option) {
+    if (captures.folder.empty()) return;
+    std::error_code error;
+    std::filesystem::create_directories(qilin::native_path(captures.folder), error);
+    if (error) rt::fatal("%s: cannot create %s: %s", option, captures.folder.c_str(), error.message().c_str());
+}
+
+[[noreturn]] void quit() {
+    if (g_renderer) g_renderer->save_pipelines();
+    sound::finish_capture();
+    std::fflush(nullptr);
+    std::_Exit(0);  // guest threads are parked on host threads
 }
 
 // The texture packs' folders, as the settings say: in the data folder.
@@ -198,6 +206,30 @@ void set_texture_packs() {
 }  // namespace
 
 void start() {
+    // QILIN_PRESS (frame_tools.hpp), and QILIN_PRESS_2 to _4 for ports B to D.
+    {
+        const auto text = [](const char* name) {
+            const char* value = std::getenv(name);
+            return std::string_view(value ? value : "");
+        };
+        const auto error = g_inputs_script.load_ports({text("QILIN_PRESS"), text("QILIN_PRESS_2"), text("QILIN_PRESS_3"),
+                                                       text("QILIN_PRESS_4")});
+        if (!error.empty()) rt::fatal("QILIN_PRESS: %s", error.c_str());
+    }
+    if (const char* limit = std::getenv("QILIN_PICTURES");
+        limit && (!frame_tools::number(limit, g_picture_limit) || g_picture_limit == 0))
+        rt::fatal("QILIN_PICTURES must be a positive picture count");
+    if (const char* scene = std::getenv("QILIN_DUMP_SCENE")) {
+        uint64_t picture = 0;
+        if (!frame_tools::number(scene, picture)) rt::fatal("QILIN_DUMP_SCENE must be a non-negative picture number");
+        g_scene_picture = picture;
+    }
+    if (const auto shots = qilin::env_utf8("QILIN_SHOT"); !shots.empty() && !frame_tools::parse_captures(shots, g_shots))
+        rt::fatal("QILIN_SHOT: use folder[,every[,first-last]] or folder,@picture[,picture...]");
+    if (const auto dumps = qilin::env_utf8("QILIN_DUMP"); !dumps.empty() && !frame_tools::parse_dumps(dumps, g_dumps))
+        rt::fatal("QILIN_DUMP: use folder,picture[,picture...]");
+    prepare_capture_folder(g_shots, "QILIN_SHOT");
+    prepare_capture_folder(g_dumps, "QILIN_DUMP");
     g_data = qilin::host::user_folder();
     // A restore asked for from the menu: before anything reads the saves.
     if (std::string error; !apply_save_restore(g_data, error))
@@ -218,7 +250,7 @@ void start() {
     // QILIN_SCREEN=<width>x<height>: the headless target's size (the screen's
     // shape, which the picture is widened for), 1280x960 if not given.
     if (const char* screen = std::getenv("QILIN_SCREEN"); screen && o.headless) {
-        const auto size = screen_size(screen);
+        const auto size = frame_tools::screen_size(screen);
         if (!size) rt::fatal("QILIN_SCREEN must be <width>x<height>, 64 to 8192 each");
         o.width = size->width;
         o.height = size->height;
@@ -238,7 +270,7 @@ void start() {
         g_scale = h > 0 ? static_cast<uint32_t>(std::clamp((h + 479) / 480, 1, 8)) : 2u;
     }
     if (const char* text = std::getenv("QILIN_SCALE")) {
-        const auto scale = render_scale(text);
+        const auto scale = frame_tools::render_scale(text);
         if (!scale) rt::fatal("QILIN_SCALE must be 1 to 8");
         g_scale = *scale;
     }
@@ -267,16 +299,6 @@ void start() {
             return !rgba.empty() && rgba.size() == size_t{width} * height * 4;
         });
     }
-    // QILIN_SHOT=<folder>[,<every>[,<from>-<to>]]: every <every>th picture (60), only from picture
-    // <from> to <to> if given (a dense look at a moment without a shot of the whole run).
-    if (const std::string shots = qilin::env_utf8("QILIN_SHOT"); !shots.empty()) {
-        const auto options = capture_options(shots, true);
-        if (!options) rt::fatal("QILIN_SHOT: <folder>[,<every>[,<from>-<to>]], every at least 1");
-        g_shot_folder = options->folder;
-        g_shot_every = options->every;
-        g_shot_from = options->first;
-        g_shot_to = options->last;
-    }
     measure_screen();
     std::fprintf(stderr, QILIN_APP ": drawing with %s\n", g_display->device_name().c_str());
 }
@@ -285,30 +307,10 @@ void start() {
 // <folder>/ram_<picture>.bin when that picture is shown, for comparing a
 // running game's state between pictures.
 static void dump_ram_if_asked() {
-    static std::string folder;
-    static std::vector<uint64_t> at = [] {
-        std::vector<uint64_t> v;
-        const std::string all = qilin::env_utf8("QILIN_DUMP");
-        if (all.empty()) return v;
-        const size_t comma = all.find(',');
-        if (comma == 0 || comma == std::string::npos) rt::fatal("QILIN_DUMP: <folder>,<picture>[,...]");
-        folder = all.substr(0, comma);
-        std::string_view remaining(all);
-        remaining.remove_prefix(comma + 1);
-        for (;;) {
-            const auto next = remaining.find(',');
-            uint64_t picture = 0;
-            if (!read_decimal(remaining.substr(0, next), picture)) rt::fatal("QILIN_DUMP: invalid picture number");
-            v.push_back(picture);
-            if (next == std::string_view::npos) break;
-            remaining.remove_prefix(next + 1);
-        }
-        return v;
-    }();
-    if (std::find(at.begin(), at.end(), g_pictures) == at.end()) return;
+    if (!g_dumps.includes(g_pictures)) return;
     const uint8_t* ram = rt::ram_range(0x8C000000u, 0x01000000u);
     if (!ram) rt::fatal("QILIN_DUMP: main RAM isn't mapped");
-    const std::string path = folder + "/ram_" + std::to_string(g_pictures) + ".bin";
+    const std::string path = g_dumps.folder + "/ram_" + std::to_string(g_pictures) + ".bin";
     std::FILE* f = qilin::open_utf8(path, "wb");
     const bool written = f && std::fwrite(ram, 1, 0x01000000u, f) == 0x01000000u;
     if (!f || std::fclose(f) != 0 || !written) rt::fatal("QILIN_DUMP: cannot write %s", path.c_str());
@@ -387,28 +389,18 @@ void render() {
     }
     // QILIN_DUMP_SCENE=<picture>: the first render at or after that picture,
     // strip by strip (list, words, vertex count, x/y extent, 1/w range), to stderr.
-    static const auto dump_at = []() -> std::optional<uint64_t> {
-        const char* text = std::getenv("QILIN_DUMP_SCENE");
-        if (!text) return std::nullopt;
-        uint64_t picture = 0;
-        if (!read_decimal(std::string_view(text), picture)) rt::fatal("QILIN_DUMP_SCENE: invalid picture number");
-        return picture;
-    }();
-    if (dump_at && g_pictures >= *dump_at) {
-        static bool dumped = false;
-        if (!dumped) {
-            dumped = true;
-            for_submitted_strip(*src.scene, [&](const ta::Strip& s) {
-                float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
-                for (uint32_t k = s.first; k < s.first + s.count; ++k) {
-                    const ta::Vertex& v = src.scene->vertices[k];
-                    x0 = std::min(x0, v.x), x1 = std::max(x1, v.x), y0 = std::min(y0, v.y), y1 = std::max(y1, v.y);
-                    z0 = std::min(z0, v.z), z1 = std::max(z1, v.z);
-                }
-                std::fprintf(stderr, "strip list %d pcw %08X isp %08X tsp %08X tcw %08X n %u x %.1f..%.1f y %.1f..%.1f z %g..%g\n",
-                             int(s.list), s.pcw, s.isp, s.tsp[0], s.tcw[0], s.count, x0, x1, y0, y1, z0, z1);
-            });
-        }
+    if (g_scene_picture && g_pictures >= *g_scene_picture) {
+        g_scene_picture.reset();
+        for_submitted_strip(*src.scene, [&](const ta::Strip& s) {
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+            for (uint32_t k = s.first; k < s.first + s.count; ++k) {
+                const ta::Vertex& v = src.scene->vertices[k];
+                x0 = std::min(x0, v.x), x1 = std::max(x1, v.x), y0 = std::min(y0, v.y), y1 = std::max(y1, v.y);
+                z0 = std::min(z0, v.z), z1 = std::max(z1, v.z);
+            }
+            std::fprintf(stderr, "strip list %d pcw %08X isp %08X tsp %08X tcw %08X n %u x %.1f..%.1f y %.1f..%.1f z %g..%g\n",
+                         int(s.list), s.pcw, s.isp, s.tsp[0], s.tcw[0], s.count, x0, x1, y0, y1, z0, z1);
+        });
     }
     g_renderer->draw(src);
     g_last_drawn = src.frame_buffer;
@@ -505,60 +497,26 @@ void vblank() {
         g_drawn = false;
         g_present_pending = true;
         ++g_pictures;
-        if (!g_shot_folder.empty() && g_pictures % g_shot_every == 0 && g_pictures >= g_shot_from && g_pictures <= g_shot_to)
-            shot(g_renderer->read_back(address), p.width, p.height);
         dump_ram_if_asked();
+        if (g_shots.includes(g_pictures)) shot(g_renderer->read_back(address), p.width, p.height);
     }
-    if (!g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / g_scale, true, p.revision)) return;
-    g_last_presented = address;
-    g_present_pending = false;
-    if (g_menu) g_menu->frame_shown();
+    if (g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / g_scale, true, p.revision)) {
+        g_last_presented = address;
+        g_present_pending = false;
+        if (g_menu) g_menu->frame_shown();  // (F9: a capture takes it)
+    }
+    // The limit counts pictures drawn (its shot and dump are taken above), so a present the
+    // window refused can't let the count step past it and the run go on for ever.
+    if (g_picture_limit && g_pictures >= g_picture_limit) {
+        rt::log("QILIN_PICTURES: reached %llu", static_cast<unsigned long long>(g_pictures));
+        quit();
+    }
 }
 
 void show(uint32_t width, uint32_t height, const uint8_t* rgba) {
     if (!g_display) return;
     g_display->present(width, height, rgba, 4.0f / 3.0f, height);
 }
-
-namespace {
-// QILIN_PRESS=<button>@<picture>[,...]: presses a button for ten pictures from
-// the given one (button: a, b, x, y, start, up, down, left, right, lt, rt),
-// for driving a run without a window; <button>@<first>-<last>/<every>
-// presses it every so many pictures, and <button>@<first>+<pictures> holds it.
-struct Press {
-    uint16_t button;
-    bool lt, rt;
-    PressTiming timing;
-};
-
-std::vector<Press> scripted_presses() {
-    std::vector<Press> out;
-    const char* s = std::getenv("QILIN_PRESS");
-    if (!s) return out;
-    static constexpr struct {
-        const char* name;
-        uint16_t button;
-    } kNames[] = {{"a", maple::kA},      {"b", maple::kB},      {"x", maple::kX},        {"y", maple::kY},
-                  {"start", maple::kStart}, {"up", maple::kUp}, {"down", maple::kDown}, {"left", maple::kLeft},
-                  {"right", maple::kRight}, {"lt", 0},          {"rt", 0}};
-    const std::string all = s;
-    if (all.ends_with(',')) rt::fatal("QILIN_PRESS: missing input after the last comma");
-    for (size_t at = 0; at < all.size();) {
-        const size_t end = std::min(all.find(',', at), all.size());
-        const std::string item = all.substr(at, end - at);
-        at = end + 1;
-        const size_t sign = item.find('@');
-        if (sign == std::string::npos) rt::fatal("QILIN_PRESS: %s has no @<picture>", item.c_str());
-        const std::string name = item.substr(0, sign);
-        const auto* button = std::find_if(std::begin(kNames), std::end(kNames), [&](const auto& n) { return name == n.name; });
-        if (button == std::end(kNames)) rt::fatal("QILIN_PRESS: no button called %s", name.c_str());
-        const auto timing = press_timing(std::string_view(item).substr(sign + 1));
-        if (!timing) rt::fatal("QILIN_PRESS: invalid timing in %s (repeat interval must be at least 20)", item.c_str());
-        out.push_back({button->button, name == "lt", name == "rt", *timing});
-    }
-    return out;
-}
-}  // namespace
 
 namespace {
 // The bindings (settings.hpp) with each key's code looked up once, again
@@ -597,7 +555,11 @@ maple::Controls controls(unsigned port) {
     // Port A always has a controller, with keyboard and mouse fallbacks.
     // Opening the menu neutralizes its inputs without disconnecting it.
     c.connected = port == 0 || (p.connected && (!g_menu || !g_menu->is_open()));
-    if (!c.connected || (g_menu && g_menu->is_open())) return c;
+    if (g_menu && g_menu->is_open()) return c;
+    if (!c.connected) {
+        g_inputs_script.apply(port, g_pictures, c);  // a replay's port is connected without a pad
+        return c;
+    }
     if (!g_inputs_ready || (g_menu && g_menu->take_controls_changed())) look_up_controls();
     using namespace qilin::host;
     const uint32_t held = p.buttons | (p.lt > 0.5f ? uint32_t{kPadLT} : 0u) | (p.rt > 0.5f ? uint32_t{kPadRT} : 0u);
@@ -642,14 +604,7 @@ maple::Controls controls(unsigned port) {
     c.y = static_cast<uint8_t>(std::lround(std::clamp(ly, -1.0f, 1.0f) * 127.5f + 127.5f));
     if (on[kCtlStickLeft] != on[kCtlStickRight]) c.x = on[kCtlStickLeft] ? 0 : 255;
     if (on[kCtlStickUp] != on[kCtlStickDown]) c.y = on[kCtlStickUp] ? 0 : 255;
-    if (port != 0) return c;
-    static const std::vector<Press> presses = scripted_presses();
-    for (const Press& p2 : presses)
-        if (p2.timing.active(g_pictures)) {
-            c.buttons |= p2.button;
-            if (p2.lt) c.lt = 255;
-            if (p2.rt) c.rt = 255;
-        }
+    g_inputs_script.apply(port, g_pictures, c);
     return c;
 }
 

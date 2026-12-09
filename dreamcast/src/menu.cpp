@@ -597,6 +597,28 @@ void Menu::display_page() {
 #endif
 
     ImGui::SeparatorText("Picture");
+    if (aspect_) {
+        // The picture's shape: the game's world is widened to it (video.cpp); auto is the
+        // window's own, whatever it is.
+        struct Shape {
+            unsigned w, h;
+            const char* name;
+        };
+        static constexpr Shape kShapes[] = {
+            {0, 0, "Auto (the screen's shape)"}, {4, 3, "4:3 (the original)"}, {16, 10, "16:10"},
+            {16, 9, "16:9"}, {64, 27, "21:9 ultrawide"}, {32, 9, "32:9 super ultrawide"},
+        };
+        std::string current = std::to_string(s_.aspect_w) + ":" + std::to_string(s_.aspect_h);
+        for (const Shape& k : kShapes)
+            if (k.w == s_.aspect_w && k.h == s_.aspect_h) current = k.name;
+        if (ImGui::BeginCombo("Aspect ratio", current.c_str())) {
+            for (const Shape& k : kShapes)
+                if (ImGui::Selectable(k.name, k.w == s_.aspect_w && k.h == s_.aspect_h)) s_.aspect_w = k.w, s_.aspect_h = k.h;
+            ImGui::EndCombo();
+        }
+        ImGui::TextDisabled("(wider: more at the sides, never stretched; movies stay 4:3)");
+        if (!aspect_note_.empty()) ImGui::TextDisabled("%s", aspect_note_.c_str());
+    }
     int mode = int(s_.scaling);
     ImGui::RadioButton("Whole multiples (sharpest)", &mode, int(host::Scaling::integer));
     ImGui::SameLine();
@@ -773,7 +795,9 @@ void Menu::game_page() {
     int volume = int(s_.volume);
     if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = unsigned(volume);
     ImGui::Checkbox("Mute when another window has the keyboard", &s_.mute_unfocused);
+#if !defined(QILIN_IOS)
     // The playback device: the system's default (followed when it changes), or one by name.
+    // (Not on iPadOS: the system chooses where sound goes.)
     if (ImGui::BeginCombo("Sound device (from the next start)", s_.sound_device.empty() ? "The system's default" : s_.sound_device.c_str())) {
         // Asked each time the list opens: a headset plugged in since shows up.
         if (ImGui::IsWindowAppearing()) sound_devices_ = host::AudioOut::playback_devices();
@@ -782,6 +806,7 @@ void Menu::game_page() {
             if (ImGui::Selectable(name.c_str(), s_.sound_device == name)) s_.sound_device = name;
         ImGui::EndCombo();
     }
+#endif
 
     ImGui::SeparatorText("About");
     ImGui::TextWrapped(QILIN_APP_TITLE " QilinRecomp %s: a static recompilation, the game's own code compiled for this computer.",

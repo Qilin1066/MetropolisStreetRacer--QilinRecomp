@@ -13,7 +13,6 @@
 
 #include "qilin/host/pad.hpp"
 #include "settings.hpp"
-#include "video_options.hpp"
 #include "system.hpp"
 
 // The runtime's messages, for the settings file's loader (no runtime here).
@@ -53,7 +52,8 @@ bool same(const tc::Settings& a, const tc::Settings& b) {
         a.rumble != b.rumble || a.language != b.language || a.stereo != b.stereo || a.anisotropy != b.anisotropy || a.msaa != b.msaa ||
         a.texture_packs != b.texture_packs || a.dump_textures != b.dump_textures ||
         a.rumble_strength != b.rumble_strength || a.volume != b.volume || a.mute_unfocused != b.mute_unfocused ||
-        a.sound_device != b.sound_device || a.stick_deadzone != b.stick_deadzone)
+        a.sound_device != b.sound_device || a.stick_deadzone != b.stick_deadzone || a.low_latency != b.low_latency || a.smaa != b.smaa || a.fsr != b.fsr ||
+        a.sharpness != b.sharpness || a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.frame_rate != b.frame_rate)
         return false;
     for (unsigned c = 0; c < tc::kControlCount; ++c)
         if (a.controls[c] != b.controls[c]) return false;
@@ -70,27 +70,6 @@ std::string error_of(const std::string& text) {
 }  // namespace
 
 int main() {
-    using namespace dreamcast::video;
-    const auto repeat = press_timing("0-18446744073709551615/20");
-    check(repeat && repeat->active(8) && !repeat->active(19) && repeat->active(UINT64_MAX - 15), "a full-width repeat stays bounded");
-    const auto held = press_timing("18446744073709551614+4");
-    check(held && held->active(UINT64_MAX) && !held->active(0), "a hold cannot wrap to frame zero");
-    check(!press_timing("10-1/20") && !press_timing("18446744073709551616") && !press_timing("1+0"), "invalid scripted input is rejected");
-    const auto screen = screen_size("1280x960");
-    check(screen && screen->width == 1280 && screen->height == 960, "read the complete headless screen size");
-    check(!screen_size("1280x960extra") && !screen_size("4294967424x960") && !screen_size("1280x+960"),
-          "reject a malformed or overflowing headless screen size");
-    check(render_scale("8") == 8u && !render_scale("2x") && !render_scale("-1") && !render_scale("4294967298"),
-          "read the render scale without accepting trailing text or wrapping");
-    check(!capture_options("shots,-1", true) && !capture_options("shots,12x", false) &&
-              !capture_options("shots,18446744073709551616", true) && !capture_options(",10", false),
-          "reject an invalid screenshot interval or folder");
-    const auto capture = capture_options("shots,2,10-20", true);
-    check(capture && capture->folder == "shots" && capture->every == 2 && capture->first == 10 && capture->last == 20,
-          "read the complete screenshot range");
-    check(!capture_options("shots,2,10-20", false) && !capture_options("shots,2,-20", true) &&
-              !capture_options("shots,2,10-", true) && !capture_options("shots,2,20-10", true),
-          "reject unavailable, incomplete or reversed screenshot ranges");
     using tc::Binding;
     namespace host = qilin::host;
     const tc::Settings d = tc::default_settings();
@@ -141,6 +120,32 @@ int main() {
         check(error_of("[controls]\na = key:\"#\n").find("closing quote") != std::string::npos, "an unclosed quote is reported");
         check(tc::parse_settings("[display]\ninternal_scale = Auto\n", back, e) && back.scale == 0, "internal_scale's auto in any case");
     }
+    {
+        tc::Settings s;
+        std::string e;
+        check(tc::parse_settings("[display]\nhud_placement = custom\nhud_inset_x = 5\nhud_inset_y = 30\n", s, e) && same(s, tc::default_settings()) &&
+                  tc::settings_text(s).find("hud_") == std::string::npos,
+              "Toy Commander 0.18.0-0.18.2's retired HUD keys read without complaint and are not written again");
+    }
+    {
+        tc::Settings s;
+        std::string e;
+        check(tc::parse_settings("[display]\naspect = 64:27\nantialiasing = smaa\nfsr = true\nsharpness = 35\n", s, e) &&
+                  s.aspect_w == 64 && s.aspect_h == 27 && s.smaa && s.fsr && s.sharpness == 35,
+              "aspect, SMAA, FSR and its sharpness are read");
+        tc::Settings back;
+        check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "aspect, SMAA and FSR read back as written");
+        const auto p = tc::picture_of(s);
+        check(p.smaa && p.fsr && p.sharpness > 0.34f && p.sharpness < 0.36f, "the picture takes SMAA, FSR and its sharpness");
+        check(tc::aspect_ratio(tc::default_settings(), 2.5f) == 2.5f && tc::aspect_ratio(s, 1.0f) > 2.37f && tc::aspect_ratio(s, 1.0f) < 2.38f,
+              "aspect auto follows the screen; a set one doesn't");
+        check(tc::parse_settings("[display]\naspect = 16:9\naspect = auto\n", s, e) && s.aspect_w == 0 && s.aspect_h == 0, "aspect = auto");
+    }
+    check(error_of("[display]\naspect = 5:4\n").rfind("line 2: aspect is auto or width:height", 0) == 0, "an aspect narrower than 4:3");
+    check(error_of("[display]\naspect = 9:1\n").rfind("line 2: aspect is auto or width:height", 0) == 0, "an aspect wider than 4:1");
+    check(error_of("[display]\naspect = 16:\n").rfind("line 2: aspect is auto or width:height", 0) == 0, "an aspect without its height");
+    check(error_of("[display]\nantialiasing = fxaa\n").rfind("line 2: antialiasing is off or smaa", 0) == 0, "an unknown anti-aliasing");
+    check(error_of("[display]\nsharpness = 101\n").rfind("line 2: sharpness is a whole number from 0 to 100", 0) == 0, "a sharpness out of range");
     {
         tc::Settings s;
         std::string e;
@@ -197,6 +202,7 @@ int main() {
         s.smooth = false, s.look = host::Look::crt, s.scanlines = 80, s.mask = 0, s.scale = 5;
         s.vsync = false, s.gpu = "AMD Radeon RX 6600", s.rumble = false, s.language = 3, s.stereo = false, s.performance_overlay = true;
         s.anisotropy = 8, s.msaa = 8, s.texture_packs = false, s.dump_textures = true, s.rumble_strength = 40, s.volume = 65, s.mute_unfocused = true;
+        s.low_latency = false, s.sound_device = "Speakers (Realtek Audio)", s.aspect_w = 16, s.aspect_h = 10, s.frame_rate = 144;
         s.controls[tc::kCtlL] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         tc::Settings back;
         std::string e;
@@ -221,7 +227,7 @@ int main() {
     check(error_of("[controls]\r\na = pad:A\r\n").empty(), "Windows line endings");
     check(error_of("\xEF\xBB\xBF[controls]\na = pad:A\n").empty(), "UTF-8 BOM from Windows editors");
     {
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / std::filesystem::path(u8"msr_settings_保_é");
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / (std::filesystem::path(QILIN_APP) += std::filesystem::path(u8"_settings_保_é"));
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         const tc::Settings s = tc::load_settings(dir);

@@ -474,6 +474,7 @@ struct Renderer::Impl {
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
+    Buffer readback_buffer{};  // reused by every read_back
     // The translucent modifier volumes, for the fragment shader's test
     // (pvr.frag): a header, the volumes, their triangles.
     Buffer volume_buffer{};
@@ -2085,19 +2086,30 @@ struct Renderer::Impl {
         return {c.image, c.view, c.width, c.height, it->second.widen, it->second.revision};
     }
 
-    std::vector<uint8_t> read_back(const Target* target) {
-        if (!target || !target->revision) return {};
+    std::vector<uint8_t> read_back() {
+        if (!current) return {};
+        const Image& colour = current->colour;
+        return read_back({colour.image, colour.view, colour.width, colour.height, current->widen});
+    }
+
+    std::vector<uint8_t> read_back(uint32_t frame_buffer) { return read_back(picture(frame_buffer)); }
+
+    std::vector<uint8_t> read_back(const Picture& picture) {
+        if (!picture.image) return {};
         wait();
-        const Image& colour = target->colour;
-        Buffer out = Buffer::host_visible(gpu, VkDeviceSize{colour.width} * colour.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        const VkDeviceSize bytes = VkDeviceSize{picture.width} * picture.height * 4;
+        if (readback_buffer.size < bytes) {
+            readback_buffer.destroy(gpu);
+            readback_buffer = Buffer::host_visible(gpu, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        }
         check(vkResetFences(gpu.device, 1, &fence), "vkResetFences");
         check(vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         check(vkBeginCommandBuffer(cmd, &bi), "vkBeginCommandBuffer");
         VkBufferImageCopy region{};
         region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.imageExtent = {colour.width, colour.height, 1};
-        vkCmdCopyImageToBuffer(cmd, colour.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out.buffer, 1, &region);
+        region.imageExtent = {picture.width, picture.height, 1};
+        vkCmdCopyImageToBuffer(cmd, picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_buffer.buffer, 1, &region);
         check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
         VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         cbi.commandBuffer = cmd;
@@ -2106,10 +2118,8 @@ struct Renderer::Impl {
         si.pCommandBufferInfos = &cbi;
         check(vkQueueSubmit2(gpu.queue, 1, &si, fence), "vkQueueSubmit2");
         wait();
-        const auto* p = static_cast<const uint8_t*>(out.mapped);
-        std::vector<uint8_t> px(p, p + out.size);
-        out.destroy(gpu);
-        return px;
+        const auto* p = static_cast<const uint8_t*>(readback_buffer.mapped);
+        return {p, p + bytes};
     }
 
     void destroy() {
@@ -2149,6 +2159,7 @@ struct Renderer::Impl {
         vertices.destroy(), indices.destroy(), volume_buffer.destroy(gpu);
         for (UploadStaging& slot : staging)
             for (Buffer& chunk : slot.chunks) chunk.destroy(gpu);
+        readback_buffer.destroy(gpu);
         vkDestroyDescriptorPool(gpu.device, volume_pool, nullptr);
         vkDestroyDescriptorSetLayout(gpu.device, volume_layout, nullptr);
         // The display may have submitted work after our last render.
@@ -2177,11 +2188,9 @@ unsigned Renderer::msaa() const { return impl_->samples; }
 size_t Renderer::keep_pipelines(const std::filesystem::path& file) { return impl_->keep_pipelines(file); }
 void Renderer::save_pipelines() { impl_->save_pipelines(); }
 void Renderer::set_per_pixel_sort(bool on) { impl_->per_pixel_sort = on; }
-std::vector<uint8_t> Renderer::read_back() { return impl_->read_back(impl_->current); }
-std::vector<uint8_t> Renderer::read_back(uint32_t frame_buffer) {
-    const auto target = impl_->targets.find(frame_buffer);
-    return target == impl_->targets.end() ? std::vector<uint8_t>{} : impl_->read_back(&target->second);
-}
+std::vector<uint8_t> Renderer::read_back() { return impl_->read_back(); }
+std::vector<uint8_t> Renderer::read_back(const Picture& picture) { return impl_->read_back(picture); }
+std::vector<uint8_t> Renderer::read_back(uint32_t frame_buffer) { return impl_->read_back(frame_buffer); }
 Picture Renderer::picture(uint32_t frame_buffer) const { return impl_->picture(frame_buffer); }
 const Renderer::Stats& Renderer::stats() const { return impl_->stats; }
 

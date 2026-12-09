@@ -59,6 +59,9 @@ struct Settings {
     std::string preset = "original";  // original, low-end, desktop
     bool fullscreen = false;          // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
     std::string monitor;              // the display's name (empty: the main one)
+    // The picture's shape, width:height (aspect = W:H, 4:3 to 4:1): the game's world is widened to
+    // it and the window letterboxes or pillarboxes it. 0:0 (auto): the window's own shape, any.
+    unsigned aspect_w = 0, aspect_h = 0;
     qilin::host::Scaling scaling = qilin::host::Scaling::fit;
     bool smooth = true;               // bilinear; off: nearest pixel
     qilin::host::Look look = qilin::host::Look::plain;
@@ -101,6 +104,9 @@ void apply_stick_deadzone(float& x, float& y, unsigned percent);
 bool apply_preset(Settings& s, const std::string& name);
 // The picture as the display takes it.
 qilin::host::Picture picture_of(const Settings& s);
+// The shape the picture is drawn at, width / height: the setting's, or with aspect = auto the
+// screen's own (`screen`, the window's or the headless target's width / height).
+float aspect_ratio(const Settings& s, float screen);
 
 // Read settings from text. On a problem: false, with `error` saying what
 // and where ("line 12: ...").

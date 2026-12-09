@@ -162,8 +162,10 @@ public:
     // been drawn there.
     Picture picture(uint32_t frame_buffer) const;
 
-    // Read a frame buffer as RGBA8. Without an address, read the last one drawn.
+    // RGBA8 readback of the last frame buffer drawn, of a selected picture, or
+    // of the frame buffer at an address (empty for one never drawn).
     std::vector<uint8_t> read_back();
+    std::vector<uint8_t> read_back(const Picture& picture);
     std::vector<uint8_t> read_back(uint32_t frame_buffer);
 
     struct Stats {

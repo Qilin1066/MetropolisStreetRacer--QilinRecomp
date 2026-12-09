@@ -67,6 +67,8 @@ void set_tick(void (*tick)());
 void set_device(std::string name);
 // The mixer thread and the host's output; after attach.
 void start();
+// Close a development WAV after the last complete block.
+void finish_capture();
 // The output's volume, 0 to 100, or muted (the settings).
 void set_volume(unsigned percent, bool muted);
 // The output stopped (the app in the background, iPadOS) or playing again.

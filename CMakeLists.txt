@@ -346,7 +346,7 @@ if(QILIN_HOST)
     # renderer, the SH-4's timer and DMA units, guest time, interrupts, the Maple bus, the
     # sound chip's channels and flash memory. Built without the game, so CI compiles it.
     add_library(dreamcast_hw STATIC dreamcast/src/pvr.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp
-        dreamcast/src/video.cpp dreamcast/src/maple.cpp dreamcast/src/sh4.cpp dreamcast/src/clock.cpp dreamcast/src/ta.cpp
+        dreamcast/src/video.cpp dreamcast/src/frame_tools.cpp dreamcast/src/maple.cpp dreamcast/src/sh4.cpp dreamcast/src/clock.cpp dreamcast/src/ta.cpp
         dreamcast/src/interrupts.cpp dreamcast/src/interrupt_clock.cpp dreamcast/src/sound.cpp dreamcast/src/flash.cpp dreamcast/src/aica.cpp)
     target_include_directories(dreamcast_hw PUBLIC dreamcast/src)
     target_link_libraries(dreamcast_hw PUBLIC qilin_runtime dreamcast_menu qilin_disc qilin_file_store PRIVATE SDL3::SDL3-static qilin_warnings)
@@ -387,6 +387,10 @@ if(QILIN_HOST)
     target_link_libraries(dreamcast_settings_test PRIVATE qilin_warnings qilin_file_store)
     target_compile_definitions(dreamcast_settings_test PRIVATE QILIN_APP="msr" QILIN_APP_TITLE="Metropolis Street Racer")
     add_test(NAME dreamcast_settings_test COMMAND dreamcast_settings_test)
+    add_executable(dreamcast_frame_tools_test dreamcast/tests/frame_tools_test.cpp dreamcast/src/frame_tools.cpp)
+    target_include_directories(dreamcast_frame_tools_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_frame_tools_test PRIVATE qilin_warnings)
+    add_test(NAME dreamcast_frame_tools_test COMMAND dreamcast_frame_tools_test)
     add_executable(dreamcast_save_history_test dreamcast/tests/save_history_test.cpp dreamcast/src/save_history.cpp)
     target_include_directories(dreamcast_save_history_test PRIVATE dreamcast/src recomp/runtime)
     target_link_libraries(dreamcast_save_history_test PRIVATE qilin_warnings qilin_file_store)

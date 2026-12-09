@@ -16,8 +16,9 @@ namespace dreamcast::video {
 // Reads the settings (<game>.ini in the data folder), opens the window
 // and creates the renderer and the settings menu. QILIN_HEADLESS=1: no window
 // and no menu (for machines without a display, and tests). QILIN_SCALE=<n>:
-// host pixels per game pixel (the settings' internal_scale otherwise). QILIN_SHOT=<folder>[,<every>]: writes every n-th
-// picture (default 60) there as frame_<number>.ppm.
+// host pixels per game pixel (the settings' internal_scale otherwise).
+// QILIN_SHOT writes selected pictures as frame_<number>.ppm in its folder.
+// QILIN_PICTURES ends the run after presenting the requested picture.
 void start();
 
 // STARTRENDER: draws the scene into its frame buffer.
@@ -37,12 +38,12 @@ void vblank();
 maple::Controls controls(unsigned port);
 
 // Called at each vertical blank, before anything else (the port's progress
-// report, msr/src/main.cpp); and the pictures shown so far.
+// report); and the pictures shown so far.
 void on_blank(void (*hook)());
 uint64_t pictures_shown();
 
-// Shows a picture the port made itself (the intro movie: msr/src/movie.cpp),
-// `rgba` width x height, after polling the window; nothing without one.
+// Shows a picture the port made itself, `rgba` width x height,
+// after polling the window.
 void show(uint32_t width, uint32_t height, const uint8_t* rgba);
 
 // The window's events, from the thread that opened it (a call from any other

@@ -242,6 +242,11 @@ host::Picture picture_of(const Settings& s) {
     return p;
 }
 
+float aspect_ratio(const Settings& s, float screen) {
+    if (s.aspect_w == 0 || s.aspect_h == 0) return screen;
+    return float(s.aspect_w) / float(s.aspect_h);
+}
+
 namespace {
 
 // Every line; a bad one stops it, or with keep_going is said and skipped (the rest still read).
@@ -300,13 +305,17 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             else ok = false;
             return ok ? true : fail(name + " is true or false");
         };
-        const auto number = [&](unsigned& to, unsigned lo, unsigned hi) {
+        // A whole number in a range: stored only if it is one. (quiet: the caller says what's wrong.)
+        const auto quiet_number = [&](unsigned& to, unsigned lo, unsigned hi) {
             unsigned x = 0;
             ok = !v.empty() && v.size() <= 4;
             for (char ch : v) ok = ok && std::isdigit(static_cast<unsigned char>(ch)), x = x * 10 + unsigned(ch - '0');
-            if (!ok || x < lo || x > hi) return fail(name + " is a whole number from " + std::to_string(lo) + " to " + std::to_string(hi));
+            if (!ok || x < lo || x > hi) return false;
             to = x;
             return true;
+        };
+        const auto number = [&](unsigned& to, unsigned lo, unsigned hi) {
+            return quiet_number(to, lo, hi) ? true : fail(name + " is a whole number from " + std::to_string(lo) + " to " + std::to_string(hi));
         };
         if (section == "display") {
             if (name == "preset") {
@@ -315,6 +324,24 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.fullscreen)) return false;
             } else if (name == "monitor") {
                 s.monitor = value;
+            } else if (name == "aspect") {
+                if (v == "auto") {
+                    s.aspect_w = s.aspect_h = 0;
+                } else {
+                    // W:H, whole numbers of up to four digits; from 4:3 (the game's own) to 4:1.
+                    const size_t colon = v.find(':');
+                    unsigned w = 0, h = 0;
+                    bool good = colon != std::string::npos && colon >= 1 && colon <= 4 && v.size() >= colon + 2 && v.size() <= colon + 5;
+                    for (size_t i = 0; good && i < v.size(); ++i) {
+                        if (i == colon) continue;
+                        good = std::isdigit(static_cast<unsigned char>(v[i])) != 0;
+                        unsigned& part = i < colon ? w : h;
+                        if (good) part = part * 10 + unsigned(v[i] - '0');
+                    }
+                    if (!good || w == 0 || h == 0 || w * 3 < h * 4 || w > h * 4)
+                        return fail("aspect is auto or width:height, from 4:3 to 4:1 (16:10, 16:9, 21:9, 32:9)");
+                    s.aspect_w = w, s.aspect_h = h;
+                }
             } else if (name == "scaling") {
                 if (v == "integer") s.scaling = host::Scaling::integer;
                 else if (v == "fit") s.scaling = host::Scaling::fit;
@@ -334,15 +361,13 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (v == "auto" || v == "0") s.scale = 0;  // auto
                 else if (!number(s.scale, 1, 8)) return false;
             } else if (name == "anisotropy") {
-                unsigned level = 0;  // (stored only once it is a power of two: a rejected value leaves nothing behind)
-                if (!number(level, 1, 16)) errors.pop_back();  // (one message for every wrong value, as msaa's)
-                if (level == 0 || (level & (level - 1))) return fail("anisotropy is 1, 2, 4, 8 or 16");
-                s.anisotropy = level;
+                unsigned x = 0;  // (stored only once it is a power of two; one message for every wrong value, as msaa's)
+                if (!quiet_number(x, 1, 16) || (x & (x - 1))) return fail("anisotropy is 1, 2, 4, 8 or 16");
+                s.anisotropy = x;
             } else if (name == "msaa") {
-                unsigned samples = 0;  // (as anisotropy)
-                if (!number(samples, 1, 8)) errors.pop_back();  // (number's own sentence: this one says what the numbers are)
-                if (samples == 0 || (samples & (samples - 1))) return fail("msaa is 1, 2, 4 or 8");
-                s.msaa = samples;
+                unsigned x = 0;  // (as anisotropy)
+                if (!quiet_number(x, 1, 8) || (x & (x - 1))) return fail("msaa is 1, 2, 4 or 8");
+                s.msaa = x;
             } else if (name == "texture_packs") {
                 if (!boolean(s.texture_packs)) return false;
             } else if (name == "dump_textures") {
@@ -355,6 +380,9 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.fsr)) return false;
             } else if (name == "sharpness") {
                 if (!number(s.sharpness, 0, 100)) return false;
+            } else if (name == "hud_placement" || name == "hud_inset_x" || name == "hud_inset_y") {
+                // Toy Commander 0.18.0 to 0.18.2's F1 HUD insets, replaced by the game's own Screen
+                // Borders (its issue #6): read without complaint, and not written again.
             } else if (name == "vsync") {
                 if (!boolean(s.vsync)) return false;
             } else if (name == "low_latency") {
@@ -378,7 +406,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.variable_refresh)) return false;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor scaling smooth look scanlines mask internal_scale anisotropy msaa texture_packs "
+                            "' (preset fullscreen monitor aspect scaling smooth look scanlines mask internal_scale anisotropy msaa texture_packs "
                             "dump_textures antialiasing fsr sharpness vsync low_latency frame_rate gpu "
                             "performance_overlay match_refresh variable_refresh)");
             }
@@ -386,10 +414,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         }
         if (section == "console") {
             if (name == "language") {
-                if (!number(s.language, 1, 4)) {
-                    errors.pop_back();  // (number's own sentence: this one says what the numbers are)
-                    return fail("language is 1 (English), 2 (German), 3 (French) or 4 (Spanish)");
-                }
+                if (!quiet_number(s.language, 1, 4)) return fail("language is 1 (English), 2 (German), 3 (French) or 4 (Spanish)");
             } else if (name == "sound") {
                 if (v == "mono") s.stereo = false;
                 else if (v == "stereo") s.stereo = true;
@@ -463,6 +488,7 @@ bool parse_settings(const std::string& text, Settings& out, std::string& error) 
         error = errors.empty() ? std::string("unreadable") : errors.front();
         return false;
     }
+    error.clear();
     out = std::move(s);
     return true;
 }
@@ -500,6 +526,10 @@ std::string settings_text(const Settings& s) {
         "# Borderless full screen (F11 or Alt+Enter switch it), and on which display (its name; empty: the main one).\n"
         "fullscreen = " + b(s.fullscreen) + "\n"
         "monitor = " + q(s.monitor) + "\n"
+        "# In games that widen their world, the picture's shape, width:height: auto is the window's own (the\n"
+        "# world as wide as the screen, never stretched); 4:3 is the original; 16:10, 16:9, 21:9 (64:27), 32:9\n"
+        "# or any up to 4:1 widen it to that, with black bars where the window is another shape. Movies stay 4:3.\n"
+        "aspect = " + (s.aspect_w && s.aspect_h ? std::to_string(s.aspect_w) + ":" + std::to_string(s.aspect_h) : std::string("auto")) + "\n"
         "# The picture's size: integer (whole multiples of the console's, the sharpest), fit (the largest that\n"
         "# keeps its shape) or stretch (the whole window). smooth: filtered; false: nearest pixel.\n"
         "scaling = " + scaling_name(s.scaling) + "\n"
