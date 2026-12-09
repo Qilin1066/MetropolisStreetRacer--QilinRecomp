@@ -80,16 +80,18 @@ uint32_t level_offset(const Params& p, uint32_t s) {
     return t * 2;
 }
 
-uint32_t clamp8(float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 255.0f)); }
+// A channel in 32nds, clamped to 0-255 and its fraction dropped.
+uint32_t clamp8(int32_t thirty_seconds) { return static_cast<uint32_t>(std::clamp(thirty_seconds, 0, 255 * 32)) >> 5; }
 
-// YUV422: texel pairs share U and V. The conversion is the hardware manual's.
+// YUV422: texel pairs share U and V. The conversion is the hardware manual's,
+// whose factors (1.375, 0.34375, 0.6875, 1.71875) are all in 32nds: in whole
+// numbers it's the same to the bit as in floats, and cheaper (movies are
+// YUV textures, converted a frame at a time).
 void yuv_pair(uint32_t w0, uint32_t w1, uint32_t* out) {
-    const float u = float(w0 & 255u) - 128.0f, v = float(w1 & 255u) - 128.0f;
-    const float ys[2] = {float(w0 >> 8), float(w1 >> 8)};
-    for (int k = 0; k < 2; ++k) {
-        const float y = ys[k];
-        out[k] = rgba(clamp8(y + 1.375f * v), clamp8(y - 0.34375f * u - 0.6875f * v), clamp8(y + 1.71875f * u), 255u);
-    }
+    const int32_t u = int32_t(w0 & 255u) - 128, v = int32_t(w1 & 255u) - 128;
+    const int32_t red = 44 * v, green = -11 * u - 22 * v, blue = 55 * u;
+    const int32_t ys[2] = {int32_t(w0 >> 8) * 32, int32_t(w1 >> 8) * 32};
+    for (int k = 0; k < 2; ++k) out[k] = rgba(clamp8(ys[k] + red), clamp8(ys[k] + green), clamp8(ys[k] + blue), 255u);
 }
 
 }  // namespace

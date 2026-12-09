@@ -250,6 +250,48 @@ void test_arm() {
         arm_rt::Context c = arm_run(program, "calls", x, y);
         CHECK(c.r[0] == x * y * y + 2u * x);
     }
+    // The shifter by a register's low byte at and past 32, and by an immediate's 0 (LSR and ASR #32),
+    // with the carries the ARM gives them; a low byte of 0 leaves the value and the carry alone.
+    bool carry = false;
+    CHECK(arm_rt::shift_reg(0x80000001u, arm_rt::kLsl, 32, false, carry) == 0 && carry);
+    CHECK(arm_rt::shift_reg(0x80000001u, arm_rt::kLsl, 33, true, carry) == 0 && !carry);
+    CHECK(arm_rt::shift_reg(0x80000001u, arm_rt::kLsr, 32, false, carry) == 0 && carry);
+    CHECK(arm_rt::shift_reg(0x80000001u, arm_rt::kLsr, 33, true, carry) == 0 && !carry);
+    CHECK(arm_rt::shift_reg(0x80000000u, arm_rt::kAsr, 40, false, carry) == 0xFFFFFFFFu && carry);
+    CHECK(arm_rt::shift_reg(0x80000001u, arm_rt::kRor, 32, false, carry) == 0x80000001u && carry);
+    CHECK(arm_rt::shift_reg(0x12345678u, arm_rt::kLsl, 0x100, true, carry) == 0x12345678u && carry);
+    CHECK(arm_rt::shift_imm(0x80000000u, arm_rt::kLsr, 0, false, carry) == 0 && carry);
+    CHECK(arm_rt::shift_imm(0x7FFFFFFFu, arm_rt::kAsr, 0, true, carry) == 0 && !carry);
+    // A word load from an unaligned address: the aligned word, rotated.
+    arm_rt::st(0x100, 0x44332211u, 4);
+    CHECK(arm_rt::ldr(0x101) == 0x11443322u && arm_rt::ldr(0x103) == 0x33221144u);
+    // Mode changes keep each mode's banked registers: r13-r14 for IRQ and SVC, r8-r14 for FIQ.
+    {
+        arm_rt::Context m;  // SVC, as at reset
+        m.r[8] = 8, m.r[13] = 0x1000;
+        arm_rt::set_cpsr(m, arm_rt::kIrq | 0xC0u, 1, 0);
+        m.r[13] = 0x2000;
+        arm_rt::set_cpsr(m, arm_rt::kFiq | 0xC0u, 1, 0);
+        CHECK(m.r[8] == 0 && m.r[13] == 0);
+        m.r[8] = 0x88;
+        arm_rt::set_cpsr(m, arm_rt::kSvc | 0xC0u, 1, 0);
+        CHECK(m.r[8] == 8 && m.r[13] == 0x1000);
+        arm_rt::set_cpsr(m, arm_rt::kIrq | 0xC0u, 1, 0);
+        CHECK(m.r[8] == 8 && m.r[13] == 0x2000);
+        arm_rt::set_cpsr(m, arm_rt::kFiq | 0xC0u, 1, 0);
+        CHECK(m.r[8] == 0x88 && (arm_rt::cpsr(m) & 0x1Fu) == arm_rt::kFiq);
+        // User mode can write the flags, not the mode; and has no SPSR to return with.
+        arm_rt::set_cpsr(m, arm_rt::kUsr, 1, 0);
+        arm_rt::set_cpsr(m, 0x80000000u | arm_rt::kSvc, 9, 0);
+        CHECK((m.control & 0x1Fu) == arm_rt::kUsr && m.n);
+        bool stopped = false;
+        try {
+            arm_rt::restore_cpsr(m, 0x40);
+        } catch (const arm_rt::Stop& s) {
+            stopped = s.kind == arm_rt::Stop::Unsupported && s.pc == 0x40;
+        }
+        CHECK(stopped);
+    }
     arm_rt::st(arm_rt::kRamMask, 0x5678, 2);
     CHECK(ram.back() == 0x78 && ram.front() == 0x56);
     CHECK(arm_rt::ld(arm_rt::kRamMask, 2) == 0x5678);

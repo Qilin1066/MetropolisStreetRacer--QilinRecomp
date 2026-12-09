@@ -109,6 +109,8 @@ private:
     bool history_loaded_ = false;
     std::vector<SaveBackup> save_history_;
     std::string note_;           // said under the table (what moved where)
+    std::string restore_note_;   // said under the previous saves (why a restore wasn't done)
+    std::vector<std::string> sound_devices_;  // the playback devices, as the list last opened
     unsigned running_scale_ = 1;
     bool frame_rates_ = false;
     // F9: the frames still to take, and those taken (PNG); where the capture

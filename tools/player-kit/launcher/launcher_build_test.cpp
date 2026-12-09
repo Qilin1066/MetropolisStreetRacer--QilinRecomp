@@ -131,6 +131,15 @@ void test_crash_report(Kit kit) {
         return;
     }
     CHECK(report->parent_path() == kit.work / "crash-reports");
+    {
+        // crash-<YYYYMMDD-HHMMSS>.tar.gz, and another in the same second gets a name of its own.
+        const std::string name = show(report->filename());
+        CHECK(name.size() >= 28 && name.starts_with("crash-") && name.ends_with(".tar.gz") && name[14] == '-' &&
+              std::all_of(name.begin() + 6, name.begin() + 14, [](char c) { return c >= '0' && c <= '9'; }));
+        const auto again = save_crash_report(kit, 3);
+        CHECK(again && *again != *report && fs::is_regular_file(*again) && fs::is_regular_file(*report));
+        if (again) fs::remove(*again);
+    }
     const fs::path extracted = kit.work / "extracted";
     fs::create_directory(extracted);
     const auto unpacked = unpack(*report, extracted, kit.work / "unpack.log");
@@ -216,6 +225,24 @@ int main(int argc, char** argv) {
     CHECK(!kit.extract_disc_images && !kit.prepare_shaders && !kit.library_scan && !kit.crash_report && kit.ios && kit.runner_lib.empty() &&
           kit.crash_captures.empty());
     test_crash_report(kit);
+    {
+        // "Show build.log" before there is one: a reason for the window, nothing started.
+        const auto opened = open_with_system(top / "work" / "no such build.log");
+        CHECK(!opened && opened.error().find("no such build.log") != std::string::npos);
+    }
+    {
+        // A build.log that can't be written (a folder is in its place): the build says so at
+        // once, rather than going on with every line of its log lost.
+        Kit unwritable = kit;
+        unwritable.work = top / "work-log-blocked";
+        fs::create_directories(unwritable.work / "logs");
+        fs::create_directories(unwritable.build_log());
+        BuildProgress p;
+        std::atomic<bool> stop{false};
+        const auto r = build_game(unwritable, top / "missing.cue", p, stop, BuildOptions{});
+        CHECK(!r && r.error().starts_with("Can't write ") && r.error().find("build.log") != std::string::npos);
+        fs::remove_all(unwritable.work);
+    }
     CHECK(kit.compiler() == compiler);
     CHECK(kit.wanted() == "Fixture (World), T-0 version 1.000");
     // game.txt's defaults: Toy Commander's first downloads.
@@ -871,6 +898,16 @@ int main(int argc, char** argv) {
         job.compiler_args = {"c++"};
         compile(0);
         job.environment = {{"QILIN_CACHE_TEST", "changed"}};
+        compile(0);
+        compile(1);
+        // A toolchain whose files change (a patched header), its --version the same.
+        const fs::path toolchain = top / "cache-test-toolchain";
+        fs::create_directories(toolchain / "include" / "c++");
+        put(toolchain / "include" / "c++" / "vector", "// one\n");
+        job.toolchain = toolchain;
+        compile(0);
+        compile(1);
+        put(toolchain / "include" / "c++" / "vector", "// one, patched\n");
         compile(0);
         compile(1);
     }

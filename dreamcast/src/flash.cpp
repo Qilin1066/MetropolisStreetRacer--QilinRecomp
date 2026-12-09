@@ -40,9 +40,13 @@ void load() {
     std::string bytes;
     bool missing = false;
     if (qilin::host::read_file(g_file, bytes, &missing, g_flash.size())) {
-        if (bytes.size() != g_flash.size()) rt::fatal("the console flash memory has the wrong size");
+        if (bytes.size() != g_flash.size())
+            rt::fatal("the console flash memory %s is %zu bytes, not %zu: it has been left unchanged", qilin::utf8_path(g_file).c_str(),
+                      bytes.size(), g_flash.size());
         std::copy(bytes.begin(), bytes.end(), g_flash.begin());
-    } else if (!missing) rt::fatal("cannot read the existing console flash memory; it has been left unchanged");
+    } else if (!missing) {
+        rt::fatal("cannot read the existing console flash memory %s; it has been left unchanged", qilin::utf8_path(g_file).c_str());
+    }
 }
 
 // The whole file, through a temporary one (a crash leaves the old). A save

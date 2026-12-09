@@ -2070,6 +2070,9 @@ struct Renderer::Impl {
         for (auto& [k, s] : samplers) vkDestroySampler(gpu.device, s, nullptr);
         samplers.clear();
         for (auto& [k, t] : textures) t.sets.clear();
+        // (The retired textures' too: their sets go with the pools' reset, and
+        // free_retired would otherwise free them a second time.)
+        for (Texture& t : retired) t.sets.clear();
         white.sets.clear();
         for (VkDescriptorPool p : set_pools) check(vkResetDescriptorPool(gpu.device, p, 0), "vkResetDescriptorPool");
         anisotropy = a;

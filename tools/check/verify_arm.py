@@ -9,7 +9,7 @@ unexplained difference.
 
   verify_arm.py --qilin build/qilin [--random 200000] [files...]
 """
-import argparse, os, random, re, struct, subprocess, sys, tempfile
+import argparse, os, random, re, shutil, struct, subprocess, sys, tempfile
 
 CONDS = ["eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "", "nv"]
 COND_ALIASES = {"hs": "cs", "lo": "cc"}
@@ -103,6 +103,10 @@ def main():
         words += [struct.unpack_from("<I", data, k)[0] for k in range(0, len(data) - 3, 4)]
     rng = random.Random(1)
     words += [rng.getrandbits(32) for _ in range(a.random)]
+    if not words:
+        sys.exit("verify_arm: nothing to compare (no files, and --random 0)")
+    if not shutil.which("arm-none-eabi-objdump"):
+        sys.exit("verify_arm: no arm-none-eabi-objdump (apt install binutils-arm-none-eabi)")
     bad = 0
     known = {}
     for start in range(0, len(words), 50000):

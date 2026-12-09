@@ -29,6 +29,9 @@ constexpr uint32_t kVbr = 0x8C000000u;      // the boot ROM's; the game doesn't 
 constexpr uint32_t kUnhandled = 0x8C122F1Cu;  // start-up's default for every entry
 
 uint32_t table_handler(uint32_t intevt) {
+    // INTEVT codes for interrupts are 0x200 to 0xFE0 in steps of 0x20: another would read a word
+    // below the table, or between its entries.
+    if (intevt < 0x200u || intevt > 0xFE0u || (intevt & 0x1Fu)) throw rt::Stop{rt::Stop::Unsupported, 0, intevt};
     const uint32_t h = rt::ld32(kVbr + 0x200u + (intevt - 0x200u) / 8u);
     return h == kUnhandled ? 0 : h;
 }
@@ -84,6 +87,8 @@ void raise_bus_event(rt::Context& c, uint32_t event) {
         rt::log("msr: system bus event %03X with no level-4 handler installed", event);
         throw rt::Stop{rt::Stop::Unsupported, c.pr, event};
     }
+    // The events are 0x20 apart: one between them is a caller's mistake, not the event below.
+    if (event & 0x1Fu) throw rt::Stop{rt::Stop::Unsupported, c.pr, event};
     if (event >= 0xA00u && event < 0xB00u) raise_event((event - 0xA00u) / 0x20u + 12u);
     else if (event >= 0xB00u && event < 0xB80u) raise_external_event((event - 0xB00u) / 0x20u);
     else throw rt::Stop{rt::Stop::Unsupported, c.pr, event};

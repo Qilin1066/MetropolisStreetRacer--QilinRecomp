@@ -36,7 +36,7 @@ bool Insn::writes_pc() const {
     switch (op) {
     case Op::b: case Op::bl: return true;
     case Op::ldm: return list >> 15 & 1;
-    case Op::ldr: return rd == 15;
+    case Op::ldr: case Op::ldrb: return rd == 15;
     case Op::tst: case Op::teq: case Op::cmp: case Op::cmn: return false;
     default: return op >= Op::and_ && op <= Op::mvn && rd == 15;
     }

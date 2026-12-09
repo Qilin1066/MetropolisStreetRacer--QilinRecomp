@@ -7,7 +7,7 @@
 // ISO 9660 file system follows, whose sector numbers count from the start of
 // the disc, not of the area.
 //
-// Two image formats are read:
+// Three image formats are read:
 //  - Redump's CUE sheet with one BIN file per track. The sheet marks the
 //    areas with "REM SINGLE-DENSITY AREA" and "REM HIGH-DENSITY AREA"; a
 //    sheet without them is refused. Each BIN holds its track's pregap, so the

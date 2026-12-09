@@ -25,7 +25,7 @@ std::string read_string(uint32_t a) {
     for (;;) {
         const auto ch = static_cast<char>(rt::ld8(a + static_cast<uint32_t>(s.size())));
         if (ch == '\0') return s;
-        if (s.size() == kCommandMax) rt::fatal("msr: the game asks to start a program with a command line over %zu bytes", kCommandMax);
+        if (s.size() == kCommandMax) rt::fatal("the game asks to start a program with a command line over %zu bytes", kCommandMax);
         s += ch;
     }
 }
@@ -60,10 +60,10 @@ void start_program(rt::Context& c) {
     std::vector<std::string> args = launcher_arguments(command, program);
     if (program == "1ST_READ.BIN") throw StartGame{std::move(args)};
     if (program == "SG_DPLDR.BIN")
-        rt::fatal("msr: the game starts the web browser's loader (%s): there is no browser in this port, and what "
+        rt::fatal("the game starts the web browser's loader (%s): there is no browser in this port, and what "
                   "its menu entry should do instead isn't decided (docs/disc-and-boot-analysis.md)",
                   command.c_str());
-    rt::fatal("msr: the game starts a program the port doesn't know: \"%s\" (only the launcher, 1st_read.bin, is "
+    rt::fatal("the game starts a program the port doesn't know: \"%s\" (only the launcher, 1st_read.bin, is "
               "replaced; docs/disc-and-boot-analysis.md)",
               command.c_str());
 }

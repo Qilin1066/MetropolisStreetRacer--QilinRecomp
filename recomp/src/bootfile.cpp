@@ -1,5 +1,6 @@
 #include "bootfile.hpp"
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <system_error>
@@ -61,6 +62,14 @@ constexpr std::array<KnownBuild, 2> kKnownBuilds{{
 }};
 
 std::unexpected<std::string> fail(std::string message) { return std::unexpected(std::move(message)); }
+
+// For messages: "0x8C010000" (Toy Commander--QilinRecomp's).
+std::string hex32(uint32_t v) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string s = "0x";
+    for (int shift = 28; shift >= 0; shift -= 4) s += kHex[(v >> shift) & 15];
+    return s;
+}
 
 // A fixed-width field: printable ASCII only, trailing spaces removed.
 std::expected<std::string, std::string> field(std::span<const uint8_t> data, size_t offset, size_t size,
@@ -151,23 +160,35 @@ std::expected<BootFile, std::string> BootFile::parse(std::span<const uint8_t> fi
     if (file.size() > kRamSize - (kBootFileAddress - kRamBase))
         return fail("not a boot file: it doesn't fit in the Dreamcast's RAM above 0x8C010000");
     BootFile boot;
-    boot.image_.assign(file.begin(), file.end());
     boot.sha256 = sha256_hex(file);
+    if (const KnownBuild* build = known_build(boot.sha256); build && build->startup_copy.end) {
+        // Start-up copies this section before transferring control to it (KnownBuild::startup_copy).
+        const StartupCopy& copy = build->startup_copy;
+        if (copy.destination < kRamBase || copy.destination >= copy.end || copy.end > kBootFileAddress ||
+            copy.source < kBootFileAddress || copy.source - kBootFileAddress > file.size() ||
+            copy.end - copy.destination > file.size() - (copy.source - kBootFileAddress))
+            return fail("KnownBuild::startup_copy isn't a section of the boot file copied below it");
+        boot.base_ = copy.destination;
+        boot.relocated_end_ = copy.end;
+        boot.image_.resize(kBootFileAddress - copy.destination);
+        std::ranges::copy(file.subspan(copy.source - kBootFileAddress, copy.end - copy.destination), boot.image_.begin());
+    }
+    boot.image_.insert(boot.image_.end(), file.begin(), file.end());
     return boot;
 }
 
 uint8_t BootFile::u8(uint32_t a) const {
-    if (!mapped(a)) throw BootFileError("read outside the boot file");
+    if (!mapped(a)) throw BootFileError("read outside the boot file at " + hex32(a));
     return image_[a - base()];
 }
 
 uint16_t BootFile::u16(uint32_t a) const {
-    if (!mapped(a, 2)) throw BootFileError("read outside the boot file");
+    if (!mapped(a, 2)) throw BootFileError("read outside the boot file at " + hex32(a));
     return read_le16(image_.data() + (a - base()));
 }
 
 uint32_t BootFile::u32(uint32_t a) const {
-    if (!mapped(a, 4)) throw BootFileError("read outside the boot file");
+    if (!mapped(a, 4)) throw BootFileError("read outside the boot file at " + hex32(a));
     return read_le32(image_.data() + (a - base()));
 }
 

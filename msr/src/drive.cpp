@@ -7,9 +7,12 @@
 #include <condition_variable>
 #include <exception>
 #include <limits>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <set>
 #include <mutex>
 #include <thread>
 
@@ -130,7 +133,9 @@ public:
         if (!ahead_) {
             try {
                 ahead_ = std::make_unique<ReadAhead>(disc_);
-            } catch (const std::exception&) {
+            } catch (const std::exception& e) {
+                // Streams still read, on demand: said once, so a slow load has its reason.
+                std::fprintf(stderr, "msr: the disc's read-ahead can't start (%s): streams are read as they are asked for\n", e.what());
                 read_ahead_unavailable_ = true;
                 return;
             }
@@ -224,12 +229,14 @@ public:
         // at 293133), so a layout of the port's own would hand it the wrong file.
         std::map<std::string, std::pair<uint32_t, uint32_t>> layout;
         if (!read_layout(folder, layout, why)) return false;
+        std::set<std::string> matched;
         for (Entry& e : entries_)
             if (!e.dir) {
                 const auto path = e.path.lexically_relative(folder).generic_u8string();
                 const std::string rel = upper(std::string(reinterpret_cast<const char*>(path.data()), path.size()));
                 const auto it = layout.find(rel);
                 if (it == layout.end()) return why = rel + " is in the folder but not on the disc (disc.json)", false;
+                matched.insert(it->first);
                 if (it->second.second != e.size)
                     return why = rel + " isn't the size the disc has (" + std::to_string(e.size) + " bytes, the disc " +
                                  std::to_string(it->second.second) + ")", false;
@@ -250,6 +257,25 @@ public:
                 }
                 end_ = std::max(end_, static_cast<uint32_t>(end));
             }
+        // And the other way: a file the disc has but the folder lost (deleted, or an extraction cut
+        // short) would be read by sector as zeros, without a word. A development run may stage only
+        // some of the files (a test machine's upload limit, docs/runtime.md): QILIN_PARTIAL_DISC=1
+        // allows that, and says how many are missing.
+        size_t missing = 0;
+        std::string first_missing;
+        for (const auto& [name, extent] : layout)
+            if (!matched.contains(name) && !missing++) first_missing = name;
+        if (missing) {
+            // Set and not 0, as the other switches read (QILIN_PARTIAL_DISC=0 allowed it too).
+            const char* partial = std::getenv("QILIN_PARTIAL_DISC");
+            if (!partial || !*partial || *partial == '0')
+                return why = first_missing + " is on the disc (disc.json) but not in the folder" +
+                             (missing > 1 ? " (and " + std::to_string(missing - 1) + " more)" : std::string()) +
+                             "; QILIN_PARTIAL_DISC=1 runs a partly staged disc, its missing files read as zeros",
+                       false;
+            std::fprintf(stderr, "msr: QILIN_PARTIAL_DISC: %zu of the disc's files aren't in the folder (%s first): they read as zeros\n",
+                         missing, first_missing.c_str());
+        }
         end_ = std::max(end_, next);
         fill_path_table(path_l_, false);
         fill_path_table(path_m_, true);

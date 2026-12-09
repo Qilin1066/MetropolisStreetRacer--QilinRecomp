@@ -20,10 +20,13 @@ msr)
     ;;
 esac
 # Fills a template's @NAME@ places with the game's details.
+# A value as sed's replacement text: a '\', an '&' (sed's whole match) or a '|'
+# (the delimiter) in a title or a studio's name is put in as it is.
+sed_text() { printf '%s\n' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 fill() {
-    sed -e "s|@GAME@|$game|g" -e "s|@TITLE@|$TITLE|g" -e "s|@PACKAGE@|$PACKAGE|g" -e "s|@EXE@|$EXE|g" \
-        -e "s|@BOOT@|$BOOT|g" -e "s|@BUILD_TITLE@|$BUILD_TITLE|g" -e "s|@RELEASE@|$RELEASE|g" -e "s|@STUDIO@|$STUDIO|g" \
-        -e "s|@REPO@|$REPO|g" "$1"
+    sed -e "s|@GAME@|$(sed_text "$game")|g" -e "s|@TITLE@|$(sed_text "$TITLE")|g" -e "s|@PACKAGE@|$(sed_text "$PACKAGE")|g" -e "s|@EXE@|$(sed_text "$EXE")|g" \
+        -e "s|@BOOT@|$(sed_text "$BOOT")|g" -e "s|@BUILD_TITLE@|$(sed_text "$BUILD_TITLE")|g" -e "s|@RELEASE@|$(sed_text "$RELEASE")|g" -e "s|@STUDIO@|$(sed_text "$STUDIO")|g" \
+        -e "s|@REPO@|$(sed_text "$REPO")|g" "$1"
 }
 # The licences of what every download holds, by component, into <lic>
 # (LICENSES/, or the app's Contents/Resources/LICENSES):

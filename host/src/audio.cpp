@@ -26,7 +26,7 @@ size_t frames_of(double ms, unsigned rate) { return static_cast<size_t>(ms * dou
 }  // namespace
 
 AudioOut::AudioOut(std::string device, unsigned initial_rate) : device_(std::move(device)), rate_(initial_rate) {
-    if (rate_ == 0 || rate_ > 192000) die_sdl("invalid initial sample rate");
+    if (rate_ == 0 || rate_ > 192000) die("invalid initial sample rate %u", rate_);
     (void)try_open();
 }
 
@@ -176,8 +176,9 @@ void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
 
 void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
     if (!frames) return;
+    // (The caller's mistake, not SDL's: SDL's last error would be another's.)
     if (!lr || rate == 0 || rate > 192000 || frames > size_t(std::numeric_limits<int>::max()) / 4)
-        die_sdl("invalid sound buffer or sample rate");
+        die("sound: an invalid buffer to play (%s, %zu frames at %u Hz)", lr ? "samples" : "no samples", frames, rate);
     const std::lock_guard device_lock(device_mutex_);
     if (failed_.exchange(false, std::memory_order_acq_rel)) { unavailable("the audio stream failed"); close(); }
     if (!stream_) {

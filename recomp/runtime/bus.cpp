@@ -83,11 +83,12 @@ uint8_t* ram(uint32_t a, unsigned n) {
 
 // A device's own stops leave the instruction to the bus, which knows it.
 template <class F>
-auto at_instruction(F&& f) {
+auto at_instruction(uint32_t address, F&& f) {
     try {
         return f();
     } catch (Stop& s) {
         if (s.pc == 0) s.pc = current_pc();
+        if (s.kind == Stop::Unsupported) log("bus: device access at %08X stopped on %08X", address, s.value);
         throw;
     }
 }
@@ -120,7 +121,7 @@ uint32_t bus_read(uint32_t a, unsigned n) {
     uint32_t v = 0;
     if (uint8_t* p = ram(a, n)) std::memcpy(&v, p, n);
     else if (a == kQacr0 || a == kQacr1) v = g_qacr[a == kQacr1];
-    else if (const Device* d = device_at(a, n); d && d->read) v = at_instruction([&] { return d->read(device_address(a), n); });
+    else if (const Device* d = device_at(a, n); d && d->read) v = at_instruction(a, [&] { return d->read(device_address(a), n); });
     else nothing_there(a);
     if (g_trace) std::fprintf(stderr, "bus: %08X read%u %08X -> %08X\n", current_pc(), n * 8, a, v);
     return v;
@@ -133,7 +134,7 @@ void bus_write(uint32_t a, uint32_t v, unsigned n) {
         if ((a & 31u) + n > 32) nothing_there(a);
         std::memcpy(&g_sq[(a >> 5) & 1u][a & 31u], &v, n);
     } else if (a == kQacr0 || a == kQacr1) g_qacr[a == kQacr1] = v;
-    else if (const Device* d = device_at(a, n); d && d->write) at_instruction([&] { d->write(device_address(a), v, n); });
+    else if (const Device* d = device_at(a, n); d && d->write) at_instruction(a, [&] { d->write(device_address(a), v, n); });
     else nothing_there(a);
 }
 
@@ -142,7 +143,7 @@ void bus_write_block(uint32_t a, const uint8_t* data, unsigned n) {
     if (g_trace) std::fprintf(stderr, "bus: %08X write block of %u bytes %08X\n", current_pc(), n, a);
     if (uint8_t* p = ram(a, n)) return (void)std::memcpy(p, data, n);
     const Device* d = device_at(a, n);
-    if (d && d->write_block) return at_instruction([&] { d->write_block(device_address(a), data, n); });
+    if (d && d->write_block) return at_instruction(a, [&] { d->write_block(device_address(a), data, n); });
     for (unsigned k = 0; k < n; k += 4) {
         uint32_t w;
         std::memcpy(&w, data + k, 4);
@@ -160,12 +161,17 @@ void bus_flush_store_queue(uint32_t a, uint32_t pc) {
     }
     const Device* d = device_at(target, 32);
     if (!d) nothing_there(target, pc);
-    if (d->write_block) return d->write_block(device_address(target), q, 32);
-    if (!d->write) nothing_there(target, pc);
-    for (unsigned k = 0; k < 32; k += 4) {
-        uint32_t w;
-        std::memcpy(&w, q + k, 4);
-        d->write(device_address(target) + k, w, 4);
+    if (!d->write_block && !d->write) nothing_there(target, pc);
+    try {
+        if (d->write_block) return d->write_block(device_address(target), q, 32);
+        for (unsigned k = 0; k < 32; k += 4) {
+            uint32_t w;
+            std::memcpy(&w, q + k, 4);
+            d->write(device_address(target) + k, w, 4);
+        }
+    } catch (Stop& s) {
+        if (s.pc == 0) s.pc = pc;  // a device's own stop names the pref that sent the queue
+        throw;
     }
 }
 

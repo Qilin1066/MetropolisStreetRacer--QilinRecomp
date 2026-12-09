@@ -309,11 +309,15 @@ namespace {
 std::optional<uint32_t> header_address(const uint8_t* raw) {
     static constexpr uint8_t kSync[12] = {0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0};
     if (std::memcmp(raw, kSync, sizeof kSync) != 0 || (raw[15] != 1 && raw[15] != 2)) return std::nullopt;
-    const auto bcd = [](uint8_t b) -> std::optional<uint32_t> {
-        if ((b >> 4) > 9 || (b & 15) > 9) return std::nullopt;
+    const auto bcd = [](uint8_t b, uint32_t tens) -> std::optional<uint32_t> {
+        if (uint32_t{b} >> 4 > tens || (b & 15) > 9) return std::nullopt;
         return (b >> 4) * 10u + (b & 15u);
     };
-    const auto m = bcd(raw[12]), s = bcd(raw[13]), f = bcd(raw[14]);
+    // A GD-ROM's high-density area runs to about 122 minutes: past 99 the
+    // minute's tens digit goes on as a hex nibble (0xA0 is 100, 0xC1 is 121),
+    // as a full disc's last sectors show (18 Wheeler's, from sector 445,350).
+    // Seconds and frames are plain BCD.
+    const auto m = bcd(raw[12], 15), s = bcd(raw[13], 9), f = bcd(raw[14], 9);
     if (!m || !s || !f || *s >= 60 || *f >= 75) return std::nullopt;
     const uint32_t msf = (*m * 60 + *s) * 75 + *f;
     if (msf < 150) return std::nullopt;
@@ -415,8 +419,21 @@ struct Record {
 // Names are ISO 9660 d-characters plus what Dreamcast discs use in practice.
 // Anything else (a path separator above all) is refused: names become paths
 // on the host when the disc is extracted.
+// Windows changes some names on its own: it drops trailing spaces and dots ("A " and
+// "A." are "A") and opens a device for CON, PRN, AUX, NUL, COM1-9 and LPT1-9, with or
+// without an extension. Two disc names would then write one host file, or a file would
+// vanish into a device, so such names are refused too.
+bool windows_reserved(const std::string& name) {
+    std::string base = name.substr(0, name.find('.'));
+    for (char& c : base)
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    while (!base.empty() && base.back() == ' ') base.pop_back();
+    if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL") return true;
+    return base.size() == 4 && (base.starts_with("COM") || base.starts_with("LPT")) && base[3] >= '1' && base[3] <= '9';
+}
 bool safe_name(const std::string& name) {
     if (name.empty() || name == "." || name == "..") return false;
+    if (name.front() == ' ' || name.back() == ' ' || name.back() == '.' || windows_reserved(name)) return false;
     return std::ranges::all_of(name, [](char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
                c == '.' || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '(' ||
@@ -426,10 +443,13 @@ bool safe_name(const std::string& name) {
 }
 
 std::expected<void, std::string> walk(const GdRom& disc, uint32_t sector, uint32_t size, const std::string& prefix,
-                                      unsigned depth, std::vector<GdFile>& out) {
+                                      unsigned depth, std::vector<GdFile>& out, std::set<uint32_t>& visited) {
     if (depth > kMaxDepth) return fail("ISO 9660: directories nested deeper than the format allows: " + prefix);
     if (size == 0 || size % kSectorData || size > (4u << 20))
         return fail("ISO 9660: directory \"" + prefix + "\" has an implausible size");
+    // A directory reached twice (a record pointing back up the tree, or two at one extent)
+    // would be walked again and again: depth alone bounds that only at about 55^7 reads.
+    if (!visited.insert(sector).second) return fail("ISO 9660: directory \"" + prefix + "\" is reached twice (a loop)");
     std::vector<uint8_t> dir(size);
     if (auto ok = disc.read(sector, size / kSectorData, dir); !ok) return std::unexpected(ok.error());
     std::vector<Record> subdirectories;
@@ -457,6 +477,9 @@ std::expected<void, std::string> walk(const GdRom& disc, uint32_t sector, uint32
         if (const size_t semi = rec.name.find(';'); semi != std::string::npos) rec.name.resize(semi);
         if (!rec.directory && rec.name.ends_with('.')) rec.name.pop_back();
         if (!safe_name(rec.name)) return fail("ISO 9660: a name in \"" + prefix + "\" isn't usable as a file name");
+        // An extended attribute record takes the extent's first blocks: the data would start
+        // after them, not where the reader takes it from (no Dreamcast disc has one).
+        if (r[1]) return fail("ISO 9660: " + prefix + rec.name + " has an extended attribute record");
         std::string folded = rec.name;
         for (char& c : folded)
             if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
@@ -469,7 +492,7 @@ std::expected<void, std::string> walk(const GdRom& disc, uint32_t sector, uint32
         }
     }
     for (const Record& d : subdirectories)
-        if (auto ok = walk(disc, d.sector, d.size, prefix + d.name + "/", depth + 1, out); !ok)
+        if (auto ok = walk(disc, d.sector, d.size, prefix + d.name + "/", depth + 1, out, visited); !ok)
             return std::unexpected(ok.error());
     return {};
 }
@@ -530,29 +553,35 @@ std::expected<void, std::string> check_range(const GdRom& disc, uint32_t sector,
     }
     return {};
 }
-// A .chd's reader opens the image once and reads it by frame (read_stored).
-Seek seek(const GdRom& disc, GdReader& r, uint32_t s, bool data) {
+// The index of the track holding sector `s` (SIZE_MAX: none): tracks are in disc order.
+size_t track_index(const std::vector<GdTrack>& tracks, uint32_t s) {
+    const GdTrack* track = track_at(tracks, s);
+    return track ? static_cast<size_t>(track - tracks.data()) : SIZE_MAX;
+}
+
+// A .chd's reader opens the image once and reads it by frame (read_stored). Seek::cannot_open
+// leaves the reason in `why`.
+Seek seek(const GdRom& disc, GdReader& r, uint32_t s, bool data, std::string& why) {
     const std::vector<GdTrack>& tracks = disc.tracks;
     if (!disc.chd.empty()) {
         if (r.track >= tracks.size() || s < tracks[r.track].start || s >= tracks[r.track].end()) {
-            size_t found = SIZE_MAX;
-            for (size_t k = 0; k < tracks.size(); ++k)
-                if (s >= tracks[k].start && s < tracks[k].end()) found = k;
+            const size_t found = track_index(tracks, s);
             if (found == SIZE_MAX) return Seek::nowhere;
             if (tracks[found].data != data) return Seek::wrong_kind;
             r.track = found;
         }
         if (!r.chd) {
             auto chd = std::make_shared<GdChd>();
-            if (!chd->open(disc.chd)) return Seek::cannot_open;
+            if (auto opened = chd->open(disc.chd); !opened) {
+                why = std::move(opened.error());  // libchdr's reason, not only the name
+                return Seek::cannot_open;
+            }
             r.chd = std::move(chd);
         }
         return Seek::ok;
     }
     if (r.track >= tracks.size() || s < tracks[r.track].start || s >= tracks[r.track].end()) {
-        size_t found = SIZE_MAX;
-        for (size_t k = 0; k < tracks.size(); ++k)
-            if (s >= tracks[k].start && s < tracks[k].end()) found = k;
+        const size_t found = track_index(tracks, s);
         if (found == SIZE_MAX) return Seek::nowhere;
         if (tracks[found].data != data) return Seek::wrong_kind;
         if (r.track >= tracks.size() || tracks[r.track].file != tracks[found].file) {
@@ -560,7 +589,7 @@ Seek seek(const GdRom& disc, GdReader& r, uint32_t s, bool data) {
             r.file = std::ifstream(tracks[found].file, std::ios::binary);
             if (!r.file) {
                 r.close();
-                r.track = found;  // for the caller's message
+                why = "cannot open " + utf8_path(tracks[found].file);
                 return Seek::cannot_open;
             }
         }
@@ -577,9 +606,8 @@ Seek seek(const GdRom& disc, GdReader& r, uint32_t s, bool data) {
 }
 
 unsigned track_number(const std::vector<GdTrack>& tracks, uint32_t s) {
-    for (const GdTrack& t : tracks)
-        if (s >= t.start && s < t.end()) return t.number;
-    return 0;
+    const GdTrack* track = track_at(tracks, s);
+    return track ? track->number : 0;
 }
 
 // What a reader reads from: the .chd, or its track's file (UTF-8, for messages).
@@ -610,15 +638,14 @@ std::expected<std::vector<int16_t>, std::string> GdRom::read_audio(uint32_t sect
     std::vector<int16_t> out(size_t{count} * kSamples);
     for (uint32_t i = 0; i < count;) {
         const uint32_t sector_at = sector + i;
-        switch (seek(*this, audio_, sector_at, false)) {
+        std::string why;
+        switch (seek(*this, audio_, sector_at, false, why)) {
         case Seek::ok: break;
         case Seek::nowhere: return fail("sector " + std::to_string(sector_at) + " is not on the disc");
         case Seek::wrong_kind: return fail("sector " + std::to_string(sector_at) + " is in data track " + std::to_string(track_number(tracks, sector_at)));
-        case Seek::cannot_open: {
-            const std::string file = chd.empty() ? utf8_path(tracks[audio_.track].file) : utf8_path(chd);
+        case Seek::cannot_open:
             audio_.close();
-            return fail("cannot open " + file);
-        }
+            return fail(why);
         }
         const GdTrack& track = tracks[audio_.track];
         if (track.sector_size != kRawSector) return fail("invalid CD audio sector size");
@@ -654,16 +681,15 @@ std::expected<void, std::string> GdRom::read(uint32_t sector, uint32_t count, st
     uint8_t raw[kRawBatch * kRawSector];
     for (uint32_t i = 0; i < count;) {
         const uint32_t s = sector + i;
-        switch (seek(*this, data_, s, true)) {
+        std::string why;
+        switch (seek(*this, data_, s, true, why)) {
         case Seek::ok: break;
         case Seek::nowhere: return fail("sector " + std::to_string(s) + " isn't in any track of the image");
         case Seek::wrong_kind:
             return fail("sector " + std::to_string(s) + " is in audio track " + std::to_string(track_number(tracks, s)));
-        case Seek::cannot_open: {
-            const std::string file = chd.empty() ? utf8_path(tracks[data_.track].file) : utf8_path(chd);
+        case Seek::cannot_open:
             data_.close();
-            return fail("cannot open " + file);
-        }
+            return fail(why);
         }
         const GdTrack& track = tracks[data_.track];
         uint8_t* dest = out.data() + size_t(i) * kSectorData;
@@ -724,8 +750,10 @@ std::expected<std::vector<GdFile>, std::string> GdRom::files() const {
     if (read_le16(pvd.data() + 128) != kSectorData) return fail("ISO 9660: logical blocks aren't 2048 bytes");
     const uint8_t* root = pvd.data() + 156;
     if (root[0] < 34 || !(root[25] & 2)) return fail("ISO 9660: malformed root directory record");
+    if (root[1]) return fail("ISO 9660: the root directory has an extended attribute record");
     std::vector<GdFile> out;
-    if (auto ok = walk(*this, read_le32(root + 2), read_le32(root + 10), "", 1, out); !ok)
+    std::set<uint32_t> visited;
+    if (auto ok = walk(*this, read_le32(root + 2), read_le32(root + 10), "", 1, out, visited); !ok)
         return std::unexpected(ok.error());
     std::ranges::sort(out, {}, &GdFile::path);
     for (size_t i = 1; i < out.size(); ++i)

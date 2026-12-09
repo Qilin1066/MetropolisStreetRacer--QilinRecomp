@@ -3,6 +3,7 @@
 // parsing, function discovery on synthetic programs, and the GD-ROM reader on a synthetic disc image written to a
 // temporary folder. No game files required (runs in CI).
 #include <algorithm>
+#include <ranges>
 #include <bit>
 #include <atomic>
 #include <chrono>
@@ -249,8 +250,8 @@ void test_boot_file() {
         bool threw = false;
         try {
             (void)boot->u32(0x8C010008u);
-        } catch (const BootFileError&) {
-            threw = true;
+        } catch (const BootFileError& e) {
+            threw = std::string_view(e.what()).ends_with(" at 0x8C010008");  // the message names the address
         }
         CHECK(threw);
         CHECK(known_build(boot->sha256) == nullptr);
@@ -290,7 +291,7 @@ void test_cfg() {
         /* 06 */ 0x000B,       // rts
         /* 08 */ 0x0009,       // nop
         /* 0a */ 0x0000,       // padding
-        /* 0c */ 0x0010, 0x8C01,
+        /* 0c */ 0x0010, 0x0C01,  // P0 alias of A
         /* 10 A */ 0x6043,     // mov r4,r0
         /* 12 */ 0xE103,       // mov #3,r1
         /* 14 */ 0x3012,       // cmp/hs r1,r0
@@ -309,13 +310,13 @@ void test_cfg() {
         /* 32 */ 0x432B,       // jmp @r3            (a tail call)
         /* 34 */ 0x0009,       // nop
         /* 36 */ 0x0000,       // padding
-        /* 38 */ 0x0040, 0x8C01,
+        /* 38 */ 0x0040, 0x0C01,  // P0 alias of C
         /* 3c */ 0x0000, 0x0000,
         /* 40 C */ 0xD201,     // mov.l 0x48,r2      (the address of D: a callback, never called here)
         /* 42 */ 0x000B,       // rts
         /* 44 */ 0x0009,       // nop
         /* 46 */ 0x0000,
-        /* 48 */ 0x0050, 0x8C01,
+        /* 48 */ 0x0050, 0x0C01,  // P0 alias of D
         /* 4c */ 0x0000, 0x0000,
         /* 50 D */ 0x000B,     // rts
         /* 52 */ 0x0009,       // nop
@@ -328,6 +329,72 @@ void test_cfg() {
     cfg.run();
     const auto& fns = cfg.functions();
     CHECK(fns.size() == 5);
+    {
+        // The compare bounds the signed byte table across two scheduled literal loads.
+        const BootFile byte_switch = program({0xE103, 0x3216, 0xD308, 0xD408, 0x890B, 0xC702, 0x022C, 0x0223,
+                                               0x0009, 0x0009, 0x0806, 0x0E0A, 0xE001, 0xE002, 0xE003, 0x0009,
+                                               0xE004, 0x000B, 0x0009, 0x0009, 0x1234, 0x5678});
+        Cfg byte_cfg(byte_switch);
+        byte_cfg.run();
+        const Function& fn = byte_cfg.functions().at(B);
+        CHECK(fn.jtabs.size() == 1);
+        if (fn.jtabs.size() == 1) {
+            CHECK(fn.jtabs[0].entry == 1 && fn.jtabs[0].table == B + 0x14);
+            CHECK(fn.jtabs[0].targets == std::vector<uint32_t>({B + 0x18, B + 0x1A, B + 0x1C, B + 0x20}));
+        }
+        CHECK(Lifter(byte_cfg).lift(fn).ok);
+    }
+    {
+        // The accepted path copies and doubles the selector. The first case loops back.
+        const BootFile word_switch = program({0xE102, 0x3916, 0x8B01, 0xA00D, 0x0009, 0x6293, 0xC702, 0x322C,
+                                               0x012D, 0x0123, 0x0009, 0x0009, 0xFFEA, 0x000C, 0x000E, 0x0009,
+                                               0xE001, 0xE002, 0xE000, 0x000B, 0x0009});
+        Cfg word_cfg(word_switch);
+        word_cfg.run();
+        const Function& fn = word_cfg.functions().at(B);
+        CHECK(fn.jtabs.size() == 1);
+        if (fn.jtabs.size() == 1) {
+            CHECK(fn.jtabs[0].entry == 2 && fn.jtabs[0].table == B + 0x18);
+            CHECK(fn.jtabs[0].targets == std::vector<uint32_t>({B, B + 0x22, B + 0x24}));
+        }
+        CHECK(Lifter(word_cfg).lift(fn).ok);
+    }
+    {
+        const BootFile branches = program({0xC901, 0x4008, 0x0023, 0x0009, 0xA002, 0x0009, 0xA003, 0x0009,
+                                            0xE005, 0x000B, 0x0009, 0xE006, 0x000B, 0x0009});
+        Cfg branch_cfg(branches);
+        branch_cfg.run();
+        const Function& fn = branch_cfg.functions().at(B);
+        CHECK(fn.jtabs.size() == 1);
+        if (fn.jtabs.size() == 1) {
+            CHECK(fn.jtabs[0].entry == 0 && fn.jtabs[0].table == B + 8);
+            CHECK(fn.jtabs[0].targets == std::vector<uint32_t>({B + 8, B + 12}));
+        }
+        CHECK(Lifter(branch_cfg).lift(fn).ok);
+    }
+    {
+        std::vector<uint8_t> bytes(0xA0);
+        const auto put = [&](size_t offset, uint16_t word) {
+            bytes[offset] = static_cast<uint8_t>(word);
+            bytes[offset + 1] = static_cast<uint8_t>(word >> 8);
+        };
+        const uint16_t code[] = {0xE101, 0x6233, 0x7201, 0x3216, 0x8946, 0xC702, 0x012C, 0x611C,
+                                 0x0123, 0x0009, 0x8884};
+        for (size_t i = 0; i < std::size(code); ++i) put(i * 2, code[i]);
+        put(0x98, 0x000B), put(0x9A, 0x0009);
+        put(0x9C, 0x000B), put(0x9E, 0x0009);
+        const auto boot_unsigned = BootFile::parse(bytes);
+        CHECK(boot_unsigned.has_value());
+        if (boot_unsigned) {
+            Cfg unsigned_cfg(*boot_unsigned);
+            unsigned_cfg.run();
+            const Function& fn = unsigned_cfg.functions().at(B);
+            CHECK(fn.jtabs.size() == 1);
+            if (fn.jtabs.size() == 1)
+                CHECK(fn.jtabs[0].targets == std::vector<uint32_t>({B + 0x98, B + 0x9C}));
+            CHECK(Lifter(unsigned_cfg).lift(fn).ok);
+        }
+    }
     if (fns.size() == 5) {
         const auto origin = [&](uint32_t a) { return fns.contains(B + a) ? fns.at(B + a).origin : Origin::Gap; };
         CHECK(fns.contains(B) && origin(0x00) == Origin::Entry);
@@ -614,6 +681,36 @@ void test_cfg() {
     CHECK(writes(0x412A) == 0);                      // lds r1,pr
     CHECK(writes(0xF129) == 1u << 2);                // fmov @r2+,fr1
     CHECK(writes(0xFFFF) == 0);
+
+    // ldc rN,sr may switch register banks: r0-r7's constants are gone after it, so a jsr through r1
+    // is an indirect call, not one to the literal loaded before.
+    // mov.l L,r1 ; ldc r2,sr ; jsr @r1 ; nop ; rts ; nop ; L: (P0) 0x8c010010 ; (10) rts ; nop
+    {
+        const BootFile bank = program({0xD102, 0x420E, 0x410B, 0x0009, 0x000B, 0x0009, 0x0010, 0x0C01, 0x000B, 0x0009});
+        Cfg bc(bank);
+        bc.run();
+        const Function& f = bc.functions().at(B);
+        CHECK(f.calls.empty() && f.icalls == std::vector<uint32_t>{B + 4});
+    }
+    // A delay slot also branched to, after the mode changed: fmov there is a 64-bit move as the
+    // bra's slot and a 32-bit one as the target. Unproven, so lifted with the mode read at run time.
+    // fschg ; bra 0x0a ; fmov fr0,fr1 (slot) ; rts ; nop ; (0a) fschg ; bra 0x04 ; nop
+    {
+        const BootFile modes = program({0xF3FD, 0xA002, 0xF10C, 0x000B, 0x0009, 0xF3FD, 0xAFFA, 0x0009});
+        Cfg mc(modes);
+        mc.run();
+        const Function& f = mc.functions().at(B);
+        CHECK(std::ranges::contains(f.slot_targets, B + 4) && std::ranges::contains(f.fp_unknown, B + 4) && is_dynamic(f));
+    }
+    // One pool word read by mov.l and by mov.w: claimed as the longword, whichever comes first.
+    // mov.l L,r2 ; mov.w L,r1 ; rts ; nop ; L: .long
+    {
+        const BootFile both = program({0xD201, 0x9101, 0x000B, 0x0009, 0x1234, 0x5678});
+        Cfg lc(both);
+        lc.run();
+        const Function& f = lc.functions().at(B);
+        CHECK(f.literals.size() == 1 && f.literals.contains(B + 8) && f.literals.at(B + 8) == 4);
+    }
 }
 
 // ---------------------------------------------------------------- lifter and runtime helpers
@@ -699,6 +796,16 @@ void test_lifter() {
             CHECK(!Lifter(wcfg, 0, not_head).lift(wcfg.functions().at(B)).ok);
         }
     }
+    // A loop's head before the first instruction naming r15 still polls with r15's local: the code
+    // after it moves r15 and branches back, so the context's r15 would be stale there.
+    // mov #0,r1 ; (02) mov.l @r4,r0 ; add #-4,r15 ; tst r0,r0 ; bt 0x02 ; rts ; nop
+    {
+        const BootFile loop = program({0xE100, 0x6042, 0x7FFC, 0x2008, 0x89FB, 0x000B, 0x0009});
+        Cfg lcfg(loop);
+        lcfg.run();
+        const LiftResult r = Lifter(lcfg).lift(lcfg.functions().at(B));
+        CHECK(r.ok && r.code.contains("L_8c010002:\n    QILIN_TICK(0x8c010002u);\n    QILIN_POLL_IRQ(r15);\n"));
+    }
     // The compiler's switch becomes a switch on the target, and a tail call a call and return.
     {
         const BootFile sw = program({0x0009, 0x0009, 0x6043, 0xE103, 0x3012, 0x890B, 0x4000, 0x6103, 0xC701, 0x001D, 0x0023, 0x0009,
@@ -779,6 +886,7 @@ void test_lifter() {
         c6.run();
         const LiftResult e = Lifter(c6).lift(c6.functions().at(B));
         CHECK(e.ok && e.code.contains("const uint32_t ret = c.spc; QILIN_OUT rt::set_sr(c, c.ssr, 0x8c010000u); QILIN_IN"));
+        CHECK(e.code.contains("rt::exception_return(c, 0x8c010000u, ret)"));
     }
 
     // ---- the guest address space: main RAM at all sixteen of its addresses ----
@@ -1076,16 +1184,27 @@ void test_floating_point() {
 }
 
 void test_lifter_floating_point() {
-    const auto lift = [](std::initializer_list<unsigned> words) {
+    const auto lift = [](std::initializer_list<unsigned> words, bool variable_fp_bank = false) {
         const BootFile image = program(words);
         Cfg cfg(image);
         cfg.run();
-        return Lifter(cfg).lift(cfg.functions().at(0x8C010000u));
+        return Lifter(cfg, 0, {}, {}, variable_fp_bank).lift(cfg.functions().at(0x8C010000u));
     };
     // Single precision in the entry mode.
     const LiftResult single = lift({0xF210, 0xF225, 0x000B, 0x0009});  // fadd fr1,fr2 ; fcmp/gt fr2,fr2 ; rts ; nop
     CHECK(single.ok && single.code.contains("c.fr[0][2] = rt::fadd(c.fr[0][2], c.fr[0][1]);"));
     CHECK(single.code.contains("t = rt::fcmp_gt(c.fr[0][2], c.fr[0][2]);"));
+    // A register compared with itself is written as its known result (Clang refuses r1 == r1 under -Werror).
+    const LiftResult same = lift({0x3110, 0x3227, 0x3212, 0x000B, 0x0009});  // cmp/eq r1,r1 ; cmp/gt r2,r2 ; cmp/hs r1,r2 ; rts ; nop
+    CHECK(same.ok && same.code.contains("t = 1u; /* cmp/eq of a register with itself */") &&
+          same.code.contains("t = 0u; /* cmp/gt of a register with itself */") && !same.code.contains("cmp/hs of a register"));
+    // ... also in a delay slot, written inline before the return: no line comment may cut it off.
+    const LiftResult slot = lift({0x000B, 0x3110});  // rts ; cmp/eq r1,r1
+    CHECK(slot.ok && slot.code.contains("t = 1u; /* cmp/eq of a register with itself */") &&
+          std::ranges::all_of(std::views::split(slot.code, '\n'), [](auto line) {
+              const std::string_view l(line.begin(), line.end());
+              return !l.contains("of a register with itself") || !l.contains("//");
+          }));
     // The compiler's change to double precision and back.
     const LiftResult dbl = lift({0x006A, 0xD105, 0x201B, 0x406A, 0xF420, 0x006A, 0xD103, 0x2019, 0x406A, 0xF210,
                                  0x000B, 0x0009, 0x0000, 0x0008, 0xFFFF, 0xFFF7});
@@ -1104,6 +1223,19 @@ void test_lifter_floating_point() {
     // frchg: the banks swap. frchg ; fmov fr1,fr0 ; frchg ; rts ; nop
     const LiftResult banks = lift({0xFBFD, 0xF01C, 0xFBFD, 0x000B, 0x0009});
     CHECK(banks.ok && banks.code.contains("c.fr[1][0] = c.fr[1][1];") && banks.code.contains("c.fpscr ^= rt::kFpscrFr;"));
+    const LiftResult runtime_banks = lift({0xF3FD, 0xF52C, 0xF3FD, 0x000B, 0x0009}, true);
+    CHECK(runtime_banks.ok && runtime_banks.code.contains("c.fr[c.fpscr >> 21 & 1u][2]") &&
+          runtime_banks.code.contains("c.fr[1u ^ (c.fpscr >> 21 & 1u)][4]"));
+    rt::g_fp_call_mask = 3;
+    rt::expect_fp_mode(rt::kFpscrFr, 0, 0x8C010002u);
+    bool size_stopped = false;
+    try {
+        rt::expect_fp_mode(rt::kFpscrFr | rt::kFpscrSz, 0, 0x8C010002u);
+    } catch (const rt::Stop& stop) {
+        size_stopped = stop.kind == rt::Stop::Unsupported;
+    }
+    rt::g_fp_call_mask = 7;
+    CHECK(size_stopped);
     // fipr, ftrv, fsca, fmac.
     const LiftResult vector = lift({0xF4ED, 0xF9FD, 0xF2FD, 0xF21E, 0x000B, 0x0009});
     CHECK(vector.ok);
@@ -1483,6 +1615,29 @@ void test_gdrom() {
         else std::println(stderr, "  {}", disc.error());
     }
 
+    // ---- a raw data track past 99 minutes: the header's minute goes on in hex (0xA2 is 102) ----
+    // (18 Wheeler's disc has its boot file at sector 547,944, minute 0xC1; the reader refused it.)
+    write_file(dir / "far (Track 6).bin", raw_track(nullptr, 460000, 4));
+    write_file(dir / "far.gdi", "6\n"
+                                "1 0 4 2352 \"disc (Track 1).bin\" 0\n"
+                                "2 4 0 2352 \"disc (Track 2).bin\" 0\n"
+                                "3 45000 4 2048 track03.iso 0\n"
+                                "4 45040 0 2352 \"disc (Track 4).bin\" 0\n"
+                                "5 45050 4 2048 track05.iso 0\n"
+                                "6 460000 4 2352 \"far (Track 6).bin\" 0\n");
+    {
+        const auto disc = GdRom::open(dir / "far.gdi");
+        CHECK(disc.has_value());
+        if (disc) {
+            std::array<uint8_t, 2 * 2048> two{};
+            const auto read = disc->read(460002, 2, two);
+            CHECK(read.has_value());
+            if (!read) std::println(stderr, "  {}", read.error());
+        } else {
+            std::println(stderr, "  {}", disc.error());
+        }
+    }
+
     // ---- the same layout in a CHD ----
     write_gd_chd(dir / "gapped.chd", s);
     {
@@ -1561,6 +1716,68 @@ void test_gdrom() {
         const auto disc = GdRom::open(dir / "disc.cue");
         CHECK(disc.has_value());
         if (disc) CHECK(!disc->files().has_value());
+    }
+    // Names Windows would change (a trailing space or dot) or open as a device (NUL, COM1.BIN).
+    for (const char* name : {"X.DAT ;1", "DIR.", "NUL;1", "com1.bin;1", " X.DAT;1"}) {
+        SyntheticDisc odd;
+        uint8_t* sub = odd.at(SyntheticDisc::kSub);
+        std::memset(sub, 0, 2048);
+        const bool directory = std::string_view(name) == "DIR.";
+        SyntheticDisc::record(sub, name, directory ? SyntheticDisc::kSub : SyntheticDisc::kDeep, 2048, directory);
+        write_file(dir / "disc (Track 3).bin", raw_track(odd.at(45000), 45000, SyntheticDisc::kTrack3Sectors));
+        const auto disc = GdRom::open(dir / "disc.cue");
+        CHECK(disc.has_value());
+        if (disc) CHECK(!disc->files().has_value());
+    }
+    // A directory whose record points back at itself: refused at once, not walked ~55^7 times.
+    {
+        SyntheticDisc loop;
+        uint8_t* sub = loop.at(SyntheticDisc::kSub);
+        std::memset(sub, 0, 2048);
+        size_t pos = SyntheticDisc::record(sub, std::string_view("\0", 1), SyntheticDisc::kSub, 2048, true);
+        pos += SyntheticDisc::record(sub + pos, std::string_view("\1", 1), SyntheticDisc::kRoot, 2048, true);
+        SyntheticDisc::record(sub + pos, "AGAIN", SyntheticDisc::kSub, 2048, true);
+        write_file(dir / "disc (Track 3).bin", raw_track(loop.at(45000), 45000, SyntheticDisc::kTrack3Sectors));
+        const auto disc = GdRom::open(dir / "disc.cue");
+        CHECK(disc.has_value());
+        if (disc) {
+            const auto files = disc->files();
+            CHECK(!files.has_value() && files.error().find("loop") != std::string::npos);
+        }
+    }
+    // A file with an extended attribute record: its data would start after it, so it is refused.
+    {
+        SyntheticDisc xar;
+        uint8_t* sub = xar.at(SyntheticDisc::kSub);
+        size_t pos = SyntheticDisc::record(sub, std::string_view("\0", 1), SyntheticDisc::kSub, 2048, true);
+        pos += SyntheticDisc::record(sub + pos, std::string_view("\1", 1), SyntheticDisc::kRoot, 2048, true);
+        sub[pos + 1] = 1;  // DEEP.DAT's record: one block of extended attributes
+        write_file(dir / "disc (Track 3).bin", raw_track(xar.at(45000), 45000, SyntheticDisc::kTrack3Sectors));
+        const auto disc = GdRom::open(dir / "disc.cue");
+        CHECK(disc.has_value());
+        if (disc) {
+            const auto files = disc->files();
+            CHECK(!files.has_value() && files.error().contains("DATA/DEEP.DAT has an extended attribute record"));
+        }
+    }
+    // The ordinary disc still reads (the cases above left a crafted track 3 behind).
+    {
+        SyntheticDisc plain;
+        write_file(dir / "disc (Track 3).bin", raw_track(plain.at(45000), 45000, SyntheticDisc::kTrack3Sectors));
+        const auto disc = GdRom::open(dir / "disc.cue");
+        CHECK(disc.has_value() && disc->files().has_value());
+    }
+    // A track's file gone after the image was opened: the read names it.
+    {
+        const auto disc = GdRom::open(dir / "disc.cue");
+        std::error_code ec;
+        fs::remove(dir / "disc (Track 3).bin", ec);
+        CHECK(disc.has_value() && !ec);
+        if (disc) {
+            std::vector<uint8_t> one(2048);
+            const auto gone = disc->read(45010, 1, one);
+            CHECK(!gone && gone.error().starts_with("cannot open ") && gone.error().ends_with("disc (Track 3).bin"));
+        }
     }
     fs::remove_all(dir);
 }
@@ -1659,7 +1876,7 @@ constexpr uint32_t kSite = 0x8C000108u, kSp = 0x8C00F000u;
 int middle_done = 0;
 void inner(rt::Context& c) {
     c.r[15] = kSp;
-    c.ret = kSite;  // longjmp: back to setjmp's caller
+    c.ret = kSite & 0x1FFFFFFFu;  // longjmp: back to setjmp's caller, through the physical alias as a library may
 }
 void middle(rt::Context& c) {
     c.r[15] = kSp - 64;
@@ -2026,6 +2243,9 @@ void test_arm_decoder() {
     CHECK(in.op == Op::umull && in.armv4);
     // A compare without S isn't one: undefined.
     CHECK(decode(0x03020100u).op == Op::undefined);
+    // ldrb pc, [r0]: a load into the pc, as the lifter emits it (the flow ends there).
+    in = decode(0xE5D0F000u);
+    CHECK(in.op == Op::ldrb && in.rd == 15 && in.writes_pc());
 }
 
 // The sound driver's jumps into straight-line code (`add rP, pc, #0; add pc, rP, rI`): with the
@@ -2053,12 +2273,19 @@ void test_arm_lifter_jumps() {
         0xE1A040A4u,  // 58 mov r4, r4, lsr #1
         0xE5854034u,  // 5c str r4, [r5, #0x34]
         0xE1A0F00Eu,  // 60 mov pc, lr
+        0x00000068u,  // 64 absolute dispatch table
+        0xE92D8000u,  // 68 stmdb sp!, {pc}
+        0xE1A00000u,  // 6c nop
+        0xEA000000u,  // 70 b 0x78
+        0xE1A0F00Eu,  // 74 mov pc, lr
+        0xE8BD8000u,  // 78 ldmia sp!, {pc}
     };
     qilin::arm::Image image;
     for (const uint32_t w : words)
         for (int b = 0; b < 4; ++b) image.bytes.push_back(static_cast<uint8_t>(w >> (8 * b)));
     qilin::arm::ArmLifter lifter(image);
-    lifter.run();
+    constexpr qilin::arm::DispatchTable dispatch[] = {{0x64, 1, false}};
+    lifter.run(dispatch);
     const auto& fns = lifter.functions();
     CHECK(fns.contains(0x00) && fns.contains(0x04));
     if (!fns.contains(0x00) || !fns.contains(0x04)) return;
@@ -2069,6 +2296,51 @@ void test_arm_lifter_jumps() {
     const std::string code = lifter.emit(fns.at(0x00));
     CHECK(code.contains("switch (r) { case 0x0000002cu: goto L_00002c; "));
     CHECK(code.contains("default: rt::stop(rt::Stop::BadJump, 0x00000028u, r); }"));
+    CHECK(fns.contains(0x68) && fns.contains(0x78));
+    if (fns.contains(0x68)) {
+        CHECK(fns.at(0x68).insns.contains(0x74));
+        CHECK(lifter.emit(fns.at(0x68)).contains("arm_000078(c); rt::returned_to(c, 0x00000074u, 0x00000070u);"));
+    }
+    // A word read past the driver's end is an error naming it, never a read beyond the bytes.
+    bool threw = false;
+    try {
+        (void)image.u32(static_cast<uint32_t>(image.bytes.size()));
+    } catch (const std::out_of_range&) {
+        threw = true;
+    }
+    CHECK(threw);
+    // A known-build dispatch table running past the driver is refused (its entries would be lost).
+    threw = false;
+    try {
+        constexpr qilin::arm::DispatchTable past[] = {{0x78, 2, false}};
+        qilin::arm::ArmLifter(image).run(past);
+    } catch (const std::runtime_error& e) {
+        threw = std::string_view(e.what()).contains("past the driver's end");
+    }
+    CHECK(threw);
+    // `add r3, pc, #0x400` points past the driver: no jump into code there (and no read past it).
+    {
+        qilin::arm::Image far;
+        const uint32_t far_words[] = {0xEA000006u, 0xE1A0F00Eu, 0xE1A0F00Eu, 0xE1A0F00Eu, 0xE1A0F00Eu, 0xE1A0F00Eu,
+                                 0xE1A0F00Eu, 0xE1A0F00Eu, 0xE28F3B01u /* 20 add r3, pc, #0x400 */,
+                                 0xE083F001u /* 24 add pc, r3, r1 */, 0xE1A0F00Eu};
+        for (const uint32_t w : far_words)
+            for (int b = 0; b < 4; ++b) far.bytes.push_back(static_cast<uint8_t>(w >> (8 * b)));
+        qilin::arm::ArmLifter far_lifter(far);
+        far_lifter.run();
+        CHECK(far_lifter.functions().contains(0x00) && far_lifter.functions().at(0x00).tables.empty());
+    }
+    // ldmia r0,{} (no registers): unpredictable, so the lifted code stops there rather than reading.
+    {
+        qilin::arm::Image empty;
+        for (const uint32_t w : {0xE8900000u, 0xE1A0F00Eu})
+            for (int k = 0; k < 4; ++k) empty.bytes.push_back(static_cast<uint8_t>(w >> (8 * k)));
+        qilin::arm::ArmLifter empty_lifter(empty);
+        empty_lifter.run();
+        CHECK(empty_lifter.functions().contains(0x00));
+        if (empty_lifter.functions().contains(0x00))
+            CHECK(empty_lifter.emit(empty_lifter.functions().at(0x00)).contains("rt::stop(rt::Stop::Undefined, 0x00000000u, 0xe8900000u);  // an empty register list"));
+    }
 }
 
 // The font served in place of the boot ROM's: the scaling, and the layout the game's library reads.
@@ -2320,7 +2592,70 @@ void test_rtc() {
     rt::unmap_all();
 }
 
+// A store queue sent by pref: to the address QACR0/1 give, through a device that takes words; a
+// device's own stop there names the pref's instruction (release builds note no instruction).
+void test_store_queue() {
+    namespace rt = qilin::rt;
+    static uint32_t words[8];
+    rt::unmap_all();
+    rt::map({0x10000000u, 0x10800000u, "test FIFO", nullptr, [](uint32_t a, uint32_t v, unsigned) {
+                 if (a == 0x1000001Cu) throw rt::Stop{rt::Stop::Unsupported, 0, v};
+                 words[(a >> 2) & 7] = v;
+             }});
+    rt::bus_write(0xFF000038u, 0x10u, 4);  // QACR0: area 4
+    CHECK(rt::store_queue_target(0xE0001040u) == 0x10001040u && rt::store_queue_target(0xE0001060u) == 0x00001060u);
+    for (uint32_t k = 0; k < 8; ++k) rt::bus_write(0xE0000000u + 4 * k, k + 1, 4);
+    bool named = false;
+    try {
+        rt::bus_flush_store_queue(0xE0000000u, 0x8C012344u);
+    } catch (const rt::Stop& s) {
+        named = s.pc == 0x8C012344u && s.value == 8;
+    }
+    CHECK(named && words[0] == 1 && words[6] == 7);
+    rt::bus_write(0xFF000038u, 0, 4);
+    rt::unmap_all();
+}
+
+void test_interrupt_unblock() {
+    namespace rt = qilin::rt;
+    rt::Context c{};
+    c.sr = rt::kSrMd | rt::kSrBl;
+    rt::g_irq_waiting = true;
+    rt::g_irq_pending.store(false);
+    rt::set_sr(c, rt::kSrMd, 0x8C000100u);
+    CHECK(rt::g_irq_pending.load());
+    rt::g_irq_waiting = false;
+    rt::g_irq_pending.store(false);
+}
+
+// ldtlb: privileged, and done by the port's hook (rt::g_load_tlb); with none, it stops.
+void test_ldtlb_hook() {
+    namespace rt = qilin::rt;
+    static int loads = 0;
+    rt::Context c{};
+    const auto stops = [&] {
+        try {
+            rt::ldtlb(c, 0x8C000100u);
+        } catch (const rt::Stop& stop) {
+            return stop.kind == rt::Stop::Unsupported && stop.pc == 0x8C000100u;
+        }
+        return false;
+    };
+    c.sr = rt::kSrMd;
+    CHECK(stops());  // no hook
+    rt::g_load_tlb = [] { ++loads; };
+    c.sr = 0;
+    CHECK(stops() && loads == 0);  // user mode
+    c.sr = rt::kSrMd;
+    rt::ldtlb(c, 0x8C000100u);
+    CHECK(loads == 1);
+    rt::g_load_tlb = nullptr;
+}
+
 int main() {
+    test_store_queue();
+    test_interrupt_unblock();
+    test_ldtlb_hook();
     test_rtc();
     test_sha256();
     test_decoder();

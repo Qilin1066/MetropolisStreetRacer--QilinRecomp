@@ -5,12 +5,16 @@
 #pragma once
 
 #include <cstdint>
+#include <format>
 #include <map>
 #include <set>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "arm/decoder.hpp"
+#include "bootfile.hpp"
 
 namespace qilin::arm {
 
@@ -19,10 +23,12 @@ namespace qilin::arm {
 struct Image {
     std::vector<uint8_t> bytes;
     bool mapped(uint32_t a, uint32_t n = 4) const { return uint64_t(a) + n <= bytes.size(); }
+    // A word of the driver. Reading past its end is a programming error: callers check mapped().
     uint32_t u32(uint32_t a) const {
+        if (!mapped(a)) throw std::out_of_range(std::format("read outside the ARM driver at {:#x} (it has {} bytes)", a, bytes.size()));
         return uint32_t(bytes[a]) | uint32_t(bytes[a + 1]) << 8 | uint32_t(bytes[a + 2]) << 16 | uint32_t(bytes[a + 3]) << 24;
     }
-    static Image of_driver(const std::vector<uint8_t>& file);
+    static Image of_driver(std::span<const uint8_t> file);
 };
 
 struct ArmFunction {
@@ -34,10 +40,13 @@ struct ArmFunction {
     std::vector<uint32_t> bad;             // reached a word that isn't an instruction this core runs
 };
 
+// A command dispatch table (KnownBuild::sound_dispatch_tables): base, count, relative_words.
+using DispatchTable = qilin::ArmDispatchTable;
+
 class ArmLifter {
 public:
     explicit ArmLifter(Image image) : image_(std::move(image)) {}
-    void run();
+    void run(std::span<const DispatchTable> dispatch = {});
     const std::map<uint32_t, ArmFunction>& functions() const { return funcs_; }
     const std::set<uint32_t>& literals() const { return literals_; }
     // One function as C++ (namespace qilin::armgen).
@@ -46,6 +55,7 @@ public:
 private:
     ArmFunction explore(uint32_t start);
     bool is_call_jump(uint32_t pc) const;  // a pc write after `mov lr, pc`: a call through a register
+    bool is_stack_call(uint32_t pc) const;
     // A jump through a table of branch instructions, as the driver writes them: `add pc, pc,
     // rN, lsl #2`, or `add rP, pc, #k` then `add rT, rP, rN` (or `add pc, rP, rN`) and `mov pc,
     // rT`. The targets (the table's branches' own addresses), or none. `add pc, rP, rI` into

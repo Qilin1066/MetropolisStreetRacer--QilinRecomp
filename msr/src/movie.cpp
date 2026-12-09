@@ -105,6 +105,12 @@ void play_intro(std::vector<uint8_t> sfd) {
 #endif
         if (skip_pressed(held)) break;
         if (!(frame->time >= 0) || !std::isfinite(frame->time)) break;
+        // A time stamp far ahead of the movie's clock (a damaged stream) would wait that long
+        // with nothing shown and no way to skip: the rest of the intro is left out, saying so.
+        if (const double ahead = frame->time - std::chrono::duration<double>(clock::now() - start).count(); ahead > 5.0) {
+            rt::log("msr: the intro's picture at %.3f s is %.1f s ahead of its clock: the rest isn't shown", frame->time, ahead);
+            break;
+        }
         const auto due = start + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(frame->time));
         if (out) {
             dreamcast::video::apply_audio_settings(*out);

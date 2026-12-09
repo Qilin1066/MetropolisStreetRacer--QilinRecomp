@@ -11,6 +11,11 @@
 #include <system_error>
 #include <thread>
 #include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "hash.hpp"
 #include "input.hpp"
@@ -79,7 +84,17 @@ std::uintmax_t size_under(const fs::path& root) {
     return total;
 }
 
-std::string unique_suffix() { return std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())); }
+// This process and thread: two launchers may share one object cache (two
+// download folders of one game, with the per-user data folder), and thread
+// ids are only unique within a process.
+std::string unique_suffix() {
+#if defined(_WIN32)
+    const auto pid = _getpid();
+#else
+    const auto pid = getpid();
+#endif
+    return std::to_string(pid) + "-" + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id()));
+}
 
 }  // namespace
 
@@ -91,15 +106,31 @@ void BuildLog::line(std::string_view text) {
 
 void BuildLog::tool(const Command& command, const fs::path& output, std::string_view result) {
     const std::string text = "> " + describe_command(command);
-    const auto printed = read_file(output);
+    // At most its first 4 MiB (a compiler's first errors are what matter): a
+    // tool that prints gigabytes would otherwise be read into memory whole.
+    constexpr std::size_t kMost = std::size_t{4} << 20;
+    std::string printed;
+    std::uintmax_t more = 0;
+    {
+        std::ifstream in(output, std::ios::binary);
+        if (in) {
+            printed.resize(kMost);
+            in.read(printed.data(), static_cast<std::streamsize>(kMost));
+            printed.resize(static_cast<std::size_t>(in.gcount()));
+            std::error_code size_ec;
+            const std::uintmax_t size = fs::file_size(output, size_ec);
+            if (!size_ec && size > printed.size()) more = size - printed.size();
+        }
+    }
     std::error_code ec;
     fs::remove(output, ec);
     const std::lock_guard lock(mutex_);
     file_ << text << "\r\n";
-    if (printed && !printed->empty()) {
-        file_ << *printed;
-        if (printed->back() != '\n') file_ << "\r\n";
+    if (!printed.empty()) {
+        file_ << printed;
+        if (printed.back() != '\n') file_ << "\r\n";
     }
+    if (more) file_ << "(" << more << " more bytes of its output left out)\r\n";
     if (!result.empty()) file_ << "(" << result << ")\r\n";
     file_.flush();
 }
@@ -307,7 +338,7 @@ std::expected<std::vector<std::string>, std::string> compile_lifted(const Compil
         const std::string ext = lower(show(path.extension()));
         if (ext != ".hpp" && ext != ".h") continue;
         const auto h = sha256_file(path);
-        if (!h) return std::unexpected("Can't read " + show(gen / from_utf8(rel)) + ".");
+        if (!h) return std::unexpected("The recompiler's header " + show(gen / from_utf8(rel)) + " can't be read (" + h.error() + ")." + job.see_log);
         key_part("gen/" + rel);
         key_part(*h);
     }
@@ -317,6 +348,24 @@ std::expected<std::vector<std::string>, std::string> compile_lifted(const Compil
         key_part("include/" + rel);
         key_part(*h);
     }
+    {
+        // The toolchain by each file's path, size and modification time (stat only: the
+        // toolchain is tens of thousands of files, too many to read for every build on a
+        // Raspberry Pi); the compiler file itself always, also when it is outside the kit.
+        std::string listing;
+        const auto add = [&](std::string_view rel, const fs::path& path) {
+            std::error_code ec;
+            const auto size = fs::file_size(path, ec);
+            const auto time = ec ? fs::file_time_type{} : fs::last_write_time(path, ec);
+            listing += std::string(rel) + "|" + (ec ? std::string("?") : std::to_string(size) + "|" +
+                                                     std::to_string(static_cast<long long>(time.time_since_epoch().count()))) + "\n";
+        };
+        add("compiler", job.compiler);
+        if (!job.toolchain.empty())
+            for (const auto& [rel, path] : files_under(job.toolchain)) add(rel, path);
+        key_part("toolchain");
+        key_part(hash_text(listing));
+    }
     const std::string common_key = hash_text(common);
 
     progress.total = static_cast<int>(sources.size());
@@ -325,11 +374,14 @@ std::expected<std::vector<std::string>, std::string> compile_lifted(const Compil
     // past Windows' 260-character limit it still works (platform.hpp).
     const fs::path cache = long_path(job.cache);
     fs::create_directories(obj, ec);
+    if (ec) return std::unexpected("Can't make the folder " + show(obj) + ": " + ec.message() + "." + job.see_log);
+    // Without a cache folder the build still works (every file is compiled), but says why it is slow.
     fs::create_directories(cache, ec);
+    if (ec) log.line("No object cache (" + show(job.cache) + ": " + ec.message() + "): every file is compiled.");
     std::vector<const Source*> misses;
     for (Source& s : sources) {
         const auto text = read_file(gen / from_utf8(s.name));
-        if (!text) return std::unexpected("Can't read " + show(gen / from_utf8(s.name)) + ".");
+        if (!text) return std::unexpected("The recompiler's output " + show(gen / from_utf8(s.name)) + " can't be read (" + text.error() + ")." + job.see_log);
         const auto compiler_input = job.gen + "/" + s.name;
         s.key = hash_text(common_key + std::to_string(compiler_input.size()) + ":" + compiler_input + *text);
         const fs::path cached = cache / from_utf8(s.key + ".o");
@@ -522,6 +574,8 @@ std::expected<void, std::string> build_game(const Kit& kit, const fs::path& inpu
     fs::create_directories(work / "logs", ec);
     if (ec) return std::unexpected("Can't make the folder " + show(work) + ": " + ec.message() + ".");
     BuildLog log(kit.build_log());
+    // Everything below is told through build.log: a build that can't write it would fail without a word.
+    if (!log.ok()) return std::unexpected("Can't write " + show(kit.build_log()) + ". Is the drive full or read-only?");
     log.line(kit.title + " QilinRecomp " + kit.version + " (launcher " QILIN_LAUNCHER_VERSION ")");
     log.line(capitalised(kit.input_noun) + ": " + show(input));
     const auto failed = [&](std::string message) -> std::unexpected<std::string> {
@@ -601,7 +655,7 @@ std::expected<void, std::string> build_game(const Kit& kit, const fs::path& inpu
     // kit is beside it (macOS: work/ is in the data folder, the kit in the
     // app, so its whole path; each flag is one argument, spaces and all).
     const auto flag_text = read_file(kit.flags_file());
-    if (!flag_text) return failed("This download has no kit\\build-flags.txt. Unpack it again.");
+    if (!flag_text) return failed("This download's kit/build-flags.txt can't be read (" + flag_text.error() + "). Unpack it again.");
     const auto vars = parse_settings(*flag_text);
     // (work/<game>/ for a game of several: ../../kit.)
     std::error_code same_ec;
@@ -643,6 +697,10 @@ std::expected<void, std::string> build_game(const Kit& kit, const fs::path& inpu
     job.target = "cpu\n" + cpu_identity() + "\n";
     if (!kit.runner_lib.empty()) job.target += "game\n" + kit.game + "\n";
     job.include = kit.kit / "include";
+    // A compiler in the kit: the kit's folder it is in (toolchain/), all of it.
+    if (const fs::path rel = job.compiler.lexically_relative(kit.kit); !rel.empty() && !rel.is_absolute() && *rel.begin() != ".." &&
+                                                                         std::distance(rel.begin(), rel.end()) > 1)
+        job.toolchain = kit.kit / *rel.begin();
     job.use_cache = options.use_cache;
     job.jobs = options.jobs;
     job.memory_mb = kit.compile_memory_mb;

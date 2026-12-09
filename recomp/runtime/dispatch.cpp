@@ -14,15 +14,6 @@
 namespace qilin::rt {
 
 namespace {
-// The program's code is at its cached (P1) addresses. Start-up runs its cache
-// set-up through the uncached alias (P2: or 0xA0000000), as it must on the
-// console; there is no cache here, so an alias in P2 (or P0, untranslated) runs
-// the same function.
-uint32_t cached(uint32_t target) {
-    const uint32_t area = target >> 29;
-    return area == 5 || area <= 3 ? (target & 0x1FFFFFFFu) | 0x80000000u : target;
-}
-
 // The function table by address, open-addressed, at most half full: an indirect call finds its
 // callee in a probe or two, where a binary search of the thousands of functions takes a dozen.
 struct FunctionIndex {
@@ -51,13 +42,13 @@ struct FunctionIndex {
 
 const FnEntry* find(uint32_t target) {
     static const FunctionIndex index;
-    return index.find(cached(target));
+    return index.find(guest_code_address(target));
 }
 
 // An address with no lifted function: native code the runtime provides (the
 // boot ROM's system calls), which returns to PR; anything else stops.
 void call_native(Context& c, uint32_t target, uint32_t from) {
-    const Provided* p = native_at(cached(target));
+    const Provided* p = native_at(guest_code_address(target));
     if (!p) bad_jump(from, target);
     p->fn(c);
     c.ret = c.pr;
@@ -239,27 +230,22 @@ void nonlocal_return(Context& c, uint32_t from) {
     for (;;) {
         GuestThread& me = running();
         if (me.kill) throw ThreadExit{};
+        const uint32_t target = guest_code_address(c.ret);
         // A longjmp restores the stack pointer setjmp saw and returns to its caller.
-        if (const JumpSite* s = find_site(me, c.ret, c.r[15])) throw Unwind{s};
-        const JumpSiteEntry* site = jump_site(c.ret);
-        const FnEntry* fn = nullptr;
-        if (!site) {
-            const FnEntry* end = g_functions + g_function_count;
-            const FnEntry* it =
-                std::lower_bound(g_functions, end, c.ret, [](const FnEntry& e, uint32_t x) { return e.addr < x; });
-            if (it != end && it->addr == c.ret) fn = it;
-        }
+        if (const JumpSite* s = find_site(me, target, c.r[15])) throw Unwind{s};
+        const JumpSiteEntry* site = jump_site(target);
+        const FnEntry* fn = site ? nullptr : find(target);
         if (!g_guest_threads) throw Stop{site || fn ? Stop::Unsupported : Stop::BadReturn, from, c.ret};
         // Another thread's site: the latest armed of those alike.
         GuestThread* to = nullptr;
         const JumpSite* best = nullptr;
         for (const auto& t : t_threads)
             if (t->state == GuestThread::Suspended)
-                if (const JumpSite* s = find_site(*t, c.ret, c.r[15]); s && (!best || s->armed > best->armed)) best = s, to = t.get();
+                if (const JumpSite* s = find_site(*t, target, c.r[15]); s && (!best || s->armed > best->armed)) best = s, to = t.get();
         if (&me != &t_first && t_first.state == GuestThread::Suspended)
-            if (const JumpSite* s = find_site(t_first, c.ret, c.r[15]); s && (!best || s->armed > best->armed)) to = &t_first;
+            if (const JumpSite* s = find_site(t_first, target, c.r[15]); s && (!best || s->armed > best->armed)) to = &t_first;
         if (to) switch_to(*to);
-        else if (site) start_thread(c, site->fn, c.ret, c.r[15]);
+        else if (site) start_thread(c, site->fn, target, c.r[15]);
         else if (fn) start_thread(c, fn->fn, 0, c.r[15]);
         else throw Stop{Stop::BadReturn, from, c.ret};
         // Resumed: by a longjmp to a site of this thread, or to end it.

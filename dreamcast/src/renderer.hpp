@@ -133,8 +133,9 @@ public:
     // `dump` (empty: none): every texture decoded is saved there, once a
     // run, so named (a file already there is kept). Nothing to do while
     // unchanged; a change looks at every texture again when it's next drawn.
-    // A replacement that can't be read, or two for one texture, stops the
-    // program, naming them.
+    // A replacement that can't be read is logged and the game's own texture drawn;
+    // of two for one texture, the first by path is used and the other logged. A
+    // faulty pack never stops the game.
     void set_texture_packs(const std::filesystem::path& load, const std::filesystem::path& dump);
     // The load folder looked at again (files added, changed or removed), and
     // every texture with it when next drawn.

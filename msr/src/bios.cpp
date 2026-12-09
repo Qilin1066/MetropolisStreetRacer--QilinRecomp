@@ -73,7 +73,12 @@ uint32_t font_read(uint32_t a, unsigned n) {
     said = true;
     return 0;
 }
-void font_write(uint32_t a, uint32_t v, unsigned) { throw rt::Stop{rt::Stop::Unsupported, a, v}; }  // ROM
+// A write to the boot ROM: said, and stopped with the address as the value and the instruction
+// left to the bus (the stop gave the address as the instruction and the value written as its value).
+void font_write(uint32_t a, uint32_t v, unsigned n) {
+    rt::log("msr: the game writes the boot ROM at %08X (%u bytes, value %08X), which is read-only", a, n, v);
+    throw rt::Stop{rt::Stop::Unsupported, 0, a};
+}
 
 // The rest of the boot ROM (its code, below the font). It's Sega's: reads give 0, and the first
 // says where. The game reads it by mistake: in the race, 0x8C09C9E2 reads the byte at offset 93
@@ -105,7 +110,10 @@ void rom_font(rt::Context& c) {
 // 0 or the bytes, -1 on a bad argument.
 // QILIN_TRACE_FLASH logs each call and its caller.
 void flash(rt::Context& c) {
-    static const bool trace = std::getenv("QILIN_TRACE_FLASH") != nullptr;
+    static const bool trace = [] {  // set and not 0, as QILIN_TRACE_GDROM (=0 turned it on)
+        const char* t = std::getenv("QILIN_TRACE_FLASH");
+        return t && *t && *t != '0';
+    }();
     if (trace) rt::log("msr: FLASHROM %u r4 %08X r5 %08X r6 %08X from %08X", c.r[7], c.r[4], c.r[5], c.r[6], c.pr);
     switch (c.r[7]) {
     case 0: {
@@ -318,8 +326,7 @@ void gd_check_command(rt::Context& c) {
     const uint32_t id = c.r[4], status = c.r[5];
     if (id != 0 && id == g_stream.id) {
         const uint32_t sent = static_cast<uint32_t>(g_stream.sent);
-        rt::st32(status, 0), rt::st32(status + 4, 0), rt::st32(status + 8, sent), rt::st32(status + 12, 0);
-        rt::st32(status + 12, 1);
+        rt::st32(status, 0), rt::st32(status + 4, 0), rt::st32(status + 8, sent), rt::st32(status + 12, 1);
         c.r[0] = !g_stream.left ? 2 : g_stream.to_report ? 3 : 1;
         if (!g_stream.left) g_stream.id = 0;
         return;
@@ -436,7 +443,9 @@ void gdrom(rt::Context& c) {
     }();
     if (!trace) return gdrom_call(c);
     const uint32_t r4 = c.r[4], r5 = c.r[5], r7 = c.r[7], from = c.pr;
-    const uint32_t w0 = r5 && rt::in_ram(r5) ? rt::ld32(r5) : 0, w1 = r5 && rt::in_ram(r5) ? rt::ld32(r5 + 4) : 0;
+    // (Both words in RAM, or neither read: the trace mustn't stop where the call wouldn't.)
+    const bool readable = r5 && rt::ram_range(r5, 8);
+    const uint32_t w0 = readable ? rt::ld32(r5) : 0, w1 = readable ? rt::ld32(r5 + 4) : 0;
     gdrom_call(c);
     static uint32_t last[5] = {}, repeats = 0;
     const uint32_t now[5] = {r7, r4, w0, c.r[0], from};
@@ -474,7 +483,9 @@ void gdrom_call(rt::Context& c) {
 // leaves through it (the soft reset, A + B + X + Y + Start, or its exit): the program ends.
 void system(rt::Context& c) {
     rt::log("msr: the game hands back to the console (SYSTEM, r4 = %d): exiting", static_cast<int>(c.r[4]));
-    std::exit(0);
+    // rt::end, not std::exit: the sound and interrupt threads are still running, and static
+    // destructors would destroy what they use under them.
+    rt::end(0);
 }
 
 constexpr std::array<rt::Provided, 5> kCalls{{

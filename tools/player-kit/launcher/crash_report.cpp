@@ -2,6 +2,7 @@
 #include "crash_report.hpp"
 
 #include <chrono>
+#include <ctime>
 #include <fstream>
 
 #include "kit_text.hpp"
@@ -104,11 +105,25 @@ std::expected<fs::path, std::string> save_crash_report(const Kit& kit, unsigned 
     if (ec) return std::unexpected("Can't find the report folder: " + ec.message());
     fs::create_directories(long_path(reports), ec);
     if (ec) return std::unexpected("Can't create the report folder: " + ec.message());
-    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
-    const std::string name = "crash-" + std::to_string(stamp);
-    const fs::path stage = reports / (name + ".tmp");
-    if (!fs::create_directory(long_path(stage), ec)) {
-        return std::unexpected("Can't create a staging folder: " + (ec ? ec.message() : std::string("already exists")));
+    // crash-<YYYYMMDD-HHMMSS> in local time, as the game names its captures (a
+    // name the player can read and sort), and -2, -3... for another in the same second.
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(_WIN32)
+    const bool have_time = localtime_s(&local, &now) == 0;
+#else
+    const bool have_time = localtime_r(&now, &local) != nullptr;
+#endif
+    char when[32] = "unknown-time";
+    if (have_time) std::strftime(when, sizeof when, "%Y%m%d-%H%M%S", &local);
+    std::string name;
+    fs::path stage;
+    for (int n = 1;; ++n) {
+        name = "crash-" + std::string(when) + (n > 1 ? "-" + std::to_string(n) : std::string());
+        stage = reports / (name + ".tmp");
+        if (fs::exists(long_path(reports / (name + ".tar.gz")), ec)) continue;
+        if (fs::create_directory(long_path(stage), ec)) break;
+        if (ec || n >= 100) return std::unexpected("Can't create a staging folder: " + (ec ? ec.message() : std::string("already exists")));
     }
     const ReportStage cleanup{stage};
     const fs::path contents = stage / "contents";

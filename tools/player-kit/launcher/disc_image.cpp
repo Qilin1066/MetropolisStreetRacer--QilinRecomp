@@ -2,6 +2,7 @@
 #include "disc_image.hpp"
 
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -126,7 +127,12 @@ constexpr std::uint64_t kMB = std::uint64_t{1} << 20;
 
 // Free space where `p` is, in bytes ($QILIN_FREE_SPACE_MB in its place: the tests).
 std::uint64_t free_space(const fs::path& p) {
-    if (const std::string set = environment("QILIN_FREE_SPACE_MB"); !set.empty()) return std::stoull(set) * kMB;
+    // (A value that isn't a number is ignored, never thrown: std::stoull would end the launcher.)
+    if (const std::string set = environment("QILIN_FREE_SPACE_MB"); !set.empty()) {
+        std::uint64_t mb = 0;
+        const auto [end, error] = std::from_chars(set.data(), set.data() + set.size(), mb);
+        if (error == std::errc{} && end == set.data() + set.size() && mb <= (UINT64_MAX >> 20)) return mb * kMB;
+    }
     std::error_code ec;
     const fs::space_info s = fs::space(p, ec);
     return ec ? 0 : s.available;
@@ -135,9 +141,11 @@ std::uint64_t free_space(const fs::path& p) {
 // What unpacking `image` needs free, with room to spare: a WBFS, CISO or
 // scrubbed image holds about what it unpacks to, a compressed one (RVZ,
 // WIA, GCZ) up to twice that, and a full ISO is its size at most.
-std::uint64_t space_needed(const fs::path& image) {
+std::expected<std::uint64_t, std::string> space_needed(const fs::path& image) {
     std::error_code ec;
     const std::uint64_t size = fs::file_size(image, ec);
+    // (On an error file_size is (uintmax_t)-1, which the sum below would wrap round to almost nothing.)
+    if (ec) return std::unexpected("Can't read " + show(image.filename()) + "'s size (" + ec.message() + ").");
     const std::string ext = lower(show(image.extension()));
     const bool compressed = ext == ".rvz" || ext == ".wia" || ext == ".gcz";
     return (compressed ? 2 * size : size) + 256 * kMB;
@@ -206,7 +214,9 @@ std::expected<fs::path, std::string> extract_disc_image(const Kit& kit, const fs
             return folder;
     }
     std::error_code size_ec;
-    const auto discs = place_with_room(places, fs::file_size(image, size_ec) + 256 * kMB, "Extracting " + name);
+    const std::uint64_t size = fs::file_size(image, size_ec);
+    if (size_ec) return std::unexpected("Can't read " + name + "'s size (" + size_ec.message() + ").");
+    const auto discs = place_with_room(places, size + 256 * kMB, "Extracting " + name);
     if (!discs) return std::unexpected(discs.error());
     const fs::path staging = *discs / (".extracting-" + key);
     const fs::path folder = *discs / key;
@@ -343,7 +353,9 @@ std::expected<fs::path, std::string> unpack_disc_image(const Kit& kit, const Dol
 
     // Where there is room: DolphinTool says nothing when a write fails (a
     // full drive leaves files empty and it still "finishes successfully").
-    const std::uint64_t need = space_needed(image);
+    const auto needed = space_needed(image);
+    if (!needed) return std::unexpected(needed.error());
+    const std::uint64_t need = *needed;
     const auto room = place_with_room(places, need, "Unpacking " + name);
     if (!room) return std::unexpected(room.error());
     const fs::path discs = *room;
@@ -412,13 +424,7 @@ void forget_unpacked(const fs::path& folder) {
 }
 
 std::string image_words(const Kit& kit) {
-    const std::vector<std::string>& images = kit.extract_disc_images ? kit.input_extensions : kit.disc_images;
-    std::string out;
-    for (std::size_t i = 0; i < images.size(); ++i) {
-        if (i > 0) out += i + 1 == images.size() ? " or " : ", ";
-        out += "." + images[i];
-    }
-    return "a " + out + " file";
+    return "a " + list_extensions(kit.extract_disc_images ? kit.input_extensions : kit.disc_images) + " file";
 }
 
 Prepared prepare_input(const Kit& kit, const fs::path& chosen) {

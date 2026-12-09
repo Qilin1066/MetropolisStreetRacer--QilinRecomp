@@ -16,6 +16,7 @@
 #include <utility>
 #include <initializer_list>
 #include <numbers>
+#include "guest_address.hpp"
 #ifdef _MSC_VER
 #pragma fenv_access(on)  // FPSCR.RM sets the host's rounding mode (set_rounding)
 #endif
@@ -47,6 +48,13 @@ struct Stop {
     uint32_t pc;     // guest address of the instruction (or function)
     uint32_t value;  // the address involved
 };
+
+inline void (*g_exception_return)(uint32_t pc, uint32_t target) = nullptr;
+
+inline void exception_return(Context& c, uint32_t pc, uint32_t target) {
+    c.ret = target;
+    if (g_exception_return) g_exception_return(pc, target);
+}
 
 // Guest memory: the 4 GB guest address space at a host base, `base + addr`.
 inline uint8_t* g_mem = nullptr;
@@ -603,8 +611,9 @@ inline void set_sr(Context& c, uint32_t v, uint32_t pc) {
 // Code lifted with the floating-point mode read at run time (where the
 // analysis couldn't prove it) checks the mode where it calls out or returns,
 // and stops on a meaning of an instruction the SH-4 doesn't define.
+inline uint32_t g_fp_call_mask = 7;
 inline void expect_fp_mode(uint32_t fpscr, uint32_t mode, uint32_t pc) {
-    if ((fpscr >> 19 & 7) != mode) throw Stop{Stop::Unsupported, pc, fpscr};
+    if (((fpscr >> 19) ^ mode) & g_fp_call_mask) throw Stop{Stop::Unsupported, pc, fpscr};
 }
 [[noreturn]] inline void fp_mode_stop(uint32_t pc, uint32_t fpscr) { throw Stop{Stop::Unsupported, pc, fpscr}; }
 
@@ -690,6 +699,13 @@ inline void returned_to(Context& c, uint32_t expected, uint32_t from) {
         nonlocal_return(c, from);
 }
 [[noreturn]] inline void trap(uint32_t pc, uint32_t number) { throw Stop{Stop::Trap, pc, number}; }
+
+inline void (*g_load_tlb)() = nullptr;
+
+inline void ldtlb(const Context& c, uint32_t pc) {
+    if (!(c.sr & 0x40000000u) || !g_load_tlb) throw Stop{Stop::Unsupported, pc, 0x0038};
+    g_load_tlb();
+}
 
 // FPSCR.RM 0 rounds to nearest, 1 toward zero (the game switches to it: the
 // library pair at 0x8C02BF24/0x8C02BF30); 2 and 3 are reserved. The host's own

@@ -57,8 +57,11 @@ def sources_hash(src: pathlib.Path, shaders) -> str:
 
 
 def compile_one(src: pathlib.Path, out: pathlib.Path, extra=()) -> bytes:
-    subprocess.run(["glslangValidator", "-V", "--target-env", "vulkan1.3", *extra, "-o", str(out), str(src)],
-                   check=True, stdout=subprocess.DEVNULL)
+    # glslangValidator prints its errors on stdout: shown when it fails, not thrown away.
+    run = subprocess.run(["glslangValidator", "-V", "--target-env", "vulkan1.3", *extra, "-o", str(out), str(src)],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if run.returncode != 0:
+        sys.exit(f"glslangValidator failed on {src.name} {' '.join(extra)}:\n{run.stdout}")
     return out.read_bytes()
 
 
@@ -91,12 +94,15 @@ def build(src: pathlib.Path, target: pathlib.Path, shaders) -> None:
             for i in range(0, len(words), 8):
                 lines.append("    " + ", ".join(f"0x{w:08x}" for w in words[i:i + 8]) + ",")
             lines.append("};")
-    target.write_text("\n".join(lines) + "\n")
+    # LF on every system, as the repository keeps it (.gitattributes): on Windows write_text would write CRLF.
+    target.write_bytes(("\n".join(lines) + "\n").encode())
 
 
 def main() -> int:
     if "--check" in sys.argv:
         return check()
+    if not shutil.which("glslangValidator"):
+        sys.exit("build_shaders: needs glslangValidator (the Vulkan SDK, or a distribution's glslang-tools)")
     for group in GROUPS:
         build(*group)
     return 0

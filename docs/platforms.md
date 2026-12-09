@@ -1,6 +1,6 @@
 # Where players can play: the desktops, and the iPad from a Mac
 
-The downloads and their launcher are Toy Commander--QilinRecomp's (`tools/player-kit/`, launcher 4, copied unchanged): its `docs/platforms.md` is the master for how they work on each system, and what was learnt there. This file records this project's side: what it provides for each, and where it differs.
+The downloads and their launcher are Toy Commander--QilinRecomp's (`tools/player-kit/`, launcher 18 (`launcher/LAUNCHER_VERSION`), copied unchanged): its `docs/platforms.md` is the master for how they work on each system, and what was learnt there. This file records this project's side: what it provides for each, and where it differs.
 
 - **Windows** (`package.sh`, cross-compiled with LLVM-MinGW), **Linux** x86-64 and ARM64 (`package-linux.sh`, built with the zig the tarballs bundle, glibc 2.35 or later) and **macOS** (`package-macos.sh`, one universal disk image, MoltenVK in the app, Apple's clang from the Command Line Tools). `kit/game.txt` is `games.sh`'s `write_game_txt`: the steps take `MSR.BIN` and `SOUND/MANATEE.DRV` from the image (`qilin extract --file`), lift both (`qilin lift`, `qilin armlift`), and the game runs from the image (`run_args={input}`).
 - **The iPad** (and iPhone): built on a Mac by the macOS download's app ("Play on iPad"), below.

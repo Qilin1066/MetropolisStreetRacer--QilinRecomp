@@ -133,6 +133,13 @@ int main() {
     check(!std::filesystem::exists(invalid), "failed captures are removed");
     {
         TarWriter tar(invalid);
+        tar.add(std::string(99, 'n'), "x", 1);
+        check(tar.ok() && tar.close() && std::filesystem::file_size(invalid, ec) == 512 * 4 && !ec,
+              "a name of 99 bytes, the header's most, is kept");
+    }
+    std::filesystem::remove(invalid, ec);
+    {
+        TarWriter tar(invalid);
         check(tar.add_file("input.tar", file), "a source file is copied into the archive");
     }
     check(!std::filesystem::exists(invalid), "unfinished captures are removed");

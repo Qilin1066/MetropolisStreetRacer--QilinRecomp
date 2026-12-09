@@ -9,6 +9,7 @@
 # /usr/bin/clang++ (tools/player-kit/link_check.cpp, the lifted code's
 # stand-in, linked with the kit's library), then runs it.
 set -eu
+[ $# -eq 2 ] || { echo "usage: tools/player-kit/check-macos.sh msr <download.dmg>" >&2; exit 2; }
 game=$1
 dmg=$2
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,8 +19,9 @@ fail() { echo "check-macos: $*" >&2; exit 1; }
 
 mnt=$(mktemp -d)
 scratch=$(mktemp -d)
+# Set before attaching: a failed attach still removes both folders (the mount point too).
+trap 'hdiutil detach "$mnt" -force >/dev/null 2>&1 || true; rmdir "$mnt" 2>/dev/null || true; rm -rf "$scratch"' EXIT
 hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$dmg" >/dev/null
-trap 'hdiutil detach "$mnt" -force >/dev/null 2>&1 || true; rm -rf "$scratch"' EXIT
 app="$mnt/$TITLE.app"
 contents="$app/Contents"
 kit="$contents/Resources/kit"
@@ -85,11 +87,12 @@ arch=x86_64
 [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ] && arch=arm64
 flags() {
     for key in "$1" "$1.$arch"; do
-        sed -n "s/^$key = //p" "$kit/build-flags.txt"
+        sed -n "s/^$key[[:space:]]*=[[:space:]]*//p" "$kit/build-flags.txt"
     done
 }
 # Arguments one by one, $kit made the kit's path after splitting (paths have spaces).
 set --
+set -f   # split at spaces, never expanded as file names (as the launcher's split_flags)
 for f in $(flags cxxflags) $(flags native); do set -- "$@" "$(printf '%s' "$f" | sed "s|\\\$kit|$kit|g")"; done
 [ $# -gt 3 ] || fail "build-flags.txt has no cxxflags or native.$arch"
 cp "$here/link_check.cpp" "$scratch/stand_in.cpp"
@@ -99,6 +102,7 @@ set --
 for f in $(flags ldflags); do set -- "$@" "$f"; done
 set -- "$@" -o "$EXE" stand_in.o
 for f in $(flags libs); do set -- "$@" "$(printf '%s' "$f" | sed "s|\\\$kit|$kit|g")"; done
+set +f
 echo "> /usr/bin/clang++ $*"
 (cd "$scratch" && /usr/bin/clang++ "$@")
 file "$scratch/$EXE"

@@ -77,8 +77,8 @@ std::string to_json(const BootFile& boot, const IpBin* ip) {
                          json_string(build->title));
     else
         j += "  \"build\": null,\n";
-    j += std::format("  \"file_size\": {},\n", boot.image().size());
-    j += std::format("  \"load_address\": \"0x{:08X}\",\n", boot.base());
+    j += std::format("  \"file_size\": {},\n", boot.file_image().size());
+    j += std::format("  \"load_address\": \"0x{:08X}\",\n", boot.entry());
     j += std::format("  \"entry\": \"0x{:08X}\",\n", boot.entry());
     j += std::format("  \"image_end\": \"0x{:08X}\"", boot.end());
     if (ip) j += ",\n  \"ip_bin\": " + ip_json(*ip, "  ");

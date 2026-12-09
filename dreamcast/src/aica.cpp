@@ -364,16 +364,21 @@ bool passed(int32_t event, int32_t before, int32_t now) {
 // The driver's per-frame work: each playing port's position, and a port
 // whose channel played to its end without a loop is keyed off and no longer
 // playing; then the pending position events, ports 31 down to 0, then 63
-// down to 32.
+// down to 32. The channels are rendered up to now once, and every port read
+// at that moment (a read of the clock and a render a port was a cost on
+// every read of the driver's records). (Toy Commander's.)
 void driver_frame() {
     if (!g_driver_started) return;
+    sound::sync();
     for (unsigned port = 0; port < 64; ++port) {
         if (g_ram[g_driver.active + port] != 0xFF) continue;
         const uint32_t at = sound::position(port);
         wr32(g_driver.previous + 4 * port, rd32(g_driver.positions + 4 * port));
         wr32(g_driver.positions + 4 * port, at);
         if (sound::finished(port) && !(hw(port, 0) & 0x200u)) {
-            set_hw(port, 0, hw(port, 0) & 0x87FFu);
+            // KYONB off and the KYONEX strobe: the stored word never keeps KYONEX, so it is
+            // written here, or the ended channel stays on and a later key-on (0x9C) misses it.
+            set_hw(port, 0, (hw(port, 0) & 0x07FFu) | 0x8000u);
             g_ram[g_driver.active + port] = 0;
         }
     }
@@ -446,7 +451,7 @@ void start_driver() {
     if (table[0] == kDriver180.active && table[1] == kDriver180.messages && table[2] == kDriver180.positions) g_driver = kDriver180;
     else if (table[0] == kDriver190.active && table[1] == kDriver190.messages && table[2] == kDriver190.positions) g_driver = kDriver190;
     else throw rt::Stop{rt::Stop::Unsupported, 0, table[0]};  // a sound driver the stand-in doesn't know
-    if (std::getenv("QILIN_TRACE_SOUND")) std::fprintf(stderr, "sound: the driver is version %s\n", g_driver.version);
+    if (g_trace) std::fprintf(stderr, "sound: the driver is version %s\n", g_driver.version);
     g_driver_started = true;
     for (unsigned port = 0; port < 64; ++port)
         for (unsigned w = 0; w < kRegisters; ++w) set_shadow(port, w, rd32(g_driver.templ + 4 * w));

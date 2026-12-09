@@ -37,7 +37,7 @@ bool writes_register(const Insn& in, unsigned r) {
 
 }  // namespace
 
-Image Image::of_driver(const std::vector<uint8_t>& file) {
+Image Image::of_driver(std::span<const uint8_t> file) {
     Image img;
     const bool sdrv = file.size() >= 32 && file[0] == 'S' && file[1] == 'D' && file[2] == 'R' && file[3] == 'V';
     img.bytes.assign(file.begin() + (sdrv ? 32 : 0), file.end());
@@ -105,6 +105,7 @@ std::vector<uint32_t> ArmLifter::branch_table(uint32_t pc) const {
             // masked elsewhere) and no table of branches at the base: a jump into the straight-line
             // code there. Every word up to the block's end (an unconditional jump other than b, at
             // most 64) is an entry; the emitted switch stops on any other value.
+            if (!image_.mapped(base)) return {};  // `add rP, pc, #k` past the driver: no code there
             if (const Insn first = decode(image_.u32(base)); !(first.op == Op::b && first.cond == 14)) {
                 std::vector<uint32_t> t;
                 for (uint32_t a = base; t.size() < 64; a += 4) {
@@ -163,8 +164,25 @@ void ArmLifter::seed_data() {
 bool ArmLifter::is_call_jump(uint32_t pc) const {
     if (pc < 4) return false;
     const Insn prev = decode(image_.u32(pc - 4));
-    return prev.op == Op::mov && prev.rd == 14 && !prev.imm && prev.rm == 15 && prev.amount == 0 &&
-           prev.shift == Shift::lsl && !prev.by_register && prev.cond == 14;
+    return is_stack_call(pc) ||
+           (prev.op == Op::mov && prev.rd == 14 && !prev.imm && prev.rm == 15 && prev.amount == 0 &&
+            prev.shift == Shift::lsl && !prev.by_register && prev.cond == 14);
+}
+
+bool ArmLifter::is_stack_call(uint32_t pc) const {
+    if (pc < 8 || image_.u32(pc - 8) != 0xE92D8000u) return false;
+    const Insn jump = decode(image_.u32(pc));
+    if (jump.cond != 14) return false;
+    // STM stacks PC + 12. A NOP or argument load fills the instruction
+    // before the jump so the stacked return address is the next instruction.
+    const uint32_t middle = image_.u32(pc - 4);
+    if (jump.op == Op::b) return middle == 0xE1A00000u;
+    if (jump.op != Op::mov || jump.rd != 15 || jump.s || jump.imm || jump.by_register ||
+        jump.shift != Shift::lsl || jump.amount != 0) return false;
+    const Insn arg = decode(middle);
+    return middle == 0xE1A00000u ||
+           (arg.cond == 14 && arg.rd != 13 && arg.rd != 15 && arg.imm &&
+            ((arg.op == Op::ldr && arg.pre && !arg.writeback) || (arg.op == Op::mov && !arg.s)));
 }
 
 ArmFunction ArmLifter::explore(uint32_t start) {
@@ -198,8 +216,10 @@ ArmFunction ArmLifter::explore(uint32_t start) {
             literals_.insert(a & ~3u);
         }
         if (in.op == Op::b) {
-            go(in.branch_target(pc));
-            if (conditional) work.push_back(pc + 4);
+            const bool stack_call = !conditional && is_stack_call(pc);
+            if (stack_call) starts_.insert(in.branch_target(pc));
+            else go(in.branch_target(pc));
+            if (conditional || stack_call) work.push_back(pc + 4);
             continue;
         }
         if (in.op == Op::bl) {
@@ -228,9 +248,22 @@ ArmFunction ArmLifter::explore(uint32_t start) {
     return f;
 }
 
-void ArmLifter::run() {
+void ArmLifter::run(std::span<const DispatchTable> dispatch) {
     // The vectors: reset (0x00) to FIQ (0x1C), each a function.
     for (uint32_t v = 0; v <= 0x1C; v += 4) starts_.insert(v);
+    for (const auto& table : dispatch) {
+        const uint32_t width = table.relative_words ? 2u : 4u;
+        for (uint32_t i = 0; i < table.count; ++i) {
+            const uint32_t entry = table.base + i * width;
+            if (!image_.mapped(entry & ~3u))  // the known-build table is wrong: its entries would be lost
+                throw std::runtime_error(std::format("ARM dispatch table at {:#x}: entry {} of {} lies past the driver's end ({} bytes)",
+                                                     table.base, i, table.count, image_.bytes.size()));
+            literals_.insert(entry & ~3u);
+            const uint32_t word = image_.u32(entry & ~3u);
+            const uint32_t target = table.relative_words ? table.base + ((word >> ((entry & 2u) * 8)) & 0xFFFFu) : word;
+            if (code_at(target)) starts_.insert(target);
+        }
+    }
     for (bool changed = true; changed;) {
         changed = false;
         const std::set<uint32_t> known = starts_;
@@ -296,7 +329,9 @@ std::string ArmLifter::emit(const ArmFunction& f) const {
         switch (in.op) {
         case Op::b: {
             const uint32_t t = in.branch_target(pc);
-            if (f.labels.contains(t) || t == f.start) body = std::format("goto {};", label(t));
+            if (in.cond == 14 && is_stack_call(pc))
+                body = std::format("{}(c); rt::returned_to(c, {}, {});", fn_name(t), hex(pc + 4), hex(pc));
+            else if (f.labels.contains(t) || t == f.start) body = std::format("goto {};", label(t));
             else body = std::format("{{ {}(c); return; }}", fn_name(t));
             break;
         }
@@ -346,6 +381,10 @@ std::string ArmLifter::emit(const ArmFunction& f) const {
         }
         case Op::ldm: case Op::stm: {
             const unsigned n = static_cast<unsigned>(std::popcount(in.list));
+            if (n == 0) {  // no registers: unpredictable on this core (and `base - (4n - 4)` would wrap)
+                body = std::format("rt::stop(rt::Stop::Undefined, {}, {});  // an empty register list", hex(pc), hex(in.word));
+                break;
+            }
             std::string first;
             if (in.up) first = in.pre ? "base + 4" : "base";
             else first = in.pre ? std::format("base - {}", 4 * n) : std::format("base - {}", 4 * n - 4);
@@ -440,7 +479,8 @@ std::string ArmLifter::emit(const ArmFunction& f) const {
         if (in.cond == 14) out += std::format("    {{ {} }}  // {:06x} {}\n", body, pc, describe(in, pc));
         else out += std::format("    if ({}) {{ {} }}  // {:06x} {}\n", cond_expr(in.cond), body, pc, describe(in, pc));
         // After an unconditional jump nothing falls through.
-        if (in.cond == 14 && (in.op == Op::b || (in.writes_pc() && in.op != Op::bl && !is_call_jump(pc))))
+        if (in.cond == 14 && ((in.op == Op::b && !is_stack_call(pc)) ||
+                             (in.op != Op::b && in.writes_pc() && in.op != Op::bl && !is_call_jump(pc))))
             expected = 0xFFFFFFFFu;
     }
     if (expected != 0xFFFFFFFFu) out += std::format("    rt::stop(rt::Stop::Undefined, {}, 0);  // ran on past reached code\n", hex(expected));

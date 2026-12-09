@@ -24,6 +24,7 @@
 #include <bit>
 #include <chrono>
 #include <condition_variable>
+#include <iterator>
 #include <cstdio>
 #include <mutex>
 #include <thread>
@@ -280,7 +281,9 @@ void execute() {
         static constexpr const char* kKind[] = {"an access nothing handles", "an instruction this core doesn't run",
                                                 "a jump to no function", "a return to an unexpected address",
                                                 "an operation the port doesn't support"};
-        rt::log("msr: the sound driver stopped: %s at %06X (value %08X)", kKind[s.kind], s.pc, s.value);
+        static_assert(std::size(kKind) == arm::Stop::Unsupported + 1, "a name for each of arm::Stop's kinds");
+        rt::log("msr: the sound driver stopped: %s at %06X (value %08X)", s.kind < std::size(kKind) ? kKind[s.kind] : "a stop of an unknown kind",
+                s.pc, s.value);
         for (std::FILE* out : {stderr, rt::log_file()}) {
             if (!out) continue;
             for (int i = 0; i < 16; ++i) std::fprintf(out, "  r%-2d %08X%s", i, c.r[i], i % 4 == 3 ? "\n" : "");

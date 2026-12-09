@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cerrno>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -59,6 +60,15 @@ bool g_present_pending = false;  // the compositor still needs the latest frame
 // thread for the guest's.
 std::atomic<float> g_screen_widening{1.0f};
 
+// The program ends here (the window closed, Quit in the menu): the pipelines
+// made since the saver's last write kept first, as nothing runs after _Exit
+// (18 Wheeler's).
+[[noreturn]] void quit() {
+    if (g_renderer) g_renderer->save_pipelines();
+    std::fflush(nullptr);
+    std::_Exit(0);  // guest threads are parked on host threads: no static destructors
+}
+
 void measure_screen() {
     const float aspect = g_display->screen_aspect();
     if (aspect > 0.0f) g_screen_widening.store(std::clamp(aspect * 0.75f, 1.0f, 3.0f), std::memory_order_relaxed);
@@ -76,10 +86,7 @@ void park_in_background(bool time_stopped) {
     if (!time_stopped) pause_guest_time(true);
     sound::set_paused(true);
     while (g_display->in_background()) {
-        if (!g_display->poll()) {
-            std::fflush(nullptr);
-            std::_Exit(0);
-        }
+        if (!g_display->poll()) quit();
         SDL_Delay(50);  // the system suspends the app meanwhile: this only runs on the way in and out
     }
     sound::set_paused(false);
@@ -109,18 +116,24 @@ void background(renderer::Source& src) {
     const uint32_t at = (pvr_register(kParamBase) & 0x00F00000u) + ((t >> 3) & 0x1FFFFFu) * 4u;
     const uint32_t skip = (t >> 24) & 7u, vertex_words = 3u + skip, offset = t & 7u;
     if (t & (1u << 27)) throw rt::Stop{rt::Stop::Unsupported, 0, t};  // a background with two volumes
-    if (at + (3u + (offset + 3u) * vertex_words) * 4u > (8u << 20)) throw rt::Stop{rt::Stop::Unsupported, 0, t};
     const auto word = [&](uint32_t k) {
         uint32_t w;
         std::memcpy(&w, vram() + at + k * 4u, 4);
         return w;
     };
+    if (uint64_t{at} + 3u * 4u > (8u << 20)) throw rt::Stop{rt::Stop::Unsupported, 0, t};
+    const uint32_t isp = word(0);
+    const bool textured = (isp >> 25) & 1u, with_offset = (isp >> 24) & 1u, uv16 = (isp >> 22) & 1u;
+    // The words each vertex is read for (x y z, u v, base, offset), which the ISP word decides,
+    // whatever the skip: the check covers the last of them, not only the skip's size.
+    const uint32_t read_words = 3u + (textured ? (uv16 ? 1u : 2u) : 0u) + 1u + (with_offset ? 1u : 0u);
+    if (uint64_t{at} + (3u + (offset + 2u) * uint64_t{vertex_words} + read_words) * 4u > (8u << 20))
+        throw rt::Stop{rt::Stop::Unsupported, 0, t};
     ta::Strip& s = src.background;
     s = {};
     s.list = ta::kOpaque;
-    s.isp = word(0), s.tsp[0] = word(1), s.tcw[0] = word(2);
-    s.textured = (s.isp >> 25) & 1u;
-    const bool with_offset = (s.isp >> 24) & 1u, uv16 = (s.isp >> 22) & 1u;
+    s.isp = isp, s.tsp[0] = word(1), s.tcw[0] = word(2);
+    s.textured = textured;
     // The strip's PCW bits the renderer reads: texture, offset, Gouraud.
     s.pcw = (s.textured ? 0x08u : 0u) | (with_offset ? 0x04u : 0u) | ((s.isp >> 23) & 1u ? 0x02u : 0u);
     float depth = as_float(pvr_register(kIspBackgndD) & ~0xFu);
@@ -160,7 +173,7 @@ void shot(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h) {
         rt::fatal("QILIN_SHOT: no complete image was read back");
     const std::string path = g_shot_folder + "/frame_" + std::to_string(g_pictures) + ".ppm";
     std::FILE* f = qilin::open_utf8(path, "wb");
-    if (!f) rt::fatal("can't write %s", path.c_str());
+    if (!f) rt::fatal("can't write %s: %s", path.c_str(), std::strerror(errno));
     const bool header = std::fprintf(f, "P6\n%u %u\n255\n", w, h) >= 0;
     std::vector<uint8_t> rgb(rgba.size() / 4 * 3);
     for (size_t k = 0, o = 0; k + 3 < rgba.size(); k += 4, o += 3) rgb[o] = rgba[k], rgb[o + 1] = rgba[k + 1], rgb[o + 2] = rgba[k + 2];
@@ -421,17 +434,13 @@ void run_menu() {
     pause_guest_time(true);
     g_menu->set_parked(true);
     while (g_menu->wants_pause()) {
-        if (!g_display->poll()) {
-            std::fflush(nullptr);
-            std::_Exit(0);
-        }
+        if (!g_display->poll()) quit();
         keep_fullscreen();
         park_in_background(true);
         g_menu->tick();
         if (g_menu->quit_requested()) {
             rt::log("quit from the settings menu");
-            std::fflush(nullptr);
-            std::_Exit(0);  // guest threads are parked on host threads: no static destructors
+            quit();
         }
         if (!g_menu->wants_pause()) break;
         const auto picture = g_renderer->picture(g_last_presented.value_or(g_last_drawn));
@@ -563,10 +572,19 @@ std::vector<Input> g_inputs[kControlCount];
 bool g_inputs_ready = false;
 
 void look_up_controls() {
+    std::string unknown;  // key names SDL doesn't know (a typo in the file): said, not left dead quietly
     for (unsigned c = 0; c < kControlCount; ++c) {
         g_inputs[c].clear();
-        for (const Binding& b : g_settings.controls[c])
-            g_inputs[c].push_back({b.kind, b.pad, b.kind == Binding::kKey ? g_display->key_code(b.key.c_str()) : -1});
+        for (const Binding& b : g_settings.controls[c]) {
+            const int code = b.kind == Binding::kKey ? g_display->key_code(b.key.c_str()) : -1;
+            if (b.kind == Binding::kKey && code < 0) unknown += (unknown.empty() ? "" : ", ") + ("key:" + b.key);
+            g_inputs[c].push_back({b.kind, b.pad, code});
+        }
+    }
+    if (!unknown.empty()) {
+        const std::string text = "controls: no key is called " + unknown + " (bound in the settings file): those bindings do nothing";
+        rt::log("%s", text.c_str());  // (into the log too, which F9's capture carries)
+        if (g_menu) g_menu->notify(text);
     }
     g_inputs_ready = true;
 }
@@ -590,10 +608,11 @@ maple::Controls controls(unsigned port) {
     for (unsigned k = 0; k < kControlCount; ++k) {
         for (const Input& in : g_inputs[k]) {
             if (in.kind == Binding::kPad) {
+                // A trigger bound to any control no longer drives its native Dreamcast trigger.
+                if (in.pad == kPadLT || in.pad == kPadRT) mapped[in.pad == kPadRT ? 1u : 0u] = true;
                 if ((k == kCtlL || k == kCtlR) && (in.pad == kPadLT || in.pad == kPadRT)) {
                     const unsigned source = in.pad == kPadRT ? 1u : 0u;
                     const unsigned target = k == kCtlR ? 1u : 0u;
-                    mapped[source] = true;
                     pressure[target] = std::max(pressure[target], source_pressure[source]);
                 } else {
                     on[k] |= (held & in.pad) != 0;
@@ -643,11 +662,7 @@ void apply_audio_settings(qilin::host::AudioOut& output) {
 
 void poll() {
     if (!g_display || std::this_thread::get_id() != g_thread) return;
-    if (!g_display->poll()) {
-        if (g_renderer) g_renderer->save_pipelines();  // (nothing runs after _Exit)
-        std::fflush(nullptr);
-        std::_Exit(0);
-    }
+    if (!g_display->poll()) quit();
     keep_fullscreen();
     park_in_background(false);
 }

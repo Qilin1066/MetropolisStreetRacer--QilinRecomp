@@ -38,6 +38,7 @@ int main() {
 #endif
     bytes = "preserved";
     check(!io::read_file(file, bytes, &missing, 2) && !missing && bytes == "preserved", "oversized image refused before reading");
+    check(io::read_file(file, bytes, &missing, 3) && !missing && bytes == "two", "an image of exactly the limit is read");
     auto legacy = file; legacy += ".tmp";
     check(io::atomic_write(legacy, "unrelated"), "stale temporary fixture");
     check(io::atomic_write(file, "three") && io::read_file(legacy, bytes) && bytes == "unrelated", "do not clobber another temporary file");

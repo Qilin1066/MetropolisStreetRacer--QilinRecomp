@@ -17,6 +17,7 @@
 #include "interrupts.hpp"
 #include "maple.hpp"
 #include "sh4.hpp"
+#include "system.hpp"
 #include "ta.hpp"
 #include "video.hpp"
 #include "vram_layout.hpp"
@@ -233,7 +234,7 @@ void g2_dma(uint32_t base) {
     const bool in_registers = chip >= 0x00700000u && chip < 0x00710000u && bytes <= 0x00710000u - chip;
     const bool in_sound_ram = chip >= 0x00800000u && chip < 0x00A00000u && bytes <= 0x00A00000u - chip;
     if (!(reg(base + 0x14) & 1u) || bytes == 0 || bytes % 32 || (chip & 3u) || (!in_registers && !in_sound_ram)) {
-        std::fprintf(stderr, "G2 DMA %u: STAG %08X STAR %08X LEN %08X DIR %u TSEL %u EN %u: a transfer the port doesn't do\n",
+        rt::log("G2 DMA %u: STAG %08X STAR %08X LEN %08X DIR %u TSEL %u EN %u: a transfer the port doesn't do",
                 (base - kG2Lo) / 0x20u, g2, ram, len, reg(base + 0x0C), reg(base + 0x10), reg(base + 0x14));
         throw rt::Stop{rt::Stop::Unsupported, 0, g2};
     }

@@ -367,7 +367,12 @@ void Menu::finish_capture() {
     std::fflush(nullptr);  // the log, as far as it has got
     char stamp[32] = "unknown";
     const std::time_t now = std::time(nullptr);
-    if (const std::tm* local = std::localtime(&now)) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", local);
+    std::tm local{};  // (localtime's own buffer is shared with every other thread)
+#if defined(_WIN32)
+    if (localtime_s(&local, &now) == 0) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &local);
+#else
+    if (localtime_r(&now, &local)) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &local);
+#endif
     const std::filesystem::path dir = folder_ / "captures";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -685,6 +690,7 @@ void Menu::display_page() {
     }
     ImGui::EndDisabled();
     if (limit <= 1.0f) ImGui::TextDisabled("This GPU has no anisotropic filtering.");
+    else if (float(s_.anisotropy) > limit) ImGui::TextDisabled("This GPU has up to %.0fx: %.0fx is used.", double(limit), double(limit));
     else ImGui::TextDisabled("For the textures the game filters; its unfiltered ones stay as they are.");
     const unsigned most = display_.gpu().max_samples;
     static constexpr unsigned kSamples[] = {1, 2, 4, 8};
@@ -734,7 +740,8 @@ void Menu::game_page() {
     ImGui::TextWrapped("The five latest previous copies of the memory card and of the console's flash memory are kept, each from "
                        "before a save. Restore restarts the game; the present save is kept as a copy first.");
     if (ImGui::TreeNode("Previous saves")) {
-        if (!history_loaded_ || ImGui::Button("Refresh previous saves")) save_history_ = save_backups(folder_), history_loaded_ = true;
+        // (The button drawn every frame, the first included: it isn't cut short by the first load.)
+        if (ImGui::Button("Refresh previous saves") || !history_loaded_) save_history_ = save_backups(folder_), history_loaded_ = true;
         if (save_history_.empty()) ImGui::TextDisabled("No previous saves yet.");
         for (size_t i = 0; i < save_history_.size(); ++i) {
             ImGui::PushID(int(i));
@@ -742,14 +749,14 @@ void Menu::game_page() {
             ImGui::SameLine();
             if (ImGui::Button("Restore and restart")) {
                 s_.fullscreen = display_.fullscreen();
-                if (!save_settings(folder_, s_)) note_ = "The settings couldn't be saved: the restore wasn't asked for.";
-                else if (request_save_restore(folder_, save_history_[i].file, note_)) restart_program();
+                if (!save_settings(folder_, s_)) restore_note_ = "The settings couldn't be saved: the restore wasn't asked for.";
+                else if (request_save_restore(folder_, save_history_[i].file, restore_note_)) restart_program();
             }
             ImGui::PopID();
         }
         ImGui::TreePop();
     }
-    if (!note_.empty()) ImGui::TextWrapped("%s", note_.c_str());
+    if (!restore_note_.empty()) ImGui::TextWrapped("%s", restore_note_.c_str());
 
     ImGui::SeparatorText("The Dreamcast's own settings (read the next time the game starts)");
     const int lang = std::clamp(int(s_.language), 1, 4);  // the disc's languages
@@ -767,10 +774,11 @@ void Menu::game_page() {
     if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = unsigned(volume);
     ImGui::Checkbox("Mute when another window has the keyboard", &s_.mute_unfocused);
     // The playback device: the system's default (followed when it changes), or one by name.
-    static const std::vector<std::string> devices = host::AudioOut::playback_devices();
     if (ImGui::BeginCombo("Sound device (from the next start)", s_.sound_device.empty() ? "The system's default" : s_.sound_device.c_str())) {
+        // Asked each time the list opens: a headset plugged in since shows up.
+        if (ImGui::IsWindowAppearing()) sound_devices_ = host::AudioOut::playback_devices();
         if (ImGui::Selectable("The system's default", s_.sound_device.empty())) s_.sound_device.clear();
-        for (const std::string& name : devices)
+        for (const std::string& name : sound_devices_)
             if (ImGui::Selectable(name.c_str(), s_.sound_device == name)) s_.sound_device = name;
         ImGui::EndCombo();
     }

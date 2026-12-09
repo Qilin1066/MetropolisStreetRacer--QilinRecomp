@@ -160,8 +160,12 @@ Fiber::Fiber(Entry entry, void* arg, size_t stack_size) : stack_size_(stack_size
     stack_size_ = (stack_size + page - 1) / page * page + page;  // and a guard page below
     void* stack = mmap(nullptr, stack_size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stack == MAP_FAILED) return;
+    // Without its guard page a guest recursion too deep would run into whatever lies below.
+    if (mprotect(stack, page, PROT_NONE) != 0) {
+        munmap(stack, stack_size_);
+        return;
+    }
     stack_ = stack;
-    mprotect(stack_, page, PROT_NONE);
     bottom_ = static_cast<char*>(stack_) + page;
     size_ = stack_size_ - page;
     auto* top = reinterpret_cast<uintptr_t*>((reinterpret_cast<uintptr_t>(stack_) + stack_size_) & ~uintptr_t{15});

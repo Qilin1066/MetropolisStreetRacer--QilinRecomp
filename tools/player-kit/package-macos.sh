@@ -35,6 +35,7 @@
 #   BUILD_DIR         where to build (default build-player-kit-macos)
 #   CMAKE_EXTRA       more cmake arguments (e.g. -DFETCHCONTENT_SOURCE_DIR_IMGUI=...)
 set -eu
+[ $# -eq 3 ] || { echo "usage: tools/player-kit/package-macos.sh msr <version> <out.dmg>" >&2; exit 2; }
 game=$1
 version=$2
 out=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
@@ -46,6 +47,7 @@ build=${BUILD_DIR:-$root/build-player-kit-macos}
 moltenvk="${MOLTENVK:?set MOLTENVK to the unpacked MoltenVK-macos.tar}/MoltenVK"
 notices=${MOLTENVK_NOTICES:?set MOLTENVK_NOTICES to the folder of MoltenVK contents licences}
 stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT   # however it ends: a failure part-way left hundreds of MB behind
 image="$stage/image"
 app="$image/$TITLE.app"
 contents="$app/Contents"
@@ -74,6 +76,12 @@ python3 "$here/launcher/make_icns.py" "$contents/Resources/AppIcon.icns"
 # text starts with the last tag's).
 short=$(printf '%s\n' "$version" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
 [ -n "$short" ] || short=0.0.0
+# The values as XML text: a title with '&' or '<' would make Info.plist
+# unreadable (plutil -lint refuses it), and the app with it.
+xml_text() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+title_xml=$(xml_text "$TITLE")
+launcher_xml=$(xml_text "$launcher")
+version_xml=$(xml_text "$version")
 cat > "$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -82,9 +90,9 @@ cat > "$contents/Info.plist" <<EOF
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>$TITLE</string>
+	<string>$title_xml</string>
 	<key>CFBundleExecutable</key>
-	<string>$launcher</string>
+	<string>$launcher_xml</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
@@ -92,7 +100,7 @@ cat > "$contents/Info.plist" <<EOF
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>$TITLE</string>
+	<string>$title_xml</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -106,7 +114,7 @@ cat > "$contents/Info.plist" <<EOF
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>$TITLE QilinRecomp $version, All rights reserved. Built from your own disc; no game data included.</string>
+	<string>$title_xml QilinRecomp $version_xml, All rights reserved. Built from your own disc; no game data included.</string>
 </dict>
 </plist>
 EOF

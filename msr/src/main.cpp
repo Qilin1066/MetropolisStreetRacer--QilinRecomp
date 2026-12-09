@@ -82,7 +82,10 @@ constexpr uint32_t kMaxIntroBytes = 128u << 20;
 
 // The game's image and IP.BIN in RAM, and RAM above the image cleared, as on a first start. Low
 // RAM below the image (the boot ROM's vectors and SYSINFO) is the console's and stays.
+// (Checked here, where it is copied: read_disc checks as it reads, and a restart loads it again.)
 void load_program(const std::vector<uint8_t>& program, const std::vector<uint8_t>& ip_bin) {
+    if (program.size() > kRamEnd - kProgram || ip_bin.size() > kProgram - kIpBin)
+        rt::fatal("the game's program (%zu bytes) or IP.BIN (%zu bytes) is larger than its place in RAM", program.size(), ip_bin.size());
     std::memcpy(rt::g_mem + kProgram, program.data(), program.size());
     std::memset(rt::g_mem + kProgram + program.size(), 0, kRamEnd - kProgram - program.size());
     if (!ip_bin.empty()) std::memcpy(rt::g_mem + kIpBin, ip_bin.data(), std::min<size_t>(ip_bin.size(), 0x8000u));
@@ -106,7 +109,8 @@ struct Disc {
 
 // A file in an extracted disc folder, its path's parts matched without regard to case (the
 // disc's names are upper case; a copy's may not be).
-std::optional<std::vector<uint8_t>> read_in_folder(const std::filesystem::path& folder, std::initializer_list<std::string_view> parts) {
+std::optional<std::vector<uint8_t>> read_in_folder(const std::filesystem::path& folder, std::initializer_list<std::string_view> parts,
+                                                   size_t limit) {
     std::filesystem::path at = folder;
     for (const std::string_view part : parts) {
         std::error_code ec;
@@ -120,7 +124,7 @@ std::optional<std::vector<uint8_t>> read_in_folder(const std::filesystem::path& 
         }
         if (!found) return std::nullopt;
     }
-    return read_whole(at, kMaxIntroBytes);
+    return read_whole(at, limit);
 }
 
 // The game and IP.BIN from the player's disc image (.cue, .gdi or .chd), or, for
@@ -130,12 +134,14 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
     const std::string shown = qilin::utf8_path(path);  // for messages (a Windows path may be any text)
     std::error_code ec;
     if (std::filesystem::is_directory(path, ec)) {
-        auto program = read_whole(path / "MSR.BIN", kRamEnd - kProgram);
+        // Matched without regard to case, as the intro is: a copy made on a system that lowers
+        // names (msr.bin) is the same disc.
+        auto program = read_in_folder(path, {"MSR.BIN"}, kRamEnd - kProgram);
         if (!program || program->empty()) rt::fatal("%s: missing, oversized or unreadable MSR.BIN", shown.c_str());
         d.program = std::move(*program);
-        if (auto ip = read_whole(path / "IP.BIN", kProgram - kIpBin)) d.ip_bin = std::move(*ip);
+        if (auto ip = read_in_folder(path, {"IP.BIN"}, kProgram - kIpBin)) d.ip_bin = std::move(*ip);
         if (load_intro) {
-            if (auto movie = read_in_folder(path, {"MOVIES", "MSR.SFD"})) d.movie = std::move(*movie);
+            if (auto movie = read_in_folder(path, {"MOVIES", "MSR.SFD"}, kMaxIntroBytes)) d.movie = std::move(*movie);
             else rt::log("msr: skipping missing or unreadable intro in %s", shown.c_str());
         }
         std::string why;
@@ -288,12 +294,14 @@ void report_crashes() {
     stack_t alternate{};
     alternate.ss_sp = stack;
     alternate.ss_size = sizeof stack;
-    sigaltstack(&alternate, nullptr);
+    // (Not given: a crash is still reported, unless it is the stack that ran out.)
+    if (sigaltstack(&alternate, nullptr) != 0) rt::log("msr: no stack of its own for the crash report: a used-up stack won't be reported");
     struct sigaction action {};
     action.sa_sigaction = crashed;
     action.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
     sigemptyset(&action.sa_mask);
-    for (const int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) sigaction(sig, &action, nullptr);
+    for (const int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT})
+        if (sigaction(sig, &action, nullptr) != 0) rt::log("msr: signal %d's crash report can't be set up", sig);
 #endif
 }
 
@@ -321,9 +329,11 @@ int run(int argc, char** argv) {
     if (sha != rt::g_lifted_sha256)
         rt::fatal("this disc's MSR.BIN (SHA-256 %s) isn't the one this build was made from (%s)", sha.c_str(),
                   rt::g_lifted_sha256);
-    if (disc.program.size() > kRamEnd - kProgram) rt::fatal("MSR.BIN is larger than RAM");
 
-    rt::GuestMemory memory;
+    // Static: run returns (a stop's report, the game's end) with the sound, interrupt and display
+    // threads still using guest memory, and main ends the process without destructors. A local
+    // here was unmapped under them as run returned.
+    static rt::GuestMemory memory;
     if (!memory.ok()) rt::fatal("can't map the guest's memory: %s", memory.error());
     rt::g_mem = memory.base();
     load_program(disc.program, disc.ip_bin);
@@ -343,7 +353,11 @@ int run(int argc, char** argv) {
     msr::install_console_settings();
     msr::install_frame_rate();
     // A GD-ROM DMA's end is the system bus's normal event 14 (0xA40), delivered at the next poll.
-    msr::set_bus_event([](rt::Context&, uint32_t event) { dreamcast::raise_event((event - 0xA00u) / 0x20u + 12u); });
+    // (Only the normal events 0xA00-0xAE0 are that; another would wrap into a wrong event.)
+    msr::set_bus_event([](rt::Context& c, uint32_t event) {
+        if (event < 0xA00u || event > 0xAE0u || (event & 0x1Fu)) throw rt::Stop{rt::Stop::Unsupported, c.pr, event};
+        dreamcast::raise_event((event - 0xA00u) / 0x20u + 12u);
+    });
 
     dreamcast::video::on_blank(progress);
     dreamcast::start_interrupts();
@@ -373,7 +387,7 @@ int run(int argc, char** argv) {
             msr::restart_frame_rate();
             load_program(disc.program, disc.ip_bin);
             if (!msr::write_argument_block({rt::g_mem + msr::kArgumentBlock, msr::kArgumentBlockSize}, start.args))
-                rt::fatal("msr: the arguments for the game's restart don't fit its argument block");
+                rt::fatal("the arguments for the game's restart don't fit its argument block");
             continue;
         }
         rt::log("msr: the game returned to the boot ROM");
@@ -384,7 +398,9 @@ int run(int argc, char** argv) {
 }  // namespace
 
 #if !defined(QILIN_IOS)
-int main(int argc, char** argv) { return run(argc, argv); }
+// Ended with rt::end, as the iPad's is: run returns with the sound, interrupt and display
+// threads still going, and returning from main would run static destructors under them.
+int main(int argc, char** argv) { rt::end(run(argc, argv)); }
 #else
 namespace {
 

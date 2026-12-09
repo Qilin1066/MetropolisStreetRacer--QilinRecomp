@@ -83,6 +83,9 @@ public:
     // The screen's shape, width over height: the window's drawing area (the
     // desktop's, fullscreen), or the headless target's. 0 while minimised.
     float screen_aspect() const;
+    // Resize a headless target, for the same aspect/resize path used by a window.
+    // Returns false for a window or an empty extent. Call on the display thread.
+    bool resize_headless(uint32_t width, uint32_t height);
     // The refresh rate of the display the window is on, in Hz (its current
     // mode, fullscreen or not); 0 headless or when the system doesn't say.
     double refresh_rate() const;
@@ -130,8 +133,8 @@ public:
     const Picture& picture() const;
     bool fullscreen() const;
     void set_fullscreen(bool on);
-    // True once after the window entered or left full screen, however it did
-    // (F11, Alt+Enter, the menu, the window manager): for saving the setting.
+    // The window went into or out of full screen since the last call (F11, Alt+Enter, the menu,
+    // the window manager), so the setting can follow it.
     bool take_fullscreen_changed();
     // The displays connected, by name, and moving the window to one (empty: the main one).
     std::vector<std::string> monitors() const;

@@ -44,12 +44,14 @@ std::vector<uint8_t> png_rgb(std::span<const uint8_t> rgba, uint32_t width, uint
     header.insert(header.end(), {8, 2, 0, 0, 0});  // 8 bits a channel, RGB, deflate, the one filter set, not interlaced
     chunk(png, "IHDR", header);
     // The lines, each after a filter byte (0: none).
-    std::vector<uint8_t> raw;
-    raw.reserve((size_t{width} * 3 + 1) * height);
+    // (Written in place: an insert a pixel was most of a capture's time.)
+    const size_t stride = size_t{width} * 3 + 1;
+    std::vector<uint8_t> raw(stride * height);
     for (uint32_t y = 0; y < height; ++y) {
-        raw.push_back(0);
+        uint8_t* out = raw.data() + size_t{y} * stride;
+        *out++ = 0;
         const uint8_t* line = rgba.data() + size_t{y} * width * 4;
-        for (uint32_t x = 0; x < width; ++x) raw.insert(raw.end(), line + size_t{x} * 4, line + size_t{x} * 4 + 3);
+        for (uint32_t x = 0; x < width; ++x, out += 3, line += 4) out[0] = line[0], out[1] = line[1], out[2] = line[2];
     }
     // A zlib stream of stored blocks (up to 65535 bytes each), then Adler-32 of the data.
     std::vector<uint8_t> z = {0x78, 0x01};

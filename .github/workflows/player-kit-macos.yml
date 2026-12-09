@@ -95,6 +95,7 @@ jobs:
           name: ${{ env.PACKAGE }}-ios-kit
           path: ios-kit
           retention-days: 14
+          if-no-files-found: error   # a missing download fails the run, not a warning
 
   package:
     needs: ios-kit
@@ -152,6 +153,7 @@ jobs:
           name: ${{ env.PACKAGE }}-${{ env.VERSION }}-macos
           path: ${{ env.PACKAGE }}-${{ env.VERSION }}-macos.dmg
           retention-days: 14
+          if-no-files-found: error   # a missing download fails the run, not a warning
 
   # The same download on an Intel Mac: the x86_64 half, and Apple clang's
   # -march=native there.

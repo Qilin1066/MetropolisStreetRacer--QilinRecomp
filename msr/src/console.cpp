@@ -14,7 +14,7 @@ namespace rt = qilin::rt;
 namespace {
 
 // From msr.ini's [console] (dreamcast/src/video.cpp calls set_console before the game starts).
-uint32_t g_language = 1;  // Shinobi's numbers: 0 Japanese, 1 English, 2 German, 3 French, 4 Spanish
+uint32_t g_language = 1;  // Shinobi's numbers: 0 Japanese, 1 English, 2 German, 3 French, 4 Spanish, 5 Italian
 uint32_t g_sound = 0;     // 0 stereo, 1 mono
 void (*g_save_sound_mode)(bool) = nullptr;
 
@@ -80,7 +80,12 @@ void install_console_settings() { rt::provide(kNatives); }
 
 namespace dreamcast::game {
 
-void set_console(unsigned language, bool stereo) { msr::g_language = language, msr::g_sound = stereo ? 0u : 1u; }
+void set_console(unsigned language, bool stereo) {
+    // Shinobi's numbers are 0 to 5 (the settings file allows 1 to 4): anything else is a caller's
+    // mistake the game would read as a language it doesn't have.
+    if (language > 5) qilin::rt::fatal("language %u isn't one of Shinobi's (0 to 5)", language);
+    msr::g_language = language, msr::g_sound = stereo ? 0u : 1u;
+}
 void on_sound_mode(void (*save)(bool stereo)) { msr::g_save_sound_mode = save; }
 
 }  // namespace dreamcast::game

@@ -21,7 +21,8 @@
 //                                                       padding / unknown (exit 3 if any unknown)
 //   qilin suspects <1ST_READ.BIN>                       functions with problems, for review
 //   qilin armdis  <file> [--base addr]                  ARM (the sound CPU's) words, decoded: the decoder check
-//   qilin armlift <driver> --out <dir>                  the sound CPU's driver (MANATEE.DRV) to C++
+//   qilin armlift <driver> --out <dir>                  the sound CPU's driver (MANATEE.DRV) to C++, or
+//                                                       one a known program embeds (KnownBuild::sound_driver_*)
 //   qilin hardware <1ST_READ.BIN> [--list]               the hardware the code names: literal-pool
 //                                                       addresses in each device, by function
 //   qilin fpmode  <1ST_READ.BIN> [--list]               floating-point mode (FPSCR.PR/SZ/FR) proof: what is
@@ -58,6 +59,7 @@
 #include "command_line.hpp"
 #include "identify.hpp"
 #include "path.hpp"
+#include "qilin/host/file_store.hpp"
 #include "cfg.hpp"
 #include "arm/decoder.hpp"
 #include "arm/lifter.hpp"
@@ -110,7 +112,21 @@ struct Args {
     uint32_t base = 0;
     bool list = false;
     bool test_program = false;  // lift: a program that isn't the game (no known-build facts)
+    std::set<std::string, std::less<>> options;  // the options given, to check against the command's
 };
+
+// The options each command takes: any other is refused rather than ignored (a --list on a
+// command that has none would otherwise print nothing more and say nothing).
+const std::map<std::string_view, std::set<std::string_view>>& command_options() {
+    static const std::map<std::string_view, std::set<std::string_view>> kOptions = {
+        {"disc", {"--json"}},           {"extract", {"--out", "--file"}}, {"info", {"--ip", "--json"}},
+        {"insns", {"-o"}},              {"disasm", {"--base", "-o"}},     {"profile", {}},
+        {"cfg", {"--json"}},            {"coverage", {"--list"}},         {"suspects", {}},
+        {"trial", {"--base"}},          {"armdis", {"--base"}},           {"armlift", {"--out"}},
+        {"hardware", {"--list"}},       {"fpmode", {"--list"}},           {"lift", {"--out", "--test-program"}},
+    };
+    return kOptions;
+}
 
 uint32_t parse_u32(std::string_view s) {
     int radix = 10;
@@ -133,6 +149,9 @@ Args parse_args(std::span<char*> argv) {
             if (i + 1 >= argv.size()) throw Failure{std::format("{} needs a value", arg)};
             return argv[++i];
         };
+        // Given twice, an option's first value would be dropped without a word (--file repeats).
+        if (arg.starts_with("-") && !a.options.emplace(arg).second && arg != "--file")
+            throw Failure{std::format("{} is given twice", arg)};
         if (arg == "-o") a.out = value();
         else if (arg == "--json") a.json = value();
         else if (arg == "--base") a.base = parse_u32(value());
@@ -146,6 +165,9 @@ Args parse_args(std::span<char*> argv) {
         else throw Failure{std::format("unexpected argument {}", arg)};
     }
     if (a.input.empty()) throw Failure{"missing input file"};
+    if (const auto known = command_options().find(a.command); known != command_options().end())
+        for (const std::string& option : a.options)
+            if (!known->second.contains(option)) throw Failure{std::format("{} doesn't take {}", a.command, option)};
     return a;
 }
 
@@ -169,11 +191,33 @@ void write_text(const std::string& path, const std::string& text) {
     if (!(f << text) || !f.flush()) throw Failure{std::format("cannot write {}", path)};
 }
 
+// Preserve unchanged generated sources so the compiler can reuse their objects.
+void write_lifted(const std::filesystem::path& dir, std::string_view filename, std::string_view text) {
+    const auto path = dir / native_path(filename);
+    std::string previous;
+    if (qilin::host::read_file(path, previous, nullptr, text.size()) && previous == text) return;
+    if (!qilin::host::atomic_write(path, text)) throw Failure{std::format("cannot write {}", utf8_path(path))};
+}
+
+void remove_old_chunks(const std::filesystem::path& dir, std::string_view prefix, int digits, size_t chunks) {
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        const std::string name = utf8_path(entry.path().filename());
+        if (!name.starts_with(prefix) || !name.ends_with(".cpp")) continue;
+        const std::string_view index_text = std::string_view(name).substr(prefix.size(), name.size() - prefix.size() - 4);
+        size_t index = 0;
+        const auto [end, error] = std::from_chars(index_text.data(), index_text.data() + index_text.size(), index);
+        if (error == std::errc() && end == index_text.data() + index_text.size() && index >= chunks &&
+            entry.is_regular_file() && name == std::format("{}{:0{}}.cpp", prefix, index, digits))
+            std::filesystem::remove(entry.path());
+    }
+}
+
 // stdout, or the -o file.
 class Output {
 public:
     explicit Output(const std::optional<std::string>& path) {
         if (!path) return;
+        path_ = *path;
 #ifdef _WIN32
         file_ = _wfopen(native_path(*path).c_str(), L"w");
 #else
@@ -184,12 +228,25 @@ public:
     ~Output() {
         if (file_) std::fclose(file_);
     }
+    // Everything written, or a Failure naming the file (a full disk): call when done.
+    void finish() {
+        std::FILE* f = std::exchange(file_, nullptr);
+        bool failed = false;
+        if (f) {
+            failed = std::ferror(f) != 0;
+            failed = std::fclose(f) != 0 || failed;  // closed whatever ferror says
+        } else {
+            failed = std::fflush(stdout) != 0 || std::ferror(stdout) != 0;
+        }
+        if (failed) throw Failure{std::format("cannot write {}", path_.empty() ? std::string("the output") : path_)};
+    }
     Output(const Output&) = delete;
     Output& operator=(const Output&) = delete;
     std::FILE* get() const { return file_ ? file_ : stdout; }
 
 private:
     std::FILE* file_ = nullptr;
+    std::string path_;
 };
 
 void list_words(std::FILE* out, std::span<const uint8_t> bytes, uint32_t base) {
@@ -246,6 +303,7 @@ int cmd_extract(const Args& a) {
     for (const std::string& want : a.files) {
         const auto it = std::ranges::find(d.files, want, &GdFile::path);
         if (it == d.files.end()) throw Failure{std::format("{} isn't on this disc", want)};
+        if (std::ranges::contains(chosen, want, &GdFile::path)) throw Failure{std::format("--file {} is given twice", want)};
         chosen.push_back(*it);
     }
     const std::vector<GdFile>& files = a.files.empty() ? d.files : chosen;
@@ -313,23 +371,28 @@ int cmd_info(const Args& a) {
 int cmd_insns(const Args& a) {
     const BootFile boot = must(BootFile::load(native_path(a.input)), a.input);
     Output out(a.out);
-    list_words(out.get(), boot.image(), boot.base());
+    list_words(out.get(), boot.file_image(), boot.entry());
+    out.finish();
     return 0;
 }
 
 int cmd_disasm(const Args& a) {
     const std::vector<uint8_t> bytes = read_file(a.input);
     if (bytes.size() % 2) throw Failure{std::format("{}: size is not a multiple of 2", a.input)};
+    if (uint64_t{a.base} + bytes.size() > (uint64_t{1} << 32))
+        throw Failure{std::format("{}: {} bytes from {:08x} run past the 32-bit address space", a.input, bytes.size(), a.base)};
     Output out(a.out);
     list_words(out.get(), bytes, a.base);
+    out.finish();
     return 0;
 }
 
 int cmd_profile(const Args& a) {
     const BootFile boot = must(BootFile::load(native_path(a.input)), a.input);
     std::map<sh4::Op, uint64_t> counts;
-    const std::span<const uint8_t> image = boot.image();
+    const std::span<const uint8_t> image = boot.file_image();
     const uint64_t words = image.size() / 2;
+    if (words == 0) throw Failure{std::format("{}: shorter than one instruction", a.input)};
     for (size_t i = 0; i + 2 <= image.size(); i += 2) ++counts[sh4::decode(read_le16(image.data() + i)).op];
     std::vector<std::pair<sh4::Op, uint64_t>> sorted(counts.begin(), counts.end());
     std::ranges::sort(sorted, [](const auto& x, const auto& y) { return x.second > y.second; });
@@ -347,7 +410,7 @@ int cmd_profile(const Args& a) {
         std::println("{:>10} {:6.3f}%  {}", n, 100.0 * double(n) / double(words),
                      op == sh4::Op::invalid ? std::string("(not an instruction)")
                                             : std::format("{:<8} e.g. {}", s.name,
-                                                          sh4::disasm(sh4::decode(example), boot.base())));
+                                                          sh4::disasm(sh4::decode(example), boot.entry())));
     }
     std::println("floating point {}, privileged {}, PC-relative {}, delayed branches {}", floating, privileged,
                  pc_relative, delayed);
@@ -368,11 +431,12 @@ int cmd_coverage(const Args& a) {
     Cfg cfg(boot);
     cfg.run();
     const Coverage c = cfg.coverage();
-    const uint64_t bytes = c.hi - c.lo;
+    const uint64_t bytes = c.hi - c.lo - c.unmapped;
     std::println("{:08x}-{:08x}: {} bytes: code {} ({}), literal {}, table {}, padding {}, data {} in {} runs, "
                  "dead {}, unknown {} ({}) in {} spans",
                  c.lo, c.hi, bytes, c.code, percent(c.code, bytes, 3), c.literal, c.table, c.padding, c.data,
                  c.data_runs, c.dead, c.unknown, percent(c.unknown, bytes, 3), c.unknown_spans.size());
+    if (c.unmapped) std::println("{} unmapped bytes between image segments", c.unmapped);
     std::println("outside it: {} bytes before, {} after (not classified)", c.before, c.after);
     if (a.list)
         for (const auto& [lo, hi] : c.unknown_spans) std::println("  {:08x}-{:08x} ({} bytes)", lo, hi, hi - lo);
@@ -380,6 +444,7 @@ int cmd_coverage(const Args& a) {
 }
 
 int cmd_trial(const Args& a) {
+    if (!a.options.contains("--base")) throw Failure{"trial needs --base <address>"};
     const BootFile boot = must(BootFile::load(native_path(a.input)), a.input);
     Cfg cfg(boot);
     cfg.run();
@@ -404,9 +469,15 @@ int cmd_lift(const Args& a) {
     if (!build) throw Failure{std::format("{}: not a supported program (SHA-256 {})", a.input, boot.sha256)};
     Cfg cfg(boot);
     cfg.run();
-    const Lifter lifter(cfg, build->setjmp, build->idle, build->frame_steps);
-    for (const uint32_t w : build->wrapped)
+    const Lifter lifter(cfg, build->setjmp, build->idle, build->frame_steps, build->variable_fp_bank);
+    for (const uint32_t w : build->wrapped) {
         if (!cfg.functions().contains(w)) throw Failure{std::format("the wrapped function {:08x} (KnownBuild::wrapped) isn't a function", w)};
+        if (std::ranges::contains(build->replaced, w))
+            throw Failure{std::format("{:08x} is both replaced and wrapped (KnownBuild::replaced, wrapped): which?", w)};
+    }
+    // A replaced address that isn't a function would never reach its native: the port's code silently unused.
+    for (const uint32_t r : build->replaced)
+        if (!cfg.functions().contains(r)) throw Failure{std::format("the replaced function {:08x} (KnownBuild::replaced) isn't a function", r)};
     // Each per-picture step must be an ftrc in some function, and fit rt::frame_step's table.
     if (build->frame_steps.size() > rt_frame_steps)
         throw Failure{std::format("{} per-picture steps (KnownBuild::frame_steps); rt::frame_step keeps {}", build->frame_steps.size(), rt_frame_steps)};
@@ -424,10 +495,6 @@ int cmd_lift(const Args& a) {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec) throw Failure{std::format("cannot create {}", utf8_path(dir))};
-    // Stale chunks from an earlier run would be compiled too.
-    for (const auto& entry : std::filesystem::directory_iterator(dir))
-        if (utf8_path(entry.path().filename()).starts_with("lifted_")) std::filesystem::remove(entry.path());
-
     constexpr size_t kPerFile = 250;
     constexpr std::string_view kHead = "// Generated by qilin lift. Derived from the game: do not commit.\n";
     std::string decls = std::format("{}#pragma once\n#include \"guest.hpp\"\nnamespace qilin::gen {{\n", kHead);
@@ -441,7 +508,7 @@ int cmd_lift(const Args& a) {
     size_t lifted = 0, replaced = 0, in_chunk = 0, chunks = 0, instructions = 0;
     const auto flush = [&] {
         if (chunk.empty()) return;
-        write_text(utf8_path(dir / std::format("lifted_{:03}.cpp", chunks++)),
+        write_lifted(dir, std::format("lifted_{:03}.cpp", chunks++),
                    std::format("{}#include \"functions.hpp\"\nnamespace qilin::gen {{\n{}}}  // namespace qilin::gen\n", kHead, chunk));
         chunk.clear();
         in_chunk = 0;
@@ -485,8 +552,8 @@ int cmd_lift(const Args& a) {
         }
     }
     flush();
-    write_text(utf8_path(dir / "functions.hpp"), decls + "}  // namespace qilin::gen\n");
-    write_text(utf8_path(dir / "table.cpp"),
+    write_lifted(dir, "functions.hpp", decls + "}  // namespace qilin::gen\n");
+    write_lifted(dir, "table.cpp",
                table + std::format("}};\nextern const size_t g_function_count = {};\nextern const char g_lifted_sha256[] = \"{}\";\n",
                                    cfg.functions().size(), boot.sha256) +
                    [&] {
@@ -497,13 +564,16 @@ int cmd_lift(const Args& a) {
                        return s + std::format("}};\nextern const size_t g_jump_site_count = {};\n}}  // namespace qilin::rt\n",
                                               jump_sites.size());
                    }());
-    write_text(utf8_path(dir / "stubs.cpp"), stubs + "}  // namespace qilin::gen\n");
+    write_lifted(dir, "stubs.cpp", stubs + "}  // namespace qilin::gen\n");
     // The literals compiled as constants, sorted: checked builds stop on a store into one.
     std::string lits = std::format("{}#include \"guest.hpp\"\n#ifdef QILIN_CHECKED_MEMORY  // checked builds only\nnamespace qilin::rt {{\nextern const Region g_folded[] = {{\n", kHead);
     for (const auto& [addr, size] : folded) lits += std::format("    {{0x{:08x}u, 0x{:08x}u}},\n", addr, addr + size);
-    write_text(utf8_path(dir / "literals.cpp"),
+    write_lifted(dir, "literals.cpp",
                lits + std::format("}};\nextern const size_t g_folded_count = {};\n}}  // namespace qilin::rt\n#endif\n", folded.size()));
-    write_text(utf8_path(dir / "lift_report.txt"), report);
+    write_lifted(dir, "lift_report.txt", report);
+
+    // Remove superseded numbered chunks only after the new sources are written.
+    remove_old_chunks(dir, "lifted_", 3, chunks);
 
     const size_t total = cfg.functions().size();
     std::println("{} of {} functions lifted ({}), {} instructions, into {} files in {}", lifted, total,
@@ -577,7 +647,7 @@ int cmd_hardware(const Args& a) {
     std::map<const HwDevice*, std::map<uint32_t, std::set<uint32_t>>> uses;
     for (const auto& [start, f] : cfg.functions())
         for (const auto& [addr, size] : f.literals)
-            if (size == 4)
+            if (size == 4 && boot.mapped(addr, 4))  // (a literal past the image's end is the CFG's suspect)
                 if (const uint32_t v = boot.u32(addr); const HwDevice* d = hw_device(v)) uses[d][v].insert(start);
     std::println("devices named by literal-pool addresses in code (a base is often named, the registers by offset):");
     for (const HwDevice& d : kHwDevices) {
@@ -601,9 +671,10 @@ int cmd_hardware(const Args& a) {
 // mnemonic and the registers it names (tools/check/verify_arm.py compares
 // these with binutils).
 int cmd_armdis(const Args& a) {
-    std::ifstream f(native_path(a.input), std::ios::binary);
-    if (!f) throw Failure{std::format("cannot read {}", a.input)};
-    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), {});
+    const std::vector<uint8_t> bytes = read_file(a.input);
+    if (bytes.size() % 4) throw Failure{std::format("{}: size is not a multiple of 4", a.input)};
+    if (uint64_t{a.base} + bytes.size() > (uint64_t{1} << 32))
+        throw Failure{std::format("{}: {} bytes from {:08x} run past the 32-bit address space", a.input, bytes.size(), a.base)};
     const uint32_t base = a.base;
     for (size_t k = 0; k + 4 <= bytes.size(); k += 4) {
         const uint32_t w = uint32_t(bytes[k]) | uint32_t(bytes[k + 1]) << 8 | uint32_t(bytes[k + 2]) << 16 | uint32_t(bytes[k + 3]) << 24;
@@ -621,15 +692,23 @@ int cmd_armdis(const Args& a) {
 // arm_table.cpp (every function, sorted, and the driver's SHA-256), into --out.
 int cmd_armlift(const Args& a) {
     if (!a.out_dir) throw Failure{"armlift needs --out <dir>"};
-    std::ifstream f(native_path(a.input), std::ios::binary);
-    if (!f) throw Failure{std::format("cannot read {}", a.input)};
-    const std::vector<uint8_t> file((std::istreambuf_iterator<char>(f)), {});
-    arm::ArmLifter lifter(arm::Image::of_driver(file));
-    lifter.run();
+    const auto file = read_file(a.input);
+    std::span<const uint8_t> driver = file;
+    std::span<const arm::DispatchTable> dispatch;
+    if (const auto* build = known_build(sha256_hex(file)); build && build->sound_driver_size) {
+        const uint32_t offset = build->sound_driver_offset;
+        const uint32_t bytes = build->sound_driver_size;
+        if (offset > file.size() || bytes > file.size() - offset)
+            throw Failure{"embedded sound driver extends beyond the boot file"};
+        driver = driver.subspan(offset, bytes);
+        dispatch = build->sound_dispatch_tables;
+    }
+    arm::ArmLifter lifter(arm::Image::of_driver(driver));
+    lifter.run(dispatch);
     const std::filesystem::path dir = native_path(*a.out_dir);
-    std::filesystem::create_directories(dir);
-    for (const auto& entry : std::filesystem::directory_iterator(dir))
-        if (utf8_path(entry.path().filename()).starts_with("arm_")) std::filesystem::remove(entry.path());
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) throw Failure{std::format("cannot create {}", utf8_path(dir))};
     constexpr std::string_view kHead = "// Generated by qilin armlift. Derived from the game: do not commit.\n";
     std::string decls = std::format("{}#pragma once\n#include \"arm_guest.hpp\"\nnamespace qilin::armgen {{\nusing arm_rt::Context;\n", kHead);
     std::string table = std::format("{}#include \"arm_functions.hpp\"\nnamespace qilin::arm_rt {{\nextern const FnEntry g_functions[] = {{\n", kHead);
@@ -637,7 +716,7 @@ int cmd_armlift(const Args& a) {
     size_t chunks = 0, in_chunk = 0, bad = 0, insns = 0;
     const auto flush = [&] {
         if (chunk.empty()) return;
-        write_text(utf8_path(dir / std::format("arm_lifted_{:02}.cpp", chunks++)),
+        write_lifted(dir, std::format("arm_lifted_{:02}.cpp", chunks++),
                    std::format("{}#include \"arm_functions.hpp\"\nnamespace qilin::armgen {{\nnamespace rt = qilin::arm_rt;\n{}}}  // namespace qilin::armgen\n", kHead, chunk));
         chunk.clear();
         in_chunk = 0;
@@ -651,10 +730,11 @@ int cmd_armlift(const Args& a) {
         if (++in_chunk == 100) flush();
     }
     flush();
-    write_text(utf8_path(dir / "arm_functions.hpp"), decls + "}  // namespace qilin::armgen\n");
-    write_text(utf8_path(dir / "arm_table.cpp"),
+    write_lifted(dir, "arm_functions.hpp", decls + "}  // namespace qilin::armgen\n");
+    write_lifted(dir, "arm_table.cpp",
                table + std::format("}};\nextern const unsigned g_function_count = {};\nextern const char g_driver_sha256[] = \"{}\";\n}}  // namespace qilin::arm_rt\n",
-                                   lifter.functions().size(), sha256_hex(file)));
+                                   lifter.functions().size(), sha256_hex(driver)));
+    remove_old_chunks(dir, "arm_lifted_", 2, chunks);
     std::println("{} functions, {} instructions, {} literal words, {} stops where the code reaches something this core doesn't run, into {}",
                  lifter.functions().size(), insns, lifter.literals().size(), bad, utf8_path(dir));
     return 0;

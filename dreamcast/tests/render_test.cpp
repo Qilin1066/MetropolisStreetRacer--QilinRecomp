@@ -4,6 +4,7 @@
 // device, as on CI runners; the decoder's part always runs.
 #include <algorithm>
 #include <bit>
+#include <cstdarg>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,17 @@
 #include "ta.hpp"
 #include "texture.hpp"
 #include "vram_layout.hpp"
+
+// The runtime's log, for pvr.cpp's messages (no runtime here).
+namespace qilin::rt {
+void log(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(stderr, format, args);
+    va_end(args);
+    std::fputc('\n', stderr);
+}
+}  // namespace qilin::rt
 
 // Use the production PVR and tile accelerator without linking the game.
 namespace qilin::rt {
@@ -101,6 +113,88 @@ void tile_accelerator() {
            "TA: mixed burst sizes preserve complete strips in their hardware lists");
     expect(ta::scene(other).vertices.empty() && ta::scene(other).strips(ta::kOpaque).empty(),
            "TA: a new parameter buffer starts with empty lists");
+}
+
+// The parameter types the first test doesn't send: a sprite, a user tile clip
+// with a modifier volume, and a two-volume polygon in intensity colours.
+uint32_t fbits(float f) { return std::bit_cast<uint32_t>(f); }
+
+void tile_accelerator_sprites_and_volumes() {
+    constexpr uint32_t base = 0x30000;
+    ta::list_init(base);
+    // A textured sprite: its global parameters' base colour, then one 64-byte
+    // vertex with A, B, C and D's x and y (D's z on ABC's plane) and A, B and C's
+    // 16-bit texture coordinates (D's completing the parallelogram).
+    {
+        uint32_t w[8 + 16 + 8]{};
+        w[0] = 5u << 29 | 0x08u;
+        w[4] = 0xFF102030u;
+        uint32_t* v = w + 8;
+        v[0] = 7u << 29 | 1u << 28;
+        const float corners[11] = {0, 0, 2, 10, 0, 2, 10, 10, 2, 0, 10};
+        for (int k = 0; k < 11; ++k) v[1 + k] = fbits(corners[k]);
+        v[13] = 0x00000000u;   // A: u 0, v 0
+        v[14] = 0x3F800000u;   // B: u 1, v 0
+        v[15] = 0x3F803F80u;   // C: u 1, v 1
+        w[24] = 0;             // end of list
+        ta::feed(reinterpret_cast<const uint8_t*>(w), sizeof w);
+    }
+    // A user tile clip (tiles 2,1 to 5,3), then an opaque modifier volume's
+    // triangle, which takes it.
+    {
+        uint32_t w[8 + 8 + 16 + 8]{};
+        w[0] = 1u << 29;
+        w[4] = 2, w[5] = 1, w[6] = 5, w[7] = 3;
+        w[8] = 4u << 29 | uint32_t(ta::kOpaqueModifier) << 24;
+        uint32_t* v = w + 16;
+        v[0] = 7u << 29 | 1u << 28;
+        for (int k = 0; k < 9; ++k) v[1 + k] = fbits(float(k + 1));
+        w[32] = 0;
+        ta::feed(reinterpret_cast<const uint8_t*>(w), sizeof w);
+    }
+    // Two volumes, intensity colours (64-byte global parameters with each
+    // volume's face colour), then a strip of three 32-byte vertices.
+    {
+        uint32_t w[16 + 3 * 8 + 8]{};
+        w[0] = 4u << 29 | 0x40u | 0x20u;
+        const float face[8] = {1.0f, 0.5f, 1.0f, 0.25f, 0.5f, 1.0f, 0.0f, 1.0f};  // A R G B, each volume
+        for (int k = 0; k < 8; ++k) w[8 + k] = fbits(face[k]);
+        for (uint32_t i = 0; i < 3; ++i) {
+            uint32_t* v = w + 16 + i * 8;
+            v[0] = 7u << 29 | (i == 2 ? 1u << 28 : 0u);
+            v[1] = fbits(float(i)), v[2] = fbits(1.0f), v[3] = fbits(0.5f);
+            v[4] = fbits(0.5f), v[5] = fbits(1.0f);  // each volume's intensity
+        }
+        w[40] = 0;
+        ta::feed(reinterpret_cast<const uint8_t*>(w), sizeof w);
+    }
+    ta::list_init(base + 0x10000);
+    const ta::Scene& s = ta::scene(base);
+    const auto& opaque = s.strips(ta::kOpaque);
+    expect(opaque.size() == 2 && opaque[0].sprite && opaque[0].count == 4 && opaque[0].textured, "TA: a sprite is a strip of four");
+    if (opaque.size() == 2 && s.vertices.size() >= 7) {
+        const ta::Vertex* v = s.vertices.data() + opaque[0].first;
+        // The strip goes A, B, D, C: D is third.
+        expect(v[0].x == 0 && v[1].x == 10 && v[2].x == 0 && v[2].y == 10 && v[3].x == 10 && v[3].y == 10 && v[2].z == 2.0f,
+               "TA: a sprite's corners as a strip, D's depth on ABC's plane");
+        expect(v[1].u[0] == 1.0f && v[1].v[0] == 0.0f && v[3].u[0] == 1.0f && v[3].v[0] == 1.0f && v[2].u[0] == 0.0f && v[2].v[0] == 1.0f,
+               "TA: a sprite's 16-bit texture coordinates, D's completing the parallelogram");
+        expect(v[2].base[0][0] == 0x10 / 255.0f && v[2].base[0][2] == 0x30 / 255.0f && v[2].base[0][3] == 1.0f,
+               "TA: a sprite's colour from its global parameters");
+        const ta::Strip& two = opaque[1];
+        const ta::Vertex& t = s.vertices[two.first + 2];
+        expect(two.two_volumes && two.count == 3 && t.x == 2.0f && t.base[0][0] == 0.25f && t.base[0][1] == 0.5f && t.base[0][2] == 0.125f &&
+                   t.base[0][3] == 1.0f && t.base[1][0] == 1.0f && t.base[1][1] == 0.0f && t.base[1][2] == 1.0f && t.base[1][3] == 0.5f,
+               "TA: two volumes in intensity colours, each volume's face colour times its own intensity");
+    }
+    const auto& volumes = s.modifiers(ta::kOpaqueModifier);
+    expect(volumes.size() == 1 && volumes[0].count == 1 && volumes[0].first == 0 && s.modifier_triangles.size() == 9 &&
+               s.modifier_triangles[0] == 1.0f && s.modifier_triangles[8] == 9.0f,
+           "TA: a modifier volume's triangle");
+    expect(volumes.size() == 1 && volumes[0].clip[0] == 2 && volumes[0].clip[1] == 1 && volumes[0].clip[2] == 5 && volumes[0].clip[3] == 3 &&
+               opaque.size() == 2 && opaque[1].clip[2] == 5 && opaque[0].clip[2] == 0x3F,
+           "TA: the user tile clip in force when a volume or strip began");
+    expect(s.lists_ended == (1u << ta::kOpaque | 1u << ta::kOpaqueModifier), "TA: each list's end is recorded");
 }
 
 void graphics_dma() {
@@ -284,6 +378,35 @@ void decoder() {
         tex::decode(p, data.data(), out.data());
         expect(out[31] == 0xFF0000FFu && out[32] == 0 && out[63] == 0 && out[64] == 0xFFFF0000u,
                "RGB565: a short raster stride pads the right edge and keeps the following row");
+    }
+    // YUV422: each pair of texels shares U and V, the hardware manual's conversion
+    // (here against it in floats), over every U and V and the extremes of Y.
+    {
+        tex::Params p;
+        p.width = 256, p.height = 256;
+        p.tcw = tcw(tex::kYuv422, false);
+        std::vector<uint8_t> d(tex::bytes(p));
+        expect(d.size() == 256u * 256u * 2u, "YUV422: two bytes a texel");
+        const auto reference = [](uint32_t y, int u, int v) {
+            const auto c = [](float x) { return uint32_t(std::clamp(x, 0.0f, 255.0f)); };
+            const float fy = float(y), fu = float(u - 128), fv = float(v - 128);
+            return c(fy + 1.375f * fv) | c(fy - 0.34375f * fu - 0.6875f * fv) << 8 | c(fy + 1.71875f * fu) << 16 | 0xFF000000u;
+        };
+        bool same = true;
+        for (const uint32_t ys : {0x00FFu, 0x8040u}) {
+            for (uint32_t pair = 0; pair < 256u * 128u; ++pair) {
+                const uint32_t u = pair & 255u, v = pair >> 8, y0 = ys & 255u, y1 = ys >> 8;
+                d[4 * pair] = uint8_t(u), d[4 * pair + 1] = uint8_t(y0);
+                d[4 * pair + 2] = uint8_t(v * 2 + (ys == 0x8040u)), d[4 * pair + 3] = uint8_t(y1);
+            }
+            std::vector<uint32_t> out(256u * 256u);
+            tex::decode(p, d.data(), out.data());
+            for (uint32_t pair = 0; pair < 256u * 128u && same; ++pair) {
+                const int u = int(pair & 255u), v = int(d[4 * pair + 2]);
+                same = out[2 * pair] == reference(ys & 255u, u, v) && out[2 * pair + 1] == reference(ys >> 8, u, v);
+            }
+        }
+        expect(same, "YUV422: every U and V converted as the hardware manual's floats");
     }
     // ARGB1555, twiddled: texel (1,0) is stored third; alpha from bit 15.
     {
@@ -1316,6 +1439,7 @@ int renderer() {
 int main() {
     graphics_dma();
     tile_accelerator();
+    tile_accelerator_sprites_and_volumes();
     vram_generations();
     decoder();
     const int r = renderer();

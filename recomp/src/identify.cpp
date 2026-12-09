@@ -88,7 +88,11 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
     const std::string for_text = wanted ? " This download is for " + describe(*wanted) + "." : std::string();
     const std::string shown = utf8_path(input);
     std::error_code ec;
-    if (!fs::exists(input, ec)) return answer(2, "Can't find " + shown + ".");
+    if (!fs::exists(input, ec)) {
+        // An error (a folder that can't be listed) isn't absence: say which.
+        if (ec) return answer(2, "Can't look at " + shown + ": " + ec.message() + ".");
+        return answer(2, "Can't find " + shown + ".");
+    }
     if (fs::is_directory(input, ec))
         return answer(2, shown + " is a folder, not a disc image: choose the disc's .cue, .gdi or .chd file." + for_text);
     if (!GdRom::is_image(input))

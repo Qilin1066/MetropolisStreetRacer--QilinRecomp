@@ -57,6 +57,38 @@ struct IpBin {
     static std::expected<IpBin, std::string> parse(std::span<const uint8_t> data);
 };
 
+struct FunctionRange {
+    uint32_t entry;
+    uint32_t end;
+};
+
+struct CodeTableRange {
+    uint32_t address;
+    uint32_t count;
+    uint32_t stride = 4;  // bytes between callback pointers
+};
+
+struct JumpReturn {
+    uint32_t jump;
+    uint32_t resume;
+};
+
+// A section start-up copies below the load address and runs there. The analysis image holds it at
+// both addresses, so PC-relative references from either copy lift correctly.
+struct StartupCopy {
+    uint32_t source = 0;       // where it is in the file, as loaded at kBootFileAddress
+    uint32_t destination = 0;  // where start-up copies it, below kBootFileAddress
+    uint32_t end = 0;          // one past its copy's last byte (0: no copy)
+};
+
+// A command dispatch table in an ARM sound driver (arm/lifter.hpp's DispatchTable): its entries
+// become functions where the driver's own code gives no edge to them.
+struct ArmDispatchTable {
+    uint32_t base;
+    uint32_t count;
+    bool relative_words;  // unsigned 16-bit displacements from base, or absolute 32-bit addresses
+};
+
 // Programs this port supports, recognised by SHA-256. The disc holds more
 // than one: the boot file is a launcher, and the game is a second flat image
 // it loads over itself at the same address (docs/disc-and-boot-analysis.md).
@@ -82,6 +114,19 @@ struct KnownBuild {
     // Functions the port wraps: qilin lift keeps each lifted, as <name>_body, and makes the
     // function a call to the port's wrapper with it (rt::wrapped), which decides when it runs.
     std::span<const uint32_t> wrapped = {};
+    // Entrypoints reached through firmware transfers and indirect callbacks where the CFG has no edge.
+    std::span<const uint32_t> extra_entries = {};
+    bool variable_fp_bank = false;  // calls may enter with either register bank selected
+    uint32_t interrupt_entry = 0;   // receives the interrupted code's FPSCR
+    std::span<const uint32_t> dynamic_fp_entries = {};  // shared helpers using their caller's FPSCR
+    std::span<const FunctionRange> function_ranges = {};
+    std::span<const CodeTableRange> callback_tables = {};
+    std::span<const CodeTableRange> branch_tables = {};
+    std::span<const JumpReturn> jump_returns = {};
+    uint32_t sound_driver_offset = 0;  // ARM program embedded in this boot file
+    uint32_t sound_driver_size = 0;
+    std::span<const ArmDispatchTable> sound_dispatch_tables = {};  // in that driver (qilin armlift)
+    StartupCopy startup_copy = {};
 };
 const KnownBuild* known_build(std::string_view sha256_hex);
 std::span<const KnownBuild> known_builds();
@@ -100,11 +145,16 @@ public:
 
     std::string sha256;  // of the whole file, lower-case hex
 
-    uint32_t base() const { return kBootFileAddress; }
+    uint32_t base() const { return base_; }
     uint32_t entry() const { return kBootFileAddress; }
+    uint32_t relocated_end() const { return relocated_end_; }
     uint32_t end() const { return base() + static_cast<uint32_t>(image_.size()); }
     std::span<const uint8_t> image() const { return image_; }
-    bool mapped(uint32_t a, uint32_t n = 1) const { return a >= base() && uint64_t(a) + n <= end(); }
+    std::span<const uint8_t> file_image() const { return image().subspan(kBootFileAddress - base()); }
+    bool mapped(uint32_t a, uint32_t n = 1) const {
+        const uint64_t limit = uint64_t(a) + n;
+        return a >= kBootFileAddress ? limit <= end() : a >= base() && limit <= relocated_end_;
+    }
 
     // Little-endian reads at guest addresses.
     uint8_t u8(uint32_t a) const;
@@ -112,6 +162,8 @@ public:
     uint32_t u32(uint32_t a) const;
 
 private:
+    uint32_t base_ = kBootFileAddress;
+    uint32_t relocated_end_ = kBootFileAddress;
     std::vector<uint8_t> image_;
 };
 

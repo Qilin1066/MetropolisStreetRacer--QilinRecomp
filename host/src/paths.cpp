@@ -51,7 +51,17 @@ std::filesystem::path user_folder() {
             p = env;
         } else {
             const std::filesystem::path base = user_data_base();
-            if (base.empty()) die("can't find a folder for saves: no LOCALAPPDATA, HOME or XDG_DATA_HOME");
+            // (Naming only what this system looks at.)
+#if defined(_WIN32)
+            constexpr const char* looked_at = "no LOCALAPPDATA";
+#elif defined(QILIN_IOS)
+            constexpr const char* looked_at = "the app has no Documents folder";
+#elif defined(__APPLE__)
+            constexpr const char* looked_at = "no HOME";
+#else
+            constexpr const char* looked_at = "no XDG_DATA_HOME or HOME";
+#endif
+            if (base.empty()) die("can't find a folder for saves: %s (or set QILIN_SAVE_DIR)", looked_at);
             p = base / "qilin" / QILIN_APP;
         }
         std::filesystem::create_directories(p, ec);

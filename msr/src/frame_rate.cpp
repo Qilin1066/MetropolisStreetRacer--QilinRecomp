@@ -97,7 +97,7 @@ void set_rate(float pictures_per_second) {
 uint64_t g_stores = 0;  // store()s so far: at_game_rate keeps one made inside its body
 void store() {
     ++g_stores;
-    if (!(refresh() > 0.0f)) rt::fatal("msr: the game's display refresh (0x%08X) is %g", kRefresh, double(refresh()));
+    if (!(refresh() > 0.0f)) rt::fatal("the game's display refresh (0x%08X) is %g", kRefresh, double(refresh()));
     const double rate = g_asked >= 2 ? chosen_rate() : 0;
     if (rate > game_rate()) {  // a race drawn faster than the game's own rate: a picture every blank
         rt::st32(kBlanksPerPicture, 1);
@@ -219,10 +219,12 @@ double g_units = 1;            // the cars' per-picture values are in the game's
 constexpr uint32_t kPlayer = 0x8C51F79Cu;
 void log_step() {
     static const std::string path = qilin::env_utf8("QILIN_PHYSICS_LOG");  // (any characters, on Windows too)
-    static std::FILE* const out = path.empty() ? nullptr : qilin::open_utf8(path, "w");
-    if (!out) return;
+    if (path.empty()) return;
+    // Asked for and not written would read as a run with nothing to compare: say so and stop.
+    static std::FILE* const out = qilin::open_utf8(path, "w");
+    if (!out) rt::fatal("QILIN_PHYSICS_LOG: cannot write %s", path.c_str());
     static std::FILE* const raw = qilin::open_utf8(path + ".bin", "wb");
-    if (!raw) rt::fatal("msr: cannot write %s.bin", path.c_str());
+    if (!raw) rt::fatal("cannot write %s.bin", path.c_str());
     static uint64_t step = 0;
     uint64_t hash = 1469598103934665603ull;
     for (uint32_t off = 0; off < 0x800; off += 4)
@@ -230,8 +232,9 @@ void log_step() {
             hash = (hash ^ rt::ld32(kPlayer + off)) * 1099511628211ull;
     std::fprintf(out, "%llu %g %016llx %.9g %.9g\n", static_cast<unsigned long long>(step++), double(rt::f32(rt::ld32(kPlayer + 0x324))),
                  static_cast<unsigned long long>(hash), double(rt::f32(rt::ld32(kPictureCount))), double(rt::f32(rt::ld32(kSeconds))));
-    std::fflush(out);
-    if (const uint8_t* car = rt::ram_range(kPlayer, 0x800)) std::fwrite(car, 1, 0x800, raw);
+    if (std::fflush(out) != 0) rt::fatal("QILIN_PHYSICS_LOG: cannot write %s", path.c_str());
+    const uint8_t* car = rt::ram_range(kPlayer, 0x800);
+    if (!car || std::fwrite(car, 1, 0x800, raw) != 0x800) rt::fatal("cannot write %s.bin", path.c_str());
 }
 
 void pose(uint32_t car, uint32_t* to) {
@@ -863,7 +866,7 @@ void car_step(rt::Context& c, rt::Body body) {
     bool seen = false;
     for (size_t i = 0; i < g_car_count; ++i) seen |= g_cars[i].at == at;
     if (!seen) {
-        if (g_car_count == g_cars.size()) rt::fatal("msr: more than %zu cars in the race's world step", g_cars.size());
+        if (g_car_count == g_cars.size()) rt::fatal("more than %zu cars in the race's world step", g_cars.size());
         Car& car = g_cars[g_car_count++];
         car.at = at;
         pose(at, car.before);

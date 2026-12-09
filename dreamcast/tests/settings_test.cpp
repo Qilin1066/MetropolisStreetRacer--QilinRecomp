@@ -127,6 +127,21 @@ int main() {
     check(error_of("[controls]\na = pad:Z\n").rfind("line 2: 'Z' isn't a pad button", 0) == 0, "an unknown pad button");
     check(error_of("[controls]\na = Z\n").rfind("line 2: 'Z' isn't an input", 0) == 0, "an input without its kind");
     {
+        // SDL's key names include "#" (UK keyboards), "," and "Keypad #": quoted in the file, read back whole.
+        tc::Settings s = tc::default_settings(), back;
+        std::string e;
+        s.controls[0] = {{tc::Binding::kKey, 0, "#"}, {tc::Binding::kKey, 0, ","}, {tc::Binding::kKey, 0, "Keypad #"},
+                         {tc::Binding::kKey, 0, "Z"}};
+        const std::string text = tc::settings_text(s);
+        check(tc::parse_settings(text, back, e) && same(back, s), "keys named #, , and Keypad # read back as written");
+        check(text.find("a = key:\"#\", key:\",\", key:\"Keypad #\", key:Z") != std::string::npos, "and are written in quotes");
+        check(tc::parse_settings("[controls]\na = key:\"#\" # a comment\n", back, e) && back.controls[0].size() == 1 &&
+                  back.controls[0][0].key == "#",
+              "a comment after a quoted key is still a comment");
+        check(error_of("[controls]\na = key:\"#\n").find("closing quote") != std::string::npos, "an unclosed quote is reported");
+        check(tc::parse_settings("[display]\ninternal_scale = Auto\n", back, e) && back.scale == 0, "internal_scale's auto in any case");
+    }
+    {
         tc::Settings s;
         std::string e;
         check(tc::parse_settings("[controls]\nstick_deadzone = 20\n", s, e) && s.stick_deadzone == 20, "stick_deadzone is read");
@@ -193,6 +208,9 @@ int main() {
     check(error_of("[console]\nsound = surround\n").find("sound is mono or stereo") != std::string::npos, "a sound mode that isn't");
     check(error_of("[controls]\nrumble = maybe\n").find("rumble is true or false") != std::string::npos, "a boolean that isn't");
     check(error_of("[display]\nanisotropy = 3\n").find("anisotropy is 1, 2, 4, 8 or 16") != std::string::npos, "anisotropy that isn't a power of 2");
+    check(error_of("[display]\nanisotropy = 32\n").find("anisotropy is 1, 2, 4, 8 or 16") != std::string::npos &&
+              error_of("[display]\nanisotropy = high\n").find("anisotropy is 1, 2, 4, 8 or 16") != std::string::npos,
+          "anisotropy out of range or not a number: the same sentence");
     check(error_of("[display]\nmsaa = 3\n").find("msaa is 1, 2, 4 or 8") != std::string::npos, "msaa that isn't a power of 2");
     check(error_of("[display]\nmsaa = 16\n").find("msaa is 1, 2, 4 or 8") != std::string::npos, "msaa beyond 8");
     check(error_of("[display]\nmsaa = 0\n").find("msaa is 1, 2, 4 or 8") != std::string::npos, "msaa of 0");
@@ -219,8 +237,10 @@ int main() {
         std::filesystem::remove(file);
         std::filesystem::create_directory(file);
         bool refused = false;
-        try { (void)tc::load_settings(dir); } catch (const std::runtime_error&) { refused = true; }
+        std::string why;
+        try { (void)tc::load_settings(dir); } catch (const std::runtime_error& error) { refused = true, why = error.what(); }
         check(refused && std::filesystem::is_directory(file), "unreadable existing settings are not replaced with defaults");
+        check(why.find(QILIN_APP ".ini") != std::string::npos, "and the error names the file");
         std::filesystem::remove_all(dir);
     }
     {

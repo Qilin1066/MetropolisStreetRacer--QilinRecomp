@@ -3,8 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+
+#include "guest_address.hpp"
 
 namespace qilin {
 
@@ -116,7 +120,7 @@ std::string percent(uint64_t part, uint64_t whole, int decimals) {
     return std::format("{}.{:0{}}%", scaled / scale, scaled % scale, decimals);
 }
 
-Cfg::Cfg(const BootFile& boot) : boot_(boot) {
+Cfg::Cfg(const BootFile& boot) : boot_(boot), build_(known_build(boot.sha256)) {
     const std::span<const uint8_t> image = boot.image();
     decoded_.reserve(image.size() / 2);
     for (size_t i = 0; i + 2 <= image.size(); i += 2) decoded_.push_back(sh4::decode(read_le16(image.data() + i)));
@@ -128,6 +132,9 @@ Insn Cfg::insn(uint32_t a) const {
 }
 
 uint32_t Cfg::bound_of(uint32_t start) const {
+    if (build_)
+        for (const auto& range : build_->function_ranges)
+            if (range.entry == start) return range.end;
     const auto next = starts_.upper_bound(start);
     return next == starts_.end() ? boot_.end() : next->first;
 }
@@ -192,6 +199,99 @@ bool Cfg::resolve_table(uint32_t at, JumpTable& out) const {
     return true;
 }
 
+bool Cfg::resolve_indexed_table(uint32_t at, JumpTable& out) const {
+    if (at < boot_.base() + 10) return false;
+    const Insn branch = insn(at), extension = insn(at - 2);
+    const bool unsigned_offset = extension.op == Op::extu_b || extension.op == Op::extu_w;
+    const uint32_t load_at = at - (unsigned_offset ? 4u : 2u);
+    const Insn load = insn(load_at);
+    if (branch.op != Op::braf || load.n() != branch.n() || load.m() == 0 ||
+        (load.op != Op::mov_b_load_r0 && load.op != Op::mov_w_load_r0)) return false;
+    const unsigned index = load.m();
+    const uint32_t width = load.op == Op::mov_b_load_r0 ? 1u : 2u;
+    if (unsigned_offset && (extension.n() != branch.n() || extension.m() != branch.n() ||
+                           (extension.op == Op::extu_b) != (width == 1))) return false;
+    uint32_t mova_at = load_at - 2;
+    if (width == 2) {
+        const Insn scale = insn(mova_at);
+        if (scale.n() != index || (scale.op != Op::shll && !(scale.op == Op::add && scale.m() == index))) return false;
+        mova_at -= 2;
+    }
+    const Insn mova = insn(mova_at);
+    if (mova.op != Op::mova) return false;
+
+    const Insn copy = insn(mova_at - 2);
+    const bool copied_index = copy.op == Op::mov && copy.n() == index;
+    const uint32_t body = mova_at - (copied_index ? 2u : 0u);
+    const unsigned selector = copied_index ? copy.m() : index;
+    uint32_t cmp_at = body - 4;
+    if (insn(body - 2).op != Op::bt) {
+        const uint32_t accept_at = body - 6;
+        const Insn accept = insn(accept_at);
+        if (accept.op != Op::bf || accept.branch_target(accept_at) != body || insn(body - 4).op != Op::bra)
+            return false;
+        cmp_at = accept_at - 2;
+    }
+    // Scheduled moves can sit between the compare and the branch.
+    for (unsigned i = 0; i < 2; ++i) {
+        const Insn scheduled = insn(cmp_at);
+        if ((scheduled.op != Op::mov_l_pc && scheduled.op != Op::mov) || scheduled.n() == selector) break;
+        cmp_at -= 2;
+    }
+    const Insn cmp = insn(cmp_at);
+    const unsigned limit_reg = cmp.m();
+    if ((cmp.op != Op::cmp_hi && cmp.op != Op::cmp_hs) || cmp.n() != selector || limit_reg == selector) return false;
+
+    // The compiler may load the bound before copying and normalising the selector.
+    for (uint32_t distance = 2; distance <= 8; distance += 2) {
+        const uint32_t pc = cmp_at - distance;
+        const Insn in = insn(pc);
+        if (in.op == Op::mov_imm && in.n() == limit_reg) {
+            const int count = in.simm8() + (cmp.op == Op::cmp_hi ? 1 : 0);
+            const uint32_t table = mova.pc_address(mova_at);
+            if (count < 2 || table < at + 4 || !boot_.mapped(table, width * static_cast<uint32_t>(count))) return false;
+            out = {at, table, {}, width};
+            for (uint32_t i = 0; i < static_cast<uint32_t>(count); ++i) {
+                const uint32_t a = table + width * i;
+                const uint32_t raw = width == 1 ? boot_.u8(a) : boot_.u16(a);
+                const int displacement = unsigned_offset ? static_cast<int>(raw) :
+                    width == 1 ? static_cast<int8_t>(raw) : static_cast<int16_t>(raw);
+                const uint32_t target = at + 4 + static_cast<uint32_t>(displacement);
+                if (!in_image(target) || (target >= table && target < table + width * static_cast<uint32_t>(count))) return false;
+                out.targets.push_back(target);
+            }
+            return true;
+        }
+        if (!in.valid() || (sh4::spec(in.op).flags & sh4::kBranch) || (sh4::gpr_writes(in) & (1u << limit_reg))) return false;
+    }
+    return false;
+}
+
+bool Cfg::resolve_branch_table(uint32_t at, JumpTable& out) const {
+    if (at < boot_.base() + 4) return false;
+    const Insn mask = insn(at - 4), scale = insn(at - 2);
+    const uint32_t table = at + 4;
+    uint32_t count = 0;
+    if (insn(at).n() == 0 && mask.op == Op::and_imm && scale.op == Op::shll2 && scale.n() == 0) {
+        count = mask.imm8() + 1;
+    } else if (build_) {
+        const auto known = std::ranges::find(build_->branch_tables, table, &CodeTableRange::address);
+        if (known != build_->branch_tables.end()) count = known->count;
+    }
+    if (count < 2 || (count & (count - 1)) != 0 || !boot_.mapped(table, count * 4)) return false;
+    out = {at, table, {}, 0};
+    bool branches = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t entry = table + 4 * i;
+        if (insn(entry + 2).op != Op::nop) return false;
+        const Insn first = insn(entry);
+        if (first.op == Op::bra && in_image(first.branch_target(entry))) branches = true;
+        else if (first.op != Op::nop) return false;
+        out.targets.push_back(entry);
+    }
+    return branches;
+}
+
 bool Cfg::resolve_address_table(uint32_t at, JumpTable& out) const {
     if (at < boot_.base() + 8 || insn(at).op != Op::jmp) return false;
     const unsigned reg = insn(at).n();
@@ -203,12 +303,12 @@ bool Cfg::resolve_address_table(uint32_t at, JumpTable& out) const {
         if (back == 4 && (insn(at - 2).op != Op::add_imm || insn(at - 2).n() != 0)) return false;
         const uint32_t pool = lit.pc_address(at - back - 2);
         if (!boot_.mapped(pool, 4)) return false;
-        const uint32_t table = boot_.u32(pool);
+        const uint32_t table = guest_code_address(boot_.u32(pool));
         if (table <= at + 4 || !boot_.mapped(table, 4)) return false;
         out.at = at, out.table = table, out.entry = 4;
         out.targets.clear();
         for (uint32_t e = table; boot_.mapped(e, 4) && out.targets.size() < 256; e += 4) {
-            const uint32_t target = boot_.u32(e);
+            const uint32_t target = guest_code_address(boot_.u32(e));
             if ((target & 1u) || target < at + 4 || target >= table) break;
             out.targets.push_back(target);
         }
@@ -221,6 +321,8 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
     Function f;
     f.start = start;
     f.bound = bound;
+    f.arbitrary_fp_entry = build_ &&
+        (start == build_->interrupt_entry || std::ranges::contains(build_->dynamic_fp_entries, start));
 
     struct Edge {
         uint32_t pc;
@@ -255,14 +357,14 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
         switch (in.op) {
         case Op::mov_l_pc: {
             const uint32_t lit = in.pc_address(pc);
-            if (record) f.literals[lit] = 4;
+            if (record) f.literals[lit] = 4;  // a longword: the larger of the two reads of one address
             if (boot_.mapped(lit, 4)) s.set(n, boot_.u32(lit));
             else if (record) f.bad.push_back(pc);
             break;
         }
         case Op::mov_w_pc: {
             const uint32_t lit = in.pc_address(pc);
-            if (record) f.literals[lit] = 2;
+            if (record) f.literals.try_emplace(lit, 2);  // keeps 4 where a mov.l reads the address too
             if (boot_.mapped(lit, 2)) s.set(n, static_cast<uint32_t>(static_cast<int16_t>(boot_.u16(lit))));
             else if (record) f.bad.push_back(pc);
             break;
@@ -299,6 +401,10 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
             if (n == 15 && st.saved_valid) s.fp = st.saved, s.fp_known = st.saved_known;
             else s.fp = 0, s.fp_known = 0;
             if (record) f.changes_fp_mode = true;
+            break;
+        // A new SR may select the other bank of r0-r7 (SR.RB): nothing known of them survives it.
+        case Op::ldc_sr: case Op::ldc_l_sr:
+            s.forget(0x00FF);
             break;
         case Op::fschg:
             s.fp ^= kFpSz;
@@ -432,7 +538,7 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
             fall(next, after_call(in.branch_target(pc)));
             break;
         case Op::jsr: case Op::bsrf: {
-            const uint32_t target = in.op == Op::jsr ? st.value[in.n()] : pc + 4 + st.value[in.n()];
+            const uint32_t target = in.op == Op::jsr ? guest_code_address(st.value[in.n()]) : pc + 4 + st.value[in.n()];
             if (record) {
                 if (constant(in.n()) && in_image(target)) f.calls[pc] = target;
                 else f.icalls.push_back(pc);
@@ -445,8 +551,8 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
             uint32_t target = in.op == Op::jmp ? st.value[in.n()] : pc + 4 + st.value[in.n()];
             // An uncached (P2) alias of the program's own code: start-up switches to it to set up
             // the cache. It is the same code.
-            const bool uncached = constant(in.n()) && (target >> 29) == 5 && in_image((target & 0x1FFFFFFFu) | 0x80000000u);
-            if (uncached) target = (target & 0x1FFFFFFFu) | 0x80000000u;
+            const bool uncached = (target >> 29) == 5;
+            target = guest_code_address(target);
             JumpTable table;
             if (constant(in.n()) && in_image(target)) {
                 // A compiler branches inside a function with bra, bt and bf;
@@ -461,9 +567,18 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
                     if (record) f.tails[pc] = target;
                     leaves(pc, after, record);
                     const auto [fp, known] = exit_of(target);
+                    if (build_) {
+                        for (const auto& call : build_->jump_returns) {
+                            if (call.jump != pc) continue;
+                            if (record) f.jump_returns[pc] = call.resume;
+                            edge(call.resume, after_call(target));
+                            return;
+                        }
+                    }
                     exits(fp, known, record);
                 }
-            } else if (in.op == Op::braf && !constant(in.n()) && resolve_table(pc, table)) {
+            } else if (in.op == Op::braf && !constant(in.n()) &&
+                       (resolve_table(pc, table) || resolve_indexed_table(pc, table) || resolve_branch_table(pc, table))) {
                 State s = after;
                 s.forget(static_cast<uint16_t>(1u | 1u << insn(pc - 2).m()));
                 for (const uint32_t t : table.targets) edge(t, s);
@@ -499,7 +614,7 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
     // Constants to a fixed point. States only ever lose registers, so this ends.
     std::unordered_map<uint32_t, State> in;
     State entry{};
-    entry.fp = entry_mode_, entry.fp_known = kFpAll;
+    entry.fp = entry_mode_, entry.fp_known = f.arbitrary_fp_entry ? 0 : kFpAll;
     std::vector<Edge> work{{start, entry}}, out;
     while (!work.empty()) {
         const Edge e = work.back();
@@ -538,6 +653,15 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
     std::ranges::sort(f.insns);
     for (const JumpTable& t : f.jtabs) f.movas.erase(t.table);
     std::ranges::sort(f.fp_modes);
+    // An instruction reached in two modes that differ in a bit its meaning depends on (a delay slot
+    // also branched to, after a mode change) has no one meaning: unproven, so the function is
+    // lifted with the mode read at run time rather than in one of the two.
+    for (size_t i = 1; i < f.fp_modes.size(); ++i) {
+        const auto& [pc, mode] = f.fp_modes[i];
+        if (pc == f.fp_modes[i - 1].first && ((mode ^ f.fp_modes[i - 1].second) & fp_needs(insn(pc))))
+            f.fp_unknown.push_back(pc);
+    }
+    f.fp_modes.erase(std::unique(f.fp_modes.begin(), f.fp_modes.end()), f.fp_modes.end());
     for (auto* v : {&f.bad, &f.bad_slots, &f.slot_targets, &f.icalls, &f.itails, &f.fp_unknown, &f.fp_wrong, &f.fp_leaks}) {
         std::ranges::sort(*v);
         v->erase(std::unique(v->begin(), v->end()), v->end());
@@ -584,6 +708,8 @@ void Cfg::claim(const Function& f, std::vector<Kind>& kinds) const {
 
 std::vector<Cfg::Kind> Cfg::claims() const {
     std::vector<Kind> kinds(boot_.image().size(), Kind::Unknown);
+    std::fill(kinds.begin() + (boot_.relocated_end() - boot_.base()),
+              kinds.begin() + (boot_.entry() - boot_.base()), Kind::Unmapped);
     for (const auto& [start, f] : funcs_) claim(f, kinds);
     return kinds;
 }
@@ -717,7 +843,7 @@ bool Cfg::seed_literals() {
     std::vector<uint32_t> candidates;
     for (const auto& [start, f] : funcs_)
         for (const auto& [a, size] : f.literals)
-            if (size == 4 && boot_.mapped(a, 4)) candidates.push_back(boot_.u32(a));
+            if (size == 4 && boot_.mapped(a, 4)) candidates.push_back(guest_code_address(boot_.u32(a)));
     std::ranges::sort(candidates);
     candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
     bool changed = false;
@@ -791,7 +917,7 @@ bool Cfg::seed_data_pointers() {
         bool unclaimed = true;
         for (uint32_t i = 0; i < 4; ++i) unclaimed &= kinds[a + i - base] == Kind::Unknown;
         if (!unclaimed) continue;
-        const uint32_t v = boot_.u32(a);
+        const uint32_t v = guest_code_address(boot_.u32(a));
         if (boundaries.contains(v)) candidates.push_back(v);
     }
     std::ranges::sort(candidates);
@@ -820,7 +946,7 @@ std::string Cfg::trial(uint32_t a) const {
                                 "{} indirect calls, {} indirect jumps, {} jump tables, returns: {}\n",
                                 f.start, f.end, f.bound, f.insns.size(), f.literals.size(), f.calls.size(),
                                 f.tails.size(), f.icalls.size(), f.itails.size(), f.jtabs.size(), f.returns);
-    static constexpr const char* kKinds[] = {"unclaimed", "code", "a literal", "a jump table"};
+    static constexpr const char* kKinds[] = {"unclaimed", "code", "a literal", "a jump table", "unmapped"};
     const auto kind = [&](uint32_t x) { return kKinds[static_cast<size_t>(kinds[x - boot_.base()])]; };
     if (starts_.contains(a)) s += "already a function\n";
     for (const uint32_t x : f.bad) s += std::format("reaches {:08x}: not an instruction, or outside the image\n", x);
@@ -872,6 +998,25 @@ void Cfg::run() {
     tried_.clear();
     rejected_.clear();
     add_start(boot_.entry(), Origin::Entry);
+    if (build_) {
+        // The known-build table's entries must name code in the image: one that doesn't (a typing
+        // slip) would otherwise be dropped without a word, and its function never found.
+        const auto entry = [&](uint32_t a, std::string_view what) {
+            if (!in_image(a)) throw std::runtime_error(std::format("{} {:08x} isn't an instruction's address in the boot file", what, a));
+            add_start(a, Origin::Entry);
+        };
+        if (build_->interrupt_entry) entry(build_->interrupt_entry, "KnownBuild::interrupt_entry");
+        for (const uint32_t a : build_->extra_entries) entry(a, "KnownBuild::extra_entries:");
+        for (const auto& table : build_->callback_tables)
+            for (uint32_t i = 0; i < table.count; ++i) {
+                const uint32_t at = table.address + i * table.stride;
+                if (!boot_.mapped(at, 4))
+                    throw std::runtime_error(std::format("KnownBuild::callback_tables: entry {} of the table at {:08x} ({:08x}) "
+                                                         "is outside the boot file", i, table.address, at));
+                // An entry outside the image (null: an empty slot) isn't code; add_start passes it by.
+                add_start(guest_code_address(boot_.u32(at)), Origin::Entry);
+            }
+    }
     const auto seed = [&] { return seed_literals() || seed_data_pointers() || seed_gaps() || seed_stubs(); };
     for (;;) {
         explore_all();
@@ -934,7 +1079,7 @@ Coverage Cfg::coverage() const {
     c.lo = funcs_.begin()->first;
     size_t last = 0;
     for (size_t i = 0; i < kinds.size(); ++i)
-        if (kinds[i] != Kind::Unknown) last = i + 1;
+        if (kinds[i] != Kind::Unknown && kinds[i] != Kind::Unmapped) last = i + 1;
     c.hi = base + static_cast<uint32_t>((last + 1) & ~size_t(1));
     c.hi = std::min(c.hi, boot_.end());
     c.before = c.lo - base;
@@ -943,7 +1088,10 @@ Coverage Cfg::coverage() const {
     std::vector<uint32_t> references;
     for (const auto& [start, f] : funcs_)
         for (const auto& [a, size] : f.literals)
-            if (size == 4 && boot_.mapped(a, 4) && boot_.mapped(boot_.u32(a))) references.push_back(boot_.u32(a));
+            if (size == 4 && boot_.mapped(a, 4)) {
+                const uint32_t target = guest_code_address(boot_.u32(a));
+                if (boot_.mapped(target)) references.push_back(target);
+            }
     std::ranges::sort(references);
     references.erase(std::unique(references.begin(), references.end()), references.end());
     for (uint32_t a = c.lo; a < c.hi;) {
@@ -951,6 +1099,7 @@ Coverage Cfg::coverage() const {
         if (k == Kind::Code) ++c.code, ++a;
         else if (k == Kind::Literal) ++c.literal, ++a;
         else if (k == Kind::Table) ++c.table, ++a;
+        else if (k == Kind::Unmapped) ++c.unmapped, ++a;
         else {
             uint32_t e = a;
             while (e < c.hi && kinds[e - base] == Kind::Unknown) ++e;
@@ -1006,11 +1155,12 @@ std::string Cfg::summary() const {
                      "{} with the mode unproven, {} in the wrong precision; {} places leave a function in another mode\n",
                      fp.functions, fp.changers, fp.instructions, fp.unknown, fp.wrong, fp.leaks);
     const Coverage c = coverage();
-    const uint64_t extent = c.hi - c.lo;
+    const uint64_t extent = c.hi - c.lo - c.unmapped;
     s += std::format("code extent {:08x}-{:08x} ({} bytes): code {} ({}), literal {}, table {}, padding {}, "
                      "data {} in {} runs ({} references), dead {}, unknown {} ({})\n",
                      c.lo, c.hi, extent, c.code, percent(c.code, extent, 2), c.literal, c.table, c.padding, c.data,
                      c.data_runs, c.data_references, c.dead, c.unknown, percent(c.unknown, extent, 2));
+    if (c.unmapped) s += std::format("{} unmapped bytes between image segments\n", c.unmapped);
     s += std::format("outside it: {} bytes before, {} after (not classified)\n", c.before, c.after);
     return s;
 }

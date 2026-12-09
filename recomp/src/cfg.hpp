@@ -44,12 +44,13 @@
 // there. A branch whose target is a delay slot is recorded, not followed
 // silently.
 //
-// Jump tables: the one form recognised so far is the Hitachi compiler's
+// One bounded Hitachi switch has this shape:
 //     mov #N,r1 ; cmp/hs r1,r0 ; bf L ; bra default ; <slot>
 //       (or: bt default; or: bf L ; mov.l D,r0 ; jmp @r0 ; <slot>)
 //  L: shll r0 ; mov r0,r1 ; mova table,r0 ; mov.w @(r0,r1),r0 ; braf r0 ; <slot>
-// with N word offsets from the braf's PC + 4. Its size is proven by the
-// bound check. Any other indirect jump is recorded as unresolved.
+// The bound gives N word offsets from the braf's PC + 4. Other recognised
+// forms use a separate index register, byte offsets, or absolute addresses.
+// Jumps whose targets cannot be established are recorded as unresolved.
 #pragma once
 
 #include <cstdint>
@@ -68,7 +69,7 @@ struct JumpTable {
     uint32_t at = 0;                // the braf (or jmp)
     uint32_t table = 0;             // table address
     std::vector<uint32_t> targets;  // in index order
-    uint32_t entry = 2;             // bytes an entry: 2 (the compiler's braf offsets) or 4 (absolute addresses, jmp)
+    uint32_t entry = 2;             // data bytes per entry, zero for an executable branch table
     uint32_t end() const { return table + entry * static_cast<uint32_t>(targets.size()); }
 };
 
@@ -90,6 +91,7 @@ struct Function {
     uint32_t bound = 0;             // next known start (or the image's end) when explored
     uint32_t end = 0;               // one past the highest reachable instruction
     Origin origin = Origin::Call;
+    bool arbitrary_fp_entry = false;  // FPSCR is inherited from the interrupted code or caller
     std::vector<uint32_t> insns;    // reachable instruction addresses, sorted (delay slots included)
     std::set<uint32_t> slots;       // those that are delay slots
     std::set<uint32_t> leaders;     // basic-block starts
@@ -97,6 +99,7 @@ struct Function {
     std::set<uint32_t> movas;       // addresses `mova` takes that aren't jump tables
     std::map<uint32_t, uint32_t> calls;     // call site -> target (bsr, or jsr/bsrf with a constant operand)
     std::map<uint32_t, uint32_t> tails;     // branch or jump site -> target in another function
+    std::map<uint32_t, uint32_t> jump_returns; // jump site -> in-function resume address from manually prepared PR
     uint32_t falls_into = 0;        // next function that execution runs into, if any
     std::vector<uint32_t> icalls;   // jsr/bsrf through a register that isn't constant: indirect calls
     std::vector<uint32_t> itails;   // jmp/braf likewise: indirect tail calls, or a jump table not recognised
@@ -144,6 +147,7 @@ struct Coverage {
     uint64_t code = 0, literal = 0, table = 0, padding = 0, data = 0, dead = 0, unknown = 0;
     uint64_t data_runs = 0, data_references = 0;  // runs counted as data, and the addresses pointing into them
     uint64_t before = 0, after = 0;  // image bytes outside [lo, hi): not classified
+    uint64_t unmapped = 0;  // address space between loaded image segments
     std::vector<std::pair<uint32_t, uint32_t>> unknown_spans;  // [lo, hi)
 };
 
@@ -185,7 +189,7 @@ public:
     Function explore(uint32_t start, uint32_t bound) const;
 
 private:
-    enum class Kind : uint8_t { Unknown, Code, Literal, Table };
+    enum class Kind : uint8_t { Unknown, Code, Literal, Table, Unmapped };
 
     bool in_image(uint32_t a) const { return boot_.mapped(a, 2) && !(a & 1); }
     uint32_t bound_of(uint32_t start) const;
@@ -213,12 +217,15 @@ private:
     bool seed_data_pointers();
     void find_suspects();
     bool resolve_table(uint32_t at, JumpTable& out) const;
+    bool resolve_indexed_table(uint32_t at, JumpTable& out) const;
+    bool resolve_branch_table(uint32_t at, JumpTable& out) const;
     // A table of absolute addresses jumped through: mov.l Ltab,rT; mov.l @(r0,rT),rT; [one
     // instruction]; jmp @rT, its entries pointing just after the jmp, before the table (the C
     // library's unrolled copies, entered part-way: Duff's device).
     bool resolve_address_table(uint32_t at, JumpTable& out) const;
 
     const BootFile& boot_;
+    const KnownBuild* build_;
     uint8_t entry_mode_ = 0;             // FPSCR.PR, SZ, FR every function is entered with
     // Each function's exit mode, as explore found it last (start -> bits, known bits): callers go on
     // in it after a direct call. Settled by run(), to a fixed point.

@@ -16,6 +16,7 @@
 # (without SVE/LSE), so an ARM build runner's extensions cannot hide a bad
 # CPU target in the player's compile or the C++ libraries built at link time.
 set -eu
+[ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: tools/player-kit/smoke-linux.sh <download.tar.gz> [oldest glibc]" >&2; exit 2; }
 tarball=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 floor=${2:-2.35}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -29,8 +30,10 @@ set -- "$scratch"/unpacked/*
 [ $# -eq 1 ] && [ -d "$1" ] || fail "the download should hold one folder"
 top=$1
 kit="$top/kit"
-title=$(sed -n 's/^title=//p' "$kit/game.txt")
-exe=$(sed -n 's/^exe=//p' "$kit/game.txt")
+# game.txt as the launcher reads it (kit_text.hpp): spaces around '=', a later line wins.
+setting() { tr -d '\r' < "$kit/game.txt" | sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" | tail -n 1; }
+title=$(setting title)
+exe=$(setting exe)
 [ -n "$title" ] && [ -n "$exe" ] || fail "kit/game.txt has no title or exe"
 case $exe in *.exe) fail "game.txt's exe is $exe: no .exe on Linux" ;; esac
 grep -qx 'compiler=toolchain/zig/zig' "$kit/game.txt" && grep -qx 'compiler_args=c++' "$kit/game.txt" || fail "game.txt doesn't name zig as the compiler"
@@ -56,7 +59,9 @@ echo "layout: ok ($(wc -l < "$kit/files.txt") files)"
 # zig, with a cache of its own, as on a player's computer the first time.
 export ZIG_GLOBAL_CACHE_DIR="$scratch/zig-cache" ZIG_LOCAL_CACHE_DIR="$scratch/zig-cache"
 zig="$kit/toolchain/zig/zig"
-"$zig" c++ --version | head -1
+# (Not piped straight into head: a zig that doesn't run would pass unnoticed.)
+zig_version=$("$zig" c++ --version) || fail "the bundled zig doesn't run"
+printf '%s\n' "$zig_version" | head -1
 
 # build-flags.txt as the launcher reads it (build.cpp): `name = value`, $kit the kit.
 flag() { sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$kit/build-flags.txt" | sed "s|\\\$kit|$kit|g"; }
@@ -100,7 +105,8 @@ cd "$scratch"
 "$zig" c++ $cxxflags $native -c hello.cpp -o hello.o
 # shellcheck disable=SC2086
 "$zig" c++ $ldflags -o hello hello.o $libs
-[ "$(./hello)" = "hello 48 odd" ] || fail "the compiled program said: $(./hello)"
+said=$(./hello) || fail "the compiled program failed (exit $?): $said"
+[ "$said" = "hello 48 odd" ] || fail "the compiled program said: $said"
 echo "compile, link and run: ok"
 
 # The kit's library with empty function tables: the launcher's link. Run
@@ -158,9 +164,13 @@ echo "recompiler: ok"
 
 # Nothing newer than the oldest glibc, and only the system's own libraries.
 for f in "$top/Play $title" "$kit/qilin" "$scratch/$exe"; do
-    newest=$(objdump -T "$f" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+    # Each tool's own failure stops the test: piped, an unreadable program would pass as needing nothing.
+    symbols=$(objdump -T "$f") || fail "objdump can't read $(basename "$f")"
+    newest=$(printf '%s\n' "$symbols" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+    [ -n "$newest" ] || fail "$(basename "$f") names no glibc version"
+    dynamic=$(readelf -d "$f") || fail "readelf can't read $(basename "$f")"
     [ "$(printf '%s\n%s\n' "$newest" "$floor" | sort -V | tail -1)" = "$floor" ] || fail "$(basename "$f") needs glibc $newest (newer than $floor)"
-    needed=$(readelf -d "$f" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')
+    needed=$(printf '%s\n' "$dynamic" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')
     for n in $needed; do
         case $n in
         libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*) ;;

@@ -65,12 +65,13 @@ public:
     // idle: wait loops' heads (KnownBuild::idle), where the poll for interrupts waits for one.
     // frame_steps: ftrc instructions lifted as rt::frame_step (KnownBuild::frame_steps).
     explicit Lifter(const Cfg& cfg, uint32_t setjmp = 0, std::span<const uint32_t> idle = {},
-                    std::span<const uint32_t> frame_steps = {});
+                    std::span<const uint32_t> frame_steps = {}, bool variable_fp_bank = false);
     LiftResult lift(const Function& f) const;
 
 private:
     const Cfg& cfg_;
     uint32_t setjmp_ = 0;
+    bool variable_fp_bank_ = false;
     std::set<uint32_t> idle_;
     std::map<uint32_t, unsigned> frame_steps_;  // address: its index
     // Words some code takes the address of with mova: a literal there may be written (hand-written

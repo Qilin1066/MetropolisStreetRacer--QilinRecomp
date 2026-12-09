@@ -187,8 +187,22 @@ std::expected<Process, std::string> Process::start(const Command& command) {
                         cwd.empty() ? nullptr : cwd.c_str(), &si.StartupInfo, &pi))
         return std::unexpected("can't start " + narrow(command.exe.filename().wstring()) + ": " + system_message(GetLastError()));
     if (command.build_tool) {
-        if (const HANDLE job = build_job()) AssignProcessToJobObject(job, pi.hProcess);
-        ResumeThread(pi.hThread);
+        // Started suspended: a tool that isn't in the build's job would outlive
+        // the launcher (and Stop), and one never resumed would be waited for
+        // forever, so either ends it here with the reason.
+        const HANDLE job = build_job();
+        const char* step = !job ? "can't make the build's job object"
+                           : !AssignProcessToJobObject(job, pi.hProcess) ? "can't put it in the build's job object"
+                           : ResumeThread(pi.hThread) == static_cast<DWORD>(-1) ? "can't resume it"
+                                                                                 : nullptr;
+        if (step) {
+            const DWORD error = GetLastError();
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return std::unexpected("can't start " + narrow(command.exe.filename().wstring()) + " (" + step + "): " + system_message(error));
+        }
     }
     CloseHandle(pi.hThread);
     return Process(pi.hProcess);

@@ -156,7 +156,7 @@ target_link_libraries(qilin_core PUBLIC qilin_disc PRIVATE qilin_warnings)
 qilin_tool(qilin_core)
 
 add_executable(qilin recomp/src/main.cpp)
-target_link_libraries(qilin PRIVATE qilin_core qilin_warnings)
+target_link_libraries(qilin PRIVATE qilin_core qilin_file_store qilin_warnings)
 qilin_tool(qilin)
 target_compile_definitions(qilin PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
 
@@ -612,6 +612,10 @@ endif()
 # memory accesses checked.
 set(QILIN_GEN_DIR "" CACHE PATH "qilin lift output directory")
 if(QILIN_GEN_DIR)
+    # The game's lift first: without it the build would only fail at the link, on every function.
+    if(NOT EXISTS "${QILIN_GEN_DIR}/table.cpp")
+        message(FATAL_ERROR "${QILIN_GEN_DIR} has no lifted game: run qilin lift <disc>/MSR.BIN --out ${QILIN_GEN_DIR}")
+    endif()
     file(GLOB QILIN_GEN_SOURCES CONFIGURE_DEPENDS "${QILIN_GEN_DIR}/*.cpp")
     add_library(qilin_gen_checked STATIC ${QILIN_GEN_SOURCES} recomp/runtime/dispatch.cpp recomp/runtime/system.cpp)
     target_include_directories(qilin_gen_checked PUBLIC "${QILIN_GEN_DIR}")
@@ -655,6 +659,9 @@ if(QILIN_GEN_DIR)
         # stop, or loop for ever), and the code after such a call is still emitted.
         target_compile_options(msr PRIVATE /wd4702)
     endif()
+elseif(QILIN_WATCH)
+    # (Otherwise the option would be accepted and do nothing: it watches the lifted game.)
+    message(FATAL_ERROR "QILIN_WATCH watches the lifted game's stores: configure it with QILIN_GEN_DIR")
 endif()
 
 # ---- Tests (no game files needed) ----
@@ -665,6 +672,10 @@ target_include_directories(qilin_tests PRIVATE dreamcast/src)
 target_compile_definitions(qilin_tests PRIVATE QILIN_TEST_FRAME_RATE)
 qilin_tool(qilin_tests)
 add_test(NAME qilin_tests COMMAND qilin_tests)
+# The port's own hardware, alone (msr/tests/port_test.cpp): the real-time clock's registers.
+add_executable(msr_port_test msr/tests/port_test.cpp recomp/runtime/dispatch.cpp recomp/runtime/system.cpp recomp/runtime/bus.cpp)
+target_link_libraries(msr_port_test PRIVATE qilin_runtime qilin_platform msr_port qilin_warnings)
+add_test(NAME msr_port_test COMMAND msr_port_test)
 
 # Lifted code, run, with no game files: small SH-4 and ARM programs written for the purpose
 # (recomp/tests/lift_programs.hpp) are lifted by this build's qilin at build time, compiled as

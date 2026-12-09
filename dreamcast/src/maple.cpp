@@ -193,13 +193,17 @@ void load_card() {
     std::string bytes;
     bool missing = false;
     if (qilin::host::read_file(g_card_file, bytes, &missing, g_card.size())) {
-        if (bytes.size() != g_card.size()) rt::fatal("the memory card has the wrong size");
+        if (bytes.size() != g_card.size())
+            rt::fatal("the memory card %s is %zu bytes, not %zu: it has been left unchanged", qilin::utf8_path(g_card_file).c_str(),
+                      bytes.size(), g_card.size());
         std::memcpy(g_card.data(), bytes.data(), bytes.size());
     } else if (missing) {
         format_card();
         std::string error;
-        if (!save_card(error)) rt::fatal("cannot create the memory card: %s", error.c_str());
-    } else rt::fatal("cannot read the existing memory card; it has been left unchanged");
+        if (!save_card(error)) rt::fatal("cannot create the memory card %s: %s", qilin::utf8_path(g_card_file).c_str(), error.c_str());
+    } else {
+        rt::fatal("cannot read the existing memory card %s; it has been left unchanged", qilin::utf8_path(g_card_file).c_str());
+    }
 }
 
 void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
@@ -264,6 +268,10 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
         if (block >= kBlocks || part != 0 || words != 2) throw rt::Stop{rt::Stop::Unsupported, 0, location};
         uint32_t data[2 + kBlockBytes / 4] = {kStorage, location};
         std::memcpy(data + 2, g_card.data() + block * kBlockBytes, kBlockBytes);
+        // A VMU writes each part of a block as it arrives (write done only reports how it
+        // went): a read before write done sees the parts written so far.
+        if (g_pending_write.phases && g_pending_write.block == block)
+            std::memcpy(data + 2, g_pending_write.data.data(), g_pending_write.phases * (kBlockBytes / kWriteParts));
         reply(to, kDataReply, sender, me, data, 2 + kBlockBytes / 4);
         return;
     }

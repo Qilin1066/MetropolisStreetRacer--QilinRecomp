@@ -361,7 +361,8 @@ void render(size_t samples, uint64_t skipped) {
                         total_level((reg(base + 0x28) >> 8) & 0xFFu);
         const Voice voice{&c, reg(base + 8), reg(base + 12), (reg(base) & 0x200u) != 0,
                           (1024u + (pitch & 0x3FFu)) << (oct + 8), l * g, r * g};
-        if (c.format <= 1 && voice.left == 0.0f && voice.right == 0.0f) {
+        // A silent voice (ADPCM too: its skip decodes as the mix would, whole loop turns left out) isn't mixed.
+        if (c.format <= 2 && voice.left == 0.0f && voice.right == 0.0f) {
             skip_channel(c, voice.lsa, voice.lea, voice.loop, voice.step, skipped + samples);
             continue;
         }
@@ -427,9 +428,8 @@ void wav_header() {
     uint8_t h[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0,
                      0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0};
     le32(h + 4, 36 + g_wav_bytes), le32(h + 24, kRate), le32(h + 28, kRate * 4), le32(h + 40, g_wav_bytes);
-    std::fseek(g_wav, 0, SEEK_SET);
-    std::fwrite(h, 1, sizeof h, g_wav);
-    std::fseek(g_wav, 0, SEEK_END);
+    if (std::fseek(g_wav, 0, SEEK_SET) != 0 || std::fwrite(h, 1, sizeof h, g_wav) != sizeof h || std::fseek(g_wav, 0, SEEK_END) != 0)
+        rt::fatal("QILIN_WAV: cannot write the file's header (disc full?)");
 }
 
 }  // namespace
@@ -470,13 +470,9 @@ void take_samples(std::vector<int16_t>& block) {
     g_out.clear();
 }
 
-uint32_t position(unsigned channel) {
-    sync();
-    return g_ch[channel & 63u].index;
-}
+uint32_t position(unsigned channel) { return g_ch[channel & 63u].index; }
 
 bool finished(unsigned channel) {
-    sync();
     return g_ch[channel & 63u].on && g_ch[channel & 63u].ended;
 }
 
@@ -603,10 +599,16 @@ void start() {
             if (block.empty()) continue;
             if (g_device) g_device->push(block.data(), block.size() / 2, kRate);
             if (g_wav) {
-                std::fwrite(block.data(), 2, block.size(), g_wav);
-                g_wav_bytes += static_cast<uint32_t>(block.size() * 2);
+                // A WAV's sizes are 32-bit: about 6.7 hours at 44.1 kHz stereo. Past that the header
+                // would wrap and mislabel the file, so the recording stops there, as does a failed write.
+                const uint64_t bytes = uint64_t{block.size()} * 2;
+                if (g_wav_bytes + bytes > 0xFFFFFFFFull - 36)
+                    rt::fatal("QILIN_WAV: the recording reached the WAV format's 4 GB limit");
+                if (std::fwrite(block.data(), 2, block.size(), g_wav) != block.size())
+                    rt::fatal("QILIN_WAV: cannot write the sound (disc full?)");
+                g_wav_bytes += static_cast<uint32_t>(bytes);
                 wav_header();
-                std::fflush(g_wav);
+                if (std::fflush(g_wav) != 0) rt::fatal("QILIN_WAV: cannot write the sound (disc full?)");
             }
         }
     }).detach();

@@ -165,7 +165,7 @@ Prove the decoders agree with GNU objdump: mnemonic and every operand, and a wor
 | `host/` | The SDL3 window, Vulkan, audio and pads, SMAA and FSR 1, with tests |
 | `msr/src/` | The `msr` program and this game's port: SH-4 control registers, boot ROM calls, disc drive, clock, sound CPU, launcher replacement, intro movie, ROM font |
 | `tools/player-kit/` | The downloads: the players' launcher (`launcher/`, Toy Commander--QilinRecomp's, copied unchanged), the packaging scripts, their checks and the README templates |
-| `tools/check/` | The SH-4 and ARM decoder checks against GNU objdump |
+| `tools/check/` | The SH-4 and ARM decoder checks against GNU objdump (`verify_decoder.py`, `verify_arm.py`), and the sanitizer job's leak suppressions (`lsan.supp`) |
 | `tools/difftest/` | The differential test: lifted code against the original under QEMU |
 | `tools/` | Shader, SMAA, FSR and ROM-font generators (`build_shaders.py`, `smaa_spirv.sh`, `fsr_spirv.sh`, `make_romfont.py`) |
 | `docs/` | Roadmap and design targets, disc and boot analysis, recompiler core, runtime, sound, prior art |

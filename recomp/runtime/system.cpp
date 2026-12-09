@@ -118,6 +118,7 @@ bool return_address(uint32_t v) {
     if (v & 1u || g_function_count == 0 || v < g_functions[0].addr + 4 || v > g_functions[g_function_count - 1].addr + 0x1000u)
         return false;
     if (function_containing(v - 4) != function_containing(v)) return false;
+    if (!in_ram(v - 4) || ((v - 4) & 0x00FFFFFFu) > 0x00FFFFFEu) return false;  // past RAM's end: no code to read
     uint16_t w;
     std::memcpy(&w, g_mem + (v - 4), 2);
     return (w & 0xF0FFu) == 0x400Bu || (w & 0xF000u) == 0xB000u || (w & 0xF0FFu) == 0x0003u;

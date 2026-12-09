@@ -1,6 +1,7 @@
 // Vulkan 1.3 device setup (vulkan.hpp).
 #include "qilin/host/vulkan.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -70,6 +71,7 @@ void check(VkResult r, const char* what) {
     if (r == VK_SUCCESS) return;
     // What a player can do about the commonest: a driver that stopped is the driver's (or the
     // GPU's) failure, not something a restart of this program alone prevents next time.
+    // (From Mario Kart: Double Dash!!'s host.)
     const char* hint = r == VK_ERROR_DEVICE_LOST
                            ? ": the graphics driver stopped or reset the GPU (a driver crash or timeout, the GPU removed, or "
                              "the PC woken from sleep with a driver that loses its devices). Start the game again; if it "
@@ -84,9 +86,12 @@ namespace {
 
 bool has_extension(VkPhysicalDevice pd, const char* name) {
     uint32_t n = 0;
-    vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, nullptr);
+    check(vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, nullptr), "vkEnumerateDeviceExtensionProperties");
     std::vector<VkExtensionProperties> ext(n);
-    vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, ext.data());
+    // (VK_INCOMPLETE: fewer than first said, the list as far as it goes.)
+    if (const VkResult r = vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, ext.data()); r != VK_INCOMPLETE)
+        check(r, "vkEnumerateDeviceExtensionProperties");
+    ext.resize(std::min<size_t>(n, ext.size()));
     for (const auto& e : ext)
         if (std::strcmp(e.extensionName, name) == 0) return true;
     return false;
@@ -131,10 +136,11 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     std::vector<VkExtensionProperties> offered;
     {
         uint32_t n = 0;
-        vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+        check(vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr), "vkEnumerateInstanceExtensionProperties");
         offered.resize(n);
-        vkEnumerateInstanceExtensionProperties(nullptr, &n, offered.data());
-        offered.resize(n);
+        if (const VkResult r = vkEnumerateInstanceExtensionProperties(nullptr, &n, offered.data()); r != VK_INCOMPLETE)
+            check(r, "vkEnumerateInstanceExtensionProperties");
+        offered.resize(std::min<size_t>(n, offered.size()));
     }
     const auto offers = [&](const char* name) {
         for (const auto& e : offered)
@@ -149,7 +155,7 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     // it's only listed if asked for. MoltenVK on its own (the macOS
     // download's app, which carries its dylib and no loader; iOS, where
     // it's linked in) may not offer the loader's extension: asked for only
-    // if offered (as Toy Commander's).
+    // if offered.
     if (offers(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
         ext.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
         ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
@@ -170,9 +176,11 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     // The first device with 1.3, the features, a queue for graphics (and the
     // surface), preferring a discrete GPU, then an integrated one.
     uint32_t n = 0;
-    vkEnumeratePhysicalDevices(g.instance, &n, nullptr);
+    check(vkEnumeratePhysicalDevices(g.instance, &n, nullptr), "vkEnumeratePhysicalDevices");
     std::vector<VkPhysicalDevice> devices(n);
-    vkEnumeratePhysicalDevices(g.instance, &n, devices.data());
+    if (const VkResult r = vkEnumeratePhysicalDevices(g.instance, &n, devices.data()); r != VK_INCOMPLETE)
+        check(r, "vkEnumeratePhysicalDevices");
+    devices.resize(std::min<size_t>(n, devices.size()));
     std::string rejected;
     int best_score = -1;
     for (VkPhysicalDevice pd : devices) {
@@ -206,8 +214,9 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         int family = -1;
         for (uint32_t i = 0; i < qn && family < 0; ++i) {
             if (!(qs[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) continue;
-            VkBool32 present = VK_TRUE;
-            if (surface) vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, surface, &present);
+            // A family the query fails for (a lost surface, a driver's error) can't be shown to.
+            VkBool32 present = surface ? VK_FALSE : VK_TRUE;
+            if (surface && vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, surface, &present) != VK_SUCCESS) present = VK_FALSE;
             if (present) family = static_cast<int>(i);
         }
         if (family < 0) {
@@ -352,7 +361,7 @@ void Gpu::destroy() {
 uint32_t Gpu::memory_type(uint32_t bits, VkMemoryPropertyFlags want) const {
     for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
         if ((bits & (1u << i)) && (memory.memoryTypes[i].propertyFlags & want) == want) return i;
-    die("Vulkan: no memory type with properties %#x", static_cast<unsigned>(want));
+    die("Vulkan: no memory type with properties %#x among the allowed types (mask %#x)", static_cast<unsigned>(want), bits);
 }
 
 Buffer Buffer::host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags preferred) {
