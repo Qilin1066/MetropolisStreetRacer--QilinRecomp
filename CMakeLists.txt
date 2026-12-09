@@ -14,6 +14,10 @@ endif()
 # The single source of the version number (see CHANGELOG.md for the scheme).
 project(MetropolisStreetRacerQilinRecomp VERSION 0.11.6 LANGUAGES C CXX)  # C: SDL3 and volk
 
+# The runtime's fatal messages start with the game's short name, in every target that
+# compiles it.
+set_property(SOURCE recomp/runtime/system.cpp APPEND PROPERTY COMPILE_DEFINITIONS [[QILIN_APP="msr"]])
+
 # ---- Language: C++23 everywhere (recompiler, runtime, generated code) ----
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -134,7 +138,9 @@ foreach(library IN LISTS QILIN_CHDR_LIBRARIES)
 endforeach()
 
 # ---- Disc image, IP.BIN and boot-file loaders: runtime code too (no std::format) ----
-add_library(qilin_disc STATIC recomp/src/gdrom.cpp recomp/src/bootfile.cpp recomp/src/sha256.cpp)
+# msr/recomp/known_builds.cpp: the game's own builds and disc, the one part that isn't shared.
+add_library(qilin_disc STATIC recomp/src/gdrom.cpp recomp/src/bootfile.cpp recomp/src/sha256.cpp
+    msr/recomp/known_builds.cpp)
 target_include_directories(qilin_disc PUBLIC recomp/src recomp/runtime)  # recomp/runtime: path.hpp, command_line.hpp
 target_link_libraries(qilin_disc PRIVATE chdr-static qilin_warnings)
 if(WIN32)
@@ -208,6 +214,12 @@ add_executable(dreamcast_clock_test dreamcast/tests/clock_test.cpp dreamcast/src
 target_include_directories(dreamcast_clock_test PRIVATE dreamcast/src)
 target_link_libraries(dreamcast_clock_test PRIVATE qilin_warnings Threads::Threads)
 add_test(NAME dreamcast_clock_test COMMAND dreamcast_clock_test)
+
+# HUD placement on wide screens (dreamcast/src/hud.cpp): no Vulkan, no game.
+add_executable(dreamcast_hud_test dreamcast/tests/hud_test.cpp dreamcast/src/hud.cpp)
+target_include_directories(dreamcast_hud_test PRIVATE dreamcast/src)
+target_link_libraries(dreamcast_hud_test PRIVATE qilin_warnings)
+add_test(NAME dreamcast_hud_test COMMAND dreamcast_hud_test)
 set_tests_properties(dreamcast_clock_test PROPERTIES TIMEOUT 20)
 
 # ---- The host platform: window, input and audio (SDL3), Vulkan ----
@@ -345,7 +357,7 @@ if(QILIN_HOST)
     # step): the PowerVR2 and system bus registers, video memory, the tile accelerator, the
     # renderer, the SH-4's timer and DMA units, guest time, interrupts, the Maple bus, the
     # sound chip's channels and flash memory. Built without the game, so CI compiles it.
-    add_library(dreamcast_hw STATIC dreamcast/src/pvr.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp
+    add_library(dreamcast_hw STATIC dreamcast/src/pvr.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp dreamcast/src/hud.cpp
         dreamcast/src/video.cpp dreamcast/src/frame_tools.cpp dreamcast/src/maple.cpp dreamcast/src/sh4.cpp dreamcast/src/clock.cpp dreamcast/src/ta.cpp
         dreamcast/src/interrupts.cpp dreamcast/src/interrupt_clock.cpp dreamcast/src/sound.cpp dreamcast/src/flash.cpp dreamcast/src/aica.cpp)
     target_include_directories(dreamcast_hw PUBLIC dreamcast/src)
@@ -385,7 +397,7 @@ if(QILIN_HOST)
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/host/tests/portable_paths_test.cmake")
     endif()
     # The tile accelerator, texture decoder and renderer, without the game.
-    add_executable(dreamcast_render_test dreamcast/tests/render_test.cpp dreamcast/src/ta.cpp dreamcast/src/pvr.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp)
+    add_executable(dreamcast_render_test dreamcast/tests/render_test.cpp dreamcast/src/ta.cpp dreamcast/src/pvr.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp dreamcast/src/hud.cpp)
     target_include_directories(dreamcast_render_test PRIVATE dreamcast/src recomp/runtime)
     target_link_libraries(dreamcast_render_test PRIVATE qilin_host qilin_file_store qilin_platform qilin_warnings)
     add_test(NAME dreamcast_render_test COMMAND dreamcast_render_test)

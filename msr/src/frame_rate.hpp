@@ -13,7 +13,7 @@ struct Context;
 namespace msr {
 
 // Registers the natives for MSR.BIN's 0x8C02D0D0 and 0x8C02D0E6, the game's two frame-rate
-// setters (recomp/src/bootfile.cpp lists them as replaced), and the wrappers of its physics:
+// setters (msr/recomp/known_builds.cpp lists them as replaced), and the wrappers of its physics:
 // the race's world step, a car's step and a car's update (0x8C03BAD4, 0x8C03C14E, 0x8C0AB7B8,
 // wrapped).
 void install_frame_rate();

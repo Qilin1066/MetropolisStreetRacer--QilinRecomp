@@ -9,9 +9,8 @@
 // this port knows without it), 3 when it can be read but isn't (the message
 // names what it is and what's needed), 2 when it can't be read at all. The
 // message is a plain sentence for the player. Here: the disc's file system
-// holds the game's program (MSR.BIN, which is what is lifted: the boot file
-// is a launcher the port replaces), whose SHA-256 names the build
-// (bootfile.cpp's known builds). IP.BIN says what the disc claims to be.
+// holds a boot program with a supported SHA-256.
+// (the game's known_builds.cpp). IP.BIN says what the disc claims to be.
 // Nothing is written.
 #pragma once
 
@@ -27,14 +26,14 @@ namespace qilin {
 // product number and version IP.BIN gives, and the program on it that is
 // lifted, with that file's SHA-256.
 struct SupportedDisc {
-    std::string_view title;    // "Metropolis Street Racer (USA)"
-    std::string_view product;  // "MK-51012"
+    std::string_view title;    // "Some Game (USA)"
+    std::string_view product;  // "MK-00000"
     std::string_view version;  // "V1.010"
-    std::string_view program;  // "MSR.BIN": its path on the disc
+    std::string_view program;  // "1ST_READ.BIN": its path on the disc
     std::string_view sha256;
 };
 
-// What this port supports (from bootfile.cpp's known builds).
+// What this port supports (the game's known_builds.cpp).
 std::span<const SupportedDisc> supported_discs();
 
 struct Identity {

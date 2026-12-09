@@ -1,0 +1,77 @@
+// Metropolis Street Racer: the builds the recompiler knows (recomp/src/bootfile.hpp) and the
+// disc `qilin identify` accepts (recomp/src/identify.hpp). The shared
+// recompiler is the same in each port; this file is the game's own.
+#include <array>
+#include <cstdint>
+#include <span>
+
+#include "bootfile.hpp"
+#include "identify.hpp"
+
+namespace qilin {
+
+namespace {
+
+// MSR.BIN's start-a-program (0x8C02F68A): the launcher is replaced natively, and with it the
+// library that hands over to it (msr/src/launcher.cpp; docs/disc-and-boot-analysis.md). Shinobi's
+// settings queries, the language (0x8C1304BC) and the sound mode (0x8C13043E, set 0x8C130408):
+// answered from msr.ini (msr/src/console.cpp). The game's two frame-rate setters, a picture every
+// vertical blank (0x8C02D0D0) and every second one (0x8C02D0E6), and the task that counts its
+// pictures and seconds (0x8C098278): msr/src/frame_rate.cpp.
+constexpr uint32_t kMsrReplaced[] = {0x8C02D0D0u, 0x8C02D0E6u, 0x8C02F68Au, 0x8C098278u, 0x8C130408u, 0x8C13043Eu, 0x8C1304BCu};
+// Wait loops: 0x8C12B980, in 0x8C12B8DE, waits for a bit of 0x8C5BE3FC to clear, calling entry 7 of
+// the libraries' table at 0x8C5C35D4 (an rts) each time round; only an interrupt's handler clears
+// it. The menus spend their time there (docs/runtime.md, "Waiting").
+constexpr uint32_t kMsrIdle[] = {0x8C12B980u};
+// The race clock's step, in 0x8C07E0A8: its milliseconds a picture (up, 0x8C07E0D2) and a
+// countdown's (down, 0x8C07E108), each trunc(1000 / (pictures a second / 0x8C4B1DB2's halfword)).
+constexpr uint32_t kMsrFrameSteps[] = {0x8C07E0D2u, 0x8C07E108u};
+// Kept at the game's own frame rate when the port draws more pictures (msr/src/frame_rate.cpp;
+// docs/runtime.md, "Frame rate"): the game's task runner (0x8C02CBBC, once a picture), which moves
+// a timeline of the game's pictures on; the race's world step (0x8C03BAD4, a task: every car's
+// step, their collisions, velocities from how far they moved), once for each of the game's
+// pictures due, the pictures between interpolated; a car's step in it (0x8C03C14E, r4 the car),
+// whose cars are the ones interpolated; the task after it that works out the cars' wheel and
+// corner positions from their poses (0x8C03DCBC), once after each world step, on the poses it
+// left; the race's presentation (0x8C074204: its title, the camera's sweep, the countdown), which
+// counts pictures; the scenery's tasks, each stepped once a picture (below); the race's setup
+// (0x8C03B3E2, a task: the cars put on the grid and settled) and a car's update (0x8C0AB7B8),
+// which that setup calls on its own, at the game's rate throughout. The scenery: ANIM_TEXT,
+// BIRDS, BOAT, CHOPPER, CONES, FLAGS, FOGSETUP, PARTICLE, PLANE, RAINDROPS, SEAGULL, SPARKS,
+// SPRAY, STOPZONES, TRAFFIC, TRAIN and LANDSCAPE, the race's tasks (by the names in its task
+// table) that read none of the game's timing. Drawn between their steps: the seagulls' drawing
+// (0x8C04D834), from the seconds; the intro camera's callback (0x8C074532); the raindrops' drawing
+// (0x8C04C5A8), whose camera latch moves a step at a time; the birds' drawing (0x8C03EC14), their
+// wings between frames; the camera's drawing (0x8C01CC20), whose easing is a picture's; the cars'
+// lights' fade (0x8C036310), which the cars' drawing calls every picture.
+constexpr uint32_t kMsrWrapped[] = {
+    0x8C02CBBCu, 0x8C03B3E2u, 0x8C03BAD4u, 0x8C03C14Eu, 0x8C03DCBCu, 0x8C03E6F8u, 0x8C03ECDCu,
+    0x8C03F818u, 0x8C03FF9Cu, 0x8C041A90u, 0x8C04334Au, 0x8C04597Eu, 0x8C04AAF2u, 0x8C04B660u,
+    0x8C04C7BCu, 0x8C04DA68u, 0x8C04E8F4u, 0x8C04EBFEu, 0x8C050D18u, 0x8C0511E6u, 0x8C0516CCu,
+    0x8C074204u, 0x8C07660Cu, 0x8C0AB7B8u,
+    0x8C04D834u, 0x8C074532u, 0x8C04C5A8u, 0x8C03EC14u, 0x8C01CC20u, 0x8C036310u};
+
+// The North American disc, MK-51012 V1.010, dated 2000-11-30. Hashes
+// recorded from the Redump image in v0.3.0; docs/disc-and-boot-analysis.md
+// has what was checked.
+constexpr std::array<KnownBuild, 2> kKnownBuilds{{
+    {"b5515a96ba7e67dc2dfe08b6adf7d99a4d6c95e7e9fb015fe1f70dffa59af0e9", "1ST_READ.BIN", "MK-51012", "V1.010",
+     "Metropolis Street Racer (USA): launcher"},
+    {"7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888", "MSR.BIN", "MK-51012", "V1.010",
+     "Metropolis Street Racer (USA): game", 0x8C0EE5BCu, kMsrReplaced, kMsrIdle, kMsrFrameSteps, kMsrWrapped},
+}};
+
+}  // namespace
+
+std::span<const KnownBuild> known_builds() { return kKnownBuilds; }
+
+std::span<const SupportedDisc> supported_discs() {
+    // The North American disc (above): MSR.BIN is the game, lifted;
+    // 1ST_READ.BIN, the launcher, is replaced natively and not lifted.
+    static const SupportedDisc kDiscs[] = {
+        {"Metropolis Street Racer (USA)", "MK-51012", "V1.010", "MSR.BIN", known_sha256("MSR.BIN", "MK-51012")},
+    };
+    return kDiscs;
+}
+
+}  // namespace qilin

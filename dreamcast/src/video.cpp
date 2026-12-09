@@ -397,10 +397,21 @@ void render() {
     src.read = vram64_read;
     src.generation = vram64_generation;
     background(src);
-    // The game's camera widened for the screen (game.hpp): the picture too,
-    // but never a movie's, a 4:3 picture as it is.
-    game::widen_to(screen_widening());
-    src.widen = game::movie_playing() ? 1.0f : std::clamp(game::widening(), 1.0f, 3.0f);
+    // Game worlds follow the viewport (a game without a menu scene of its own
+    // answers menu_scene false, and one without HUD placement no viewports). Main-menu models and widgets retain
+    // their original projection and fit together with text; the preview HUD
+    // and its border are then placed against the actual viewport's edges.
+    const bool movie = game::movie_playing(), menu = !movie && game::menu_scene();
+    const float target = screen_widening();
+    game::widen_to(menu ? 1.0f : target);
+    const bool main_pass = src.width == 640 && src.height >= 478 && src.height <= 480;
+    src.widen = movie ? 1.0f : menu ? (main_pass ? target : 1.0f) : aspect::valid(game::widening());
+    src.ui_scene = menu && main_pass;
+    // The first split-screen passes can report 478/479 lines; the final
+    // player's clip grows the same main frame buffer to 480. They all use
+    // the same native 640x480 camera coordinates. Smaller RTTs are excluded.
+    if (main_pass)
+        src.hud_viewports = game::hud_viewports(*src.scene);
     // QILIN_TRACE_RENDERS: each render's frame buffer and format, the frame
     // buffer the display reads, and any texture read from where a render wrote.
     static const bool trace = std::getenv("QILIN_TRACE_RENDERS") != nullptr;

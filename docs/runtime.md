@@ -131,7 +131,7 @@ The known-build table lists such loops (`KnownBuild::idle`). At each listed head
 
 The game asks Shinobi's settings library (1.68, from `0x8C1303EC`) for the console's language and sound mode. On the console, each query first copies the settings block from flash memory to the boot ROM's copy in RAM: block 5 of partition 2, through `0x8C1411D4`, into `0x8C000078`-`0x8C00007F`. The language is that copy's byte 5 (`0x8C00007D`) and the sound mode its byte 6 (`0x8C00007E`, 0 stereo, 1 mono). With blank flash memory the sound-mode query failed, and the game wrote stereo there itself at every first start.
 
-`msr` answers the three functions natively from `msr.ini`'s `[console]` (`msr/src/console.cpp`; `recomp/src/bootfile.cpp` lists them as replaced), as Toy Commander's port does:
+`msr` answers the three functions natively from `msr.ini`'s `[console]` (`msr/src/console.cpp`; `msr/recomp/known_builds.cpp` lists them as replaced), as Toy Commander's port does:
 
 | Address | Called by | Native |
 |---|---|---|

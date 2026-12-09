@@ -32,7 +32,8 @@ layout(std430, set = 1, binding = 0) readonly buffer Volumes {
     float depth_scale;
     float pixel_scale;
     float widen;      // the world drawn this much wider (renderer.hpp, Source::widen): the volumes' x times it
-    float unused2[2];
+    float pixel_scale_x;
+    float unused2;
     vec4 fog_colour;
     vec4 fog_vertex_colour;
     vec4 clamp_max;
@@ -135,7 +136,7 @@ layout(location = 0) out vec4 colour;
 void main() {
     // In the game's own pixels: the draw's (its user tile clip's), and the
     // world's (the modifier volumes', widened with it).
-    const vec2 on_screen = gl_FragCoord.xy / volumes.pixel_scale;
+    const vec2 on_screen = gl_FragCoord.xy / vec2(volumes.pixel_scale_x, volumes.pixel_scale);
     const vec2 p = vec2((on_screen.x - push.shift) / push.screen.w, on_screen.y);
     const vec2 world = vec2(on_screen.x / volumes.widen, on_screen.y);
     const uint clip = (push.flags >> 10) & 3u;

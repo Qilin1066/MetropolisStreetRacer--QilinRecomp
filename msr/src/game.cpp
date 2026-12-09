@@ -54,18 +54,6 @@ void call_handler(rt::Context& c, uint32_t handler, uint32_t intevt) {
     rt::lds_fpscr(c.fpscr, saved.fpscr, handler);
 }
 
-// The level-6 interrupt (IRL 9, INTEVT 0x320): the graphics chip's events.
-// The interrupt service calls the address interrupt_handler gives; this
-// native code there calls the game's handler as the entry would.
-constexpr uint32_t kLevel6 = 0x80000200u;
-void level6(rt::Context& c) {
-    const uint32_t h = table_handler(0x320u);
-    if (!h) throw rt::Stop{rt::Stop::Unsupported, c.pr, 0x320u};
-    call_handler(c, h, 0x320u);
-}
-constexpr std::array<rt::Provided, 1> kNatives{{{kLevel6, "interrupt entry: level 6", level6}}};
-bool g_provided = false;
-
 }  // namespace
 
 void timer_interrupt(rt::Context& c, uint32_t intevt) {
@@ -74,29 +62,19 @@ void timer_interrupt(rt::Context& c, uint32_t intevt) {
     call_handler(c, h, intevt);
 }
 
-uint32_t interrupt_handler(uint32_t offset) {
-    if (!g_provided) rt::provide(kNatives), g_provided = true;
-    if (offset != 0x224u) throw rt::Stop{rt::Stop::Unsupported, 0, offset};
-    return table_handler(0x320u) ? kLevel6 : 0;
+// The level-6 interrupt (IRL 9, INTEVT 0x320): the graphics chip's events.
+void graphics_interrupt(rt::Context& c) {
+    const uint32_t h = table_handler(0x320u);
+    if (!h) throw rt::Stop{rt::Stop::Unsupported, c.pr, 0x320u};  // enabled with no handler installed
+    call_handler(c, h, 0x320u);
 }
 
 // The level-4 interrupt (IRL 11, INTEVT 0x360): the system bus's DMA events
-// (GD-ROM, Maple, G2) and the sound chip's. The interrupt service takes one
-// event at a time and acknowledges it before handing it on, as Toy
-// Commander's native chain needs; this game's level-4 handler is its own
-// (lifted) and reads and acknowledges the status itself, so the event is
-// raised again for it to find.
-void raise_bus_event(rt::Context& c, uint32_t event) {
+// (GD-ROM, Maple, G2) and the sound chip's. This game's level-4 handler is
+// its own (lifted): it reads the status and acknowledges each event itself.
+void system_bus_interrupt(rt::Context& c) {
     const uint32_t h = table_handler(0x360u);
-    if (!h) {
-        rt::log("msr: system bus event %03X with no level-4 handler installed", event);
-        throw rt::Stop{rt::Stop::Unsupported, c.pr, event};
-    }
-    // The events are 0x20 apart: one between them is a caller's mistake, not the event below.
-    if (event & 0x1Fu) throw rt::Stop{rt::Stop::Unsupported, c.pr, event};
-    if (event >= 0xA00u && event < 0xB00u) raise_event((event - 0xA00u) / 0x20u + 12u);
-    else if (event >= 0xB00u && event < 0xB80u) raise_external_event((event - 0xB00u) / 0x20u);
-    else throw rt::Stop{rt::Stop::Unsupported, c.pr, event};
+    if (!h) throw rt::Stop{rt::Stop::Unsupported, c.pr, 0x360u};  // enabled with no handler installed
     call_handler(c, h, 0x360u);
 }
 
@@ -104,7 +82,25 @@ void raise_bus_event(rt::Context& c, uint32_t event) {
 
 // Widescreen: widening and widen_to below, with msr::widen_view. The intro movie is shown by
 // video::show, apart from the renderer, so no movie is ever drawn through it.
+// The widening of the scene being rendered: widening()'s last answer (video.cpp asks it first).
+float g_render_widening = 1.0f;
+
 bool movie_playing() { return false; }
+
+// HUD placement (dreamcast/src/hud.hpp): no menu scene of the game's own,
+// and while a race is drawn wider, the 4:3 screen as one player whose safe
+// area is the whole screen. The HUD's pieces then keep the game's own
+// margins from the screen's edges: those at its corners move out to the wide
+// screen's corners, those in the middle stay there.
+bool menu_scene() { return false; }
+hud::Viewports hud_viewports(const ta::Scene&) {
+    hud::Viewports out;
+    if (g_render_widening > 1.0f) {
+        out.player[0] = out.safe[0] = {0.0f, 0.0f, 640.0f, 480.0f};
+        out.count = 1;
+    }
+    return out;
+}
 
 }  // namespace dreamcast::game
 
@@ -247,14 +243,18 @@ namespace dreamcast::game {
 // The widening of the scene about to be drawn (the parameter buffer PARAM_BASE names): what its
 // camera was widened by, or 1 for a scene without one (the menus, the title: drawn as the console
 // drew them, at 4:3). A render or two after the last camera still counts (two scenes in flight).
+// Called once a render (it counts them); hud_viewports reads its last answer.
 float widening() {
     const unsigned since = msr::g_renders_since_camera;
     if (since < 1000) ++msr::g_renders_since_camera;
-    if (since > 2) return 1.0f;
-    const uint32_t base = pvr_register(msr::kParamBase) & 0x00FFFFFCu;
-    for (unsigned i = 0; i < msr::g_scene_count; ++i)
-        if (msr::g_scenes[i].base == base) return msr::g_scenes[i].widen;
-    return 1.0f;
+    float widen = 1.0f;
+    if (since <= 2) {
+        const uint32_t base = pvr_register(msr::kParamBase) & 0x00FFFFFCu;
+        for (unsigned i = 0; i < msr::g_scene_count; ++i)
+            if (msr::g_scenes[i].base == base) widen = msr::g_scenes[i].widen;
+    }
+    g_render_widening = widen;
+    return widen;
 }
 
 // The screen's widening, which the next camera set up takes (msr::widen_view): at most 3 (4:1),

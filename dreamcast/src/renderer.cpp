@@ -5,6 +5,7 @@
 // pipelines few: one per blend state), then drawn in one pass with dynamic
 // rendering. Depth, its write and its compare are dynamic state.
 #include "renderer.hpp"
+#include "aspect.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -161,9 +162,10 @@ struct Draw {
     uint32_t clip = 0;  // the user tile clip's rectangle, a byte each (tiles), when the flags use it
     uint32_t sort_word = 0;  // pvr.frag's, for a sorted translucent draw
     bool overlay = false;    // a 2D overlay: not widened with the scene (Source::widen), centred
+    hud::Placement hud;
     bool same_state(const Draw& o) const {
         return pipeline == o.pipeline && set == o.set && flags == o.flags && depth == o.depth && depth_write == o.depth_write &&
-               stencil == o.stencil && clip == o.clip && sort_word == o.sort_word && overlay == o.overlay;
+               stencil == o.stencil && clip == o.clip && sort_word == o.sort_word && overlay == o.overlay && hud == o.hud;
     }
 };
 
@@ -811,14 +813,20 @@ struct Renderer::Impl {
         return true;
     }
 
-    // Allocate a replacement without waiting for the display or idling the GPU.
-    Target& target(uint32_t key, uint32_t width, uint32_t height) {
+    // The frame buffer's image (created, or created again larger). The old
+    // one may still be on the display: it is retired against the next
+    // render's fence, without waiting for the display or idling the GPU.
+    Target& target(uint32_t key, float width, uint32_t height) {
         Target& t = targets[key];
         // Its height only ever grown: renders of one frame may see it a line
         // taller or shorter (Toy Racer's last line is inside one part's clip
         // only), and what the others drew must stay. Its width is the
         // picture's, which changes only when the widening does.
-        const uint32_t w = width * scale, h = std::max(height * scale, t.colour.height);
+        const auto& limits = gpu.properties.limits;
+        const uint32_t max_w = std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth, limits.maxViewportDimensions[0]}),
+                       max_h = std::min({limits.maxImageDimension2D, limits.maxFramebufferHeight, limits.maxViewportDimensions[1]});
+        const uint32_t w = aspect::extent(double(width) * scale, max_w),
+                       h = std::max(aspect::extent(double(height) * scale, max_h), t.colour.height);
         if (!t.colour.image || t.colour.width != w || t.colour.height != h) {
             const Image replacement = Image::create(gpu, w, h, kColourFormat,
                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -1390,10 +1398,7 @@ struct Renderer::Impl {
     // picture (a fade, a flash: widened with the scene to cover it). A
     // picture across the whole screen stays a 4:3 picture, never stretched.
     static bool overlay(const Source& src, const ta::Strip& s, const ta::Vertex* v) {
-        if (!flat_in_front(s, v)) return false;
-        float x0 = v[0].x, x1 = v[0].x;
-        for (uint32_t k = 1; k < s.count; ++k) x0 = std::min(x0, v[k].x), x1 = std::max(x1, v[k].x);
-        return s.textured || x0 > 0.0f || x1 < float(src.width);
+        return hud::overlay(src.width, s, v) && !hud::player_fill(src.hud_viewports, s, v);
     }
     // Flat: every vertex at one depth, or a sprite (a rectangle facing the
     // screen; the games' 2D sprites can give their corners unrelated depths).
@@ -1402,12 +1407,6 @@ struct Renderer::Impl {
         for (uint32_t k = 1; k < s.count; ++k)
             if (v[k].z != v[0].z) return false;
         return true;
-    }
-    static bool flat_in_front(const ta::Strip& s, const ta::Vertex* v) {
-        if (!flat(s, v)) return false;
-        float z = v[0].z;
-        for (uint32_t k = 1; k < s.count; ++k) z = std::min(z, v[k].z);
-        return depth_mode(s.isp) == 7 || z >= 0.5f;
     }
     // A picture with nothing of a world in it, every polygon flat (the menus
     // and their backdrops, the logos, a loading screen; a world always has
@@ -1427,7 +1426,7 @@ struct Renderer::Impl {
         return any;
     }
 
-    void add_strip(const Source& src, const ta::Strip& s, const ta::Vertex* v, bool background, int vol = 0) {
+    void add_strip(const Source& src, const ta::Strip& s, const ta::Vertex* v, bool background, int vol = 0, hud::Placement placement = {}) {
         if (s.count < 3) return;
         const uint32_t tsp = s.tsp[vol];
         const bool translucent = s.list == ta::kTranslucent, punch = s.list == ta::kPunchThrough;
@@ -1438,17 +1437,10 @@ struct Renderer::Impl {
                   shading(tsp) << 4;
         d.depth = background ? 7u : depth_mode(s.isp);
         d.depth_write = !z_write_off(s.isp);
-        d.overlay = !background && src.widen != 1.0f && overlay(src, s, v);
-        if (d.overlay) {
-            // Kept to the game's own screen, the centred 4:3 part (in the game's pixels, pvr.frag): what
-            // it puts past its edges (text waiting to slide in) stays out of sight, as on the console.
-            const uint32_t x1 = std::clamp((src.width + 31) / 32, 1u, 64u) - 1, y1 = std::clamp((src.height + 31) / 32, 1u, 16u) - 1;
-            const uint32_t own = (s.pcw >> 16) & 3u;
-            if (own == 0) {  // (its own clip, inside: already within its screen; outside: kept as it is)
-                d.flags |= 2u << kClipShift;
-                d.clip = x1 << 16 | y1 << 24;
-            }
-        }
+        d.hud = placement;
+        d.overlay = !background && (placement.frame ||
+                                  (src.ui_scene ? !hud::screen_fill(src.width, s, v)
+                                                : (src.widen != 1.0f || placement.player >= 0) && overlay(src, s, v)));
         if (opaque_volumes && !translucent) d.stencil = !background && modified(s) ? Stencil::mark_shadow : Stencil::mark_none;
         if (vol == 1 && !translucent) {
             // Where the first volume's surface is the one seen and inside a
@@ -1477,6 +1469,20 @@ struct Renderer::Impl {
             d.flags |= clip << kClipShift;
             d.clip = uint32_t{s.clip[0]} | uint32_t{s.clip[1]} << 8 | uint32_t{s.clip[2]} << 16 | uint32_t{s.clip[3]} << 24;
         }
+        if (d.overlay && src.widen > 1.0f && !placement.frame && placement.player < 0) {
+            // Kept to the game's own screen, the centred 4:3 part (in the game's pixels, pvr.frag): what
+            // it puts past its edges (text waiting to slide in, a backdrop drawn a tile too wide) stays
+            // out of sight, as on the console. An inside clip of its own is cut to the screen too; an
+            // outside one is kept as it is.
+            const uint32_t x1 = std::clamp((src.width + 31) / 32, 1u, 64u) - 1, y1 = std::clamp((src.height + 31) / 32, 1u, 16u) - 1;
+            const uint32_t own = (s.pcw >> 16) & 3u;
+            if (own == 0) {
+                d.flags |= 2u << kClipShift;
+                d.clip = x1 << 16 | y1 << 24;
+            } else if (own == 2) {
+                d.clip = (d.clip & 0xFFFFu) | std::min(d.clip >> 16 & 0xFFu, x1) << 16 | std::min(d.clip >> 24, y1) << 24;
+            }
+        }
         d.first = uint32_t(indices.size());
         const bool gouraud = s.pcw & 0x02u;
         const uint32_t cull = s.sprite || background ? 0u : cull_mode(s.isp);
@@ -1486,7 +1492,14 @@ struct Renderer::Impl {
         // vertex's colour on all of them.
         const auto host = [&](const ta::Vertex& a, const ta::Vertex& c) {
             HostVertex h;
-            h.x = a.x, h.y = a.y, h.z = clean_z(a.z), h.u = a.u[vol], h.v = a.v[vol];
+            const float ui = d.overlay && !d.hud.frame ? aspect::ui_scale(src.widen) : 1.0f;
+            h.x = a.x * (d.hud.frame && !d.hud.frame_vertical ? src.widen : ui), h.y = a.y * ui + (d.overlay ? (1.0f - ui) * float(src.height) * 0.5f : 0.0f) + d.hud.y, h.z = clean_z(a.z), h.u = a.u[vol], h.v = a.v[vol];
+            if (d.hud.frame_sliced) {
+                const auto& r = src.hud_viewports.safe[0];
+                const float tile = src.hud_viewports.frame_tile, fit = aspect::ui_scale(src.widen);
+                h.x = hud::frame_coordinate(a.x, r.x, r.x + r.width, tile, src.widen, fit);
+                h.y = hud::frame_coordinate(a.y, r.y, r.y + r.height, tile, 1, fit);
+            }
             std::memcpy(h.base, c.base[vol], sizeof h.base), std::memcpy(h.offset, c.offset[vol], sizeof h.offset);
             return h;
         };
@@ -1855,15 +1868,19 @@ struct Renderer::Impl {
     // replaces an attachment).
     Picture draw(const Source& given) {
         Source src = given;
-        if (src.widen != 1.0f && flat_picture(*src.scene)) src.widen = 1.0f;
+        // (Not a scene whose HUD the game places, or one it calls a menu: those are its own to shape.)
+        if (src.widen > 1.0f && !src.ui_scene && src.hud_viewports.count == 0 && flat_picture(*src.scene)) src.widen = 1.0f;
         ++frame;
         collect_pack_images();
         stats.draws = stats.triangles = stats.culled = stats.uploads = stats.dropped = 0;
         const float wide_width = float(src.width) * src.widen;  // the picture's width in the game's pixels
-        Target& t = target(src.frame_buffer, static_cast<uint32_t>(std::lround(wide_width)), src.height);
+        Target& t = target(src.frame_buffer, wide_width, src.height);
+        if (t.widen != src.widen) t.revision = 0;  // drawn whole again, not only its clip
         t.widen = src.widen;
         current = &t;
         const Image& colour = t.colour;
+        const uint32_t render_height = std::min(aspect::extent(double(src.height) * scale, colour.height), colour.height);
+        const float pixel_x = float(colour.width) / wide_width, pixel_y = float(render_height) / float(src.height);
         vertices.begin(frame_slot);
         indices.begin(frame_slot);
         z_max = 0.0f;
@@ -1886,6 +1903,7 @@ struct Renderer::Impl {
         opaque_volumes = !scene.modifiers(ta::kOpaqueModifier).empty();
         translucent_volumes = !scene.modifiers(ta::kTranslucentModifier).empty() && collect_translucent_volumes(src, scene);
         if (src.background.count) add_strip(src, src.background, src.background_vertices, true);
+        const auto hud_positions = hud::place(scene, src.hud_viewports, src.width, src.height, src.widen);
         size_t translucent_draws = 0, translucent_indices = 0;
         const bool can_gpu_sort = sorting && per_pixel_sort && (sort_sample_counts & samples);
         for (const ta::List list : {ta::kOpaque, ta::kPunchThrough, ta::kTranslucent}) {
@@ -1894,9 +1912,12 @@ struct Renderer::Impl {
                 translucent_draws = draws.size(), translucent_indices = indices.size();
                 collect_depths = !src.presort && !can_gpu_sort;
             }
-            for (const ta::Strip& s : scene.strips(list)) {
-                add_strip(src, s, scene.vertices.data() + s.first, false);
-                if (list == ta::kTranslucent && !cheap && modified(s)) add_strip(src, s, scene.vertices.data() + s.first, false, 1);
+            const std::vector<ta::Strip>& strips = scene.strips(list);
+            for (size_t i = 0; i < strips.size(); ++i) {
+                const ta::Strip& s = strips[i];
+                const auto position = hud_positions.empty() ? hud::Placement{} : hud_positions[hud::strip_number(scene, list, i)];
+                add_strip(src, s, scene.vertices.data() + s.first, false, 0, position);
+                if (list == ta::kTranslucent && !cheap && modified(s)) add_strip(src, s, scene.vertices.data() + s.first, false, 1, position);
             }
         }
         const bool auto_sort = !src.presort && draws.size() > translucent_draws;
@@ -1921,16 +1942,15 @@ struct Renderer::Impl {
         // The translucent list in auto-sort mode: sorted for each pixel where
         // the device can (each draw onto the per-pixel lists, with its blend
         // factors and its place in the order sent), else triangle by triangle.
-        // The clip in target pixels, also used as the origin and extent
-        // of the fragment head buffer and the resolve dispatch.
-        const float across = src.widen * float(scale);
-        const uint32_t x0 = std::min(static_cast<uint32_t>(std::floor(float(std::min(src.clip_x0, src.width - 1)) * across)),
-                                     colour.width - 1),
-                       y0 = std::min(src.clip_y0, src.height - 1) * scale;
-        const uint32_t x1 = std::clamp(static_cast<uint32_t>(std::ceil(float(std::min(src.clip_x1, src.width - 1) + 1) * across)),
-                                       x0 + 1, colour.width),
-                       y1 = std::max(y0 + 1, (std::min(src.clip_y1, src.height - 1) + 1) * scale);
-        const VkRect2D clip{{int32_t(x0), int32_t(y0)}, {x1 - x0, y1 - y0}};
+        // The clip, in the target's pixels, widened with the scene (its edges
+        // at the pixels that hold them); also the origin and extent of the
+        // per-pixel lists' heads and of the resolve.
+        const float across = src.widen * pixel_x;
+        const uint32_t x0 = std::min(static_cast<uint32_t>(std::floor(float(std::min(src.clip_x0, src.width - 1)) * across)), colour.width - 1),
+                       y0 = std::min(static_cast<uint32_t>(std::floor(float(std::min(src.clip_y0, src.height - 1)) * pixel_y)), render_height - 1);
+        const uint32_t x1 = std::min(static_cast<uint32_t>(std::ceil(float(std::min(src.clip_x1, src.width - 1) + 1) * across)), colour.width),
+                       y1 = std::min(static_cast<uint32_t>(std::ceil(float(std::min(src.clip_y1, src.height - 1) + 1) * pixel_y)), render_height);
+        const VkRect2D clip{{int32_t(x0), int32_t(y0)}, {x1 > x0 ? x1 - x0 : 1, y1 > y0 ? y1 - y0 : 1}};
         const uint32_t clip_pixels = clip.extent.width * clip.extent.height;
         const bool sorted = gpu_sort && size_lists(clip_pixels);
         if (gpu_sort && !sorted) sort_translucent(translucent_draws, translucent_indices);
@@ -1954,7 +1974,8 @@ struct Renderer::Impl {
         // The frame's buffer: the volumes (if any) and the table fog's registers, every frame.
         if (!translucent_volumes) volume_data.assign(kTrianglesAt, 0.0f);
         volume_data[3] = push.screen[2];  // the depth scale, for the volumes' z
-        volume_data[4] = float(scale);
+        volume_data[4] = pixel_y;
+        volume_data[6] = pixel_x;
         volume_data[5] = src.widen;  // the volumes are the world's: widened with it
         volume_data[kFogColourAt] = float(src.fog_colour >> 16 & 0xFFu) / 255.0f;
         volume_data[kFogColourAt + 1] = float(src.fog_colour >> 8 & 0xFFu) / 255.0f;
@@ -2033,7 +2054,7 @@ struct Renderer::Impl {
         ri.pStencilAttachment = &da;
         vkCmdBeginRendering(cmd, &ri);
         // The game's pixels map onto the image one to `scale` (the image may be larger than this render's frame).
-        const VkViewport viewport{0.0f, 0.0f, wide_width * float(scale), float(src.height * scale), 0.0f, 1.0f};
+        const VkViewport viewport{0.0f, 0.0f, float(colour.width), float(render_height), 0.0f, 1.0f};
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &clip);
         if (!draws.empty()) {
@@ -2042,30 +2063,69 @@ struct Renderer::Impl {
             vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &zero);
             vkCmdBindIndexBuffer(cmd, indices.buffer(), 0, VK_INDEX_TYPE_UINT32);
         }
+        uint32_t bound = ~0u;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &volume_set, 0, nullptr);
-        // Each piece of state is set only when it changes from the draw before (all the
-        // pipelines share the layout and make these states dynamic, so they carry over).
-        const Draw* last = nullptr;
+        // What the last draw set, so a draw sets only what differs: every
+        // pipeline here has the same dynamic states (pipeline()), so a value
+        // stays set across pipeline binds; the push constants and set 0 stay
+        // bound across them too (one layout).
+        bool first = true;
+        bool last_depth_write = false;
+        uint32_t last_depth = 0;
+        Stencil last_stencil = Stencil::off;
+        VkDescriptorSet last_set = VK_NULL_HANDLE;
+        decltype(push) pushed{};
+        int last_hud_player = -1;
         for (const Draw& d : draws) {
-            if (!last || d.pipeline != last->pipeline) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline(d.pipeline));
-            if (!last || d.depth_write != last->depth_write) vkCmdSetDepthWriteEnable(cmd, d.depth_write);
-            if (!last || d.depth != last->depth)
-                vkCmdSetDepthCompareOp(cmd, static_cast<VkCompareOp>(d.depth));  // the hardware's modes are Vulkan's, in order
-            if (!last || d.stencil != last->stencil) set_stencil(d.stencil);
-            if (!last || d.set != last->set) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &d.set, 0, nullptr);
-            if (!last || d.flags != last->flags || d.sort_word != last->sort_word || d.clip != last->clip || d.overlay != last->overlay) {
-                push.flags = d.flags;
-                push.sort_word = d.sort_word;
-                // The scene widened about its middle; an overlay moved to the middle, its shape kept.
-                push.screen[3] = d.overlay ? 1.0f : src.widen;
-                push.shift = d.overlay ? (src.widen - 1.0f) * float(src.width) * 0.5f : 0.0f;
-                // The user tile clip, in scene pixels (tiles of 32), its maximum tile included.
-                push.clip[0] = float(d.clip & 0xFFu) * 32.0f, push.clip[1] = float(d.clip >> 8 & 0xFFu) * 32.0f;
-                push.clip[2] = float((d.clip >> 16 & 0xFFu) + 1) * 32.0f, push.clip[3] = float((d.clip >> 24) + 1) * 32.0f;
-                vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+            if (d.hud.player != last_hud_player) {
+                VkRect2D scissor = clip;
+                if (d.hud.player >= 0) {
+                    const auto& player = src.hud_viewports.player[unsigned(d.hud.player)];
+                    const uint32_t left = std::max(x0, uint32_t(std::max(0.0f, std::floor(player.x * across))));
+                    const uint32_t top = std::max(y0, uint32_t(std::max(0.0f, std::floor(player.y * pixel_y))));
+                    const uint32_t right = std::min(x1, uint32_t(std::ceil((player.x + player.width) * across)));
+                    const uint32_t bottom = std::min(y1, uint32_t(std::ceil((player.y + player.height) * pixel_y)));
+                    scissor = {{int32_t(left), int32_t(top)}, {right > left ? right - left : 0, bottom > top ? bottom - top : 0}};
+                }
+                vkCmdSetScissor(cmd, 0, 1, &scissor);
+                last_hud_player = d.hud.player;
             }
+            if (d.pipeline != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline(d.pipeline)), bound = d.pipeline;
+            if (first || d.depth_write != last_depth_write) vkCmdSetDepthWriteEnable(cmd, d.depth_write), last_depth_write = d.depth_write;
+            if (first || d.depth != last_depth)  // the hardware's modes are Vulkan's, in order
+                vkCmdSetDepthCompareOp(cmd, static_cast<VkCompareOp>(d.depth)), last_depth = d.depth;
+            if (first || d.stencil != last_stencil) set_stencil(d.stencil), last_stencil = d.stencil;
+            if (first || d.set != last_set)
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &d.set, 0, nullptr), last_set = d.set;
+            push.flags = d.flags;
+            push.sort_word = d.sort_word;
+            // The scene widened about its middle; an overlay moved to the middle, its shape kept.
+            push.screen[3] = d.overlay ? 1.0f : src.widen;
+            push.shift = d.overlay && !d.hud.frame ? (src.widen - aspect::ui_scale(src.widen)) * float(src.width) * 0.5f : 0.0f;
+            push.shift += d.hud.x;
+            // The user tile clip, in scene pixels (tiles of 32), its maximum tile included.
+            push.clip[0] = float(d.clip & 0xFFu) * 32.0f, push.clip[1] = float(d.clip >> 8 & 0xFFu) * 32.0f;
+            push.clip[2] = float((d.clip >> 16 & 0xFFu) + 1) * 32.0f, push.clip[3] = float((d.clip >> 24) + 1) * 32.0f;
+            const float ui = d.overlay && !d.hud.frame ? aspect::ui_scale(src.widen) : 1.0f;
+            push.clip[0] *= d.hud.frame && !d.hud.frame_vertical ? src.widen : ui; push.clip[2] *= d.hud.frame && !d.hud.frame_vertical ? src.widen : ui;
+            const float shift_y = d.overlay ? (1.0f - ui) * float(src.height) * 0.5f : 0.0f;
+            push.clip[1] = push.clip[1] * ui + shift_y + d.hud.y;
+            push.clip[3] = push.clip[3] * ui + shift_y + d.hud.y;
+            if (d.hud.frame_sliced) {
+                const auto& r = src.hud_viewports.safe[0];
+                const float tile = src.hud_viewports.frame_tile, fit = aspect::ui_scale(src.widen);
+                // Recover native tile coordinates before applying the same piecewise map.
+                push.clip[0] = hud::frame_coordinate(float(d.clip & 0xFFu) * 32, r.x, r.x + r.width, tile, src.widen, fit);
+                push.clip[2] = hud::frame_coordinate(float((d.clip >> 16 & 0xFFu) + 1) * 32, r.x, r.x + r.width, tile, src.widen, fit);
+                push.clip[1] = hud::frame_coordinate(float(d.clip >> 8 & 0xFFu) * 32, r.y, r.y + r.height, tile, 1, fit);
+                push.clip[3] = hud::frame_coordinate(float((d.clip >> 24) + 1) * 32, r.y, r.y + r.height, tile, 1, fit);
+            }
+            if (first || std::memcmp(&pushed, &push, sizeof push) != 0) {
+                vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+                pushed = push;
+            }
+            first = false;
             vkCmdDrawIndexed(cmd, d.count, 1, d.first, 0, 0);
-            last = &d;
         }
         vkCmdEndRendering(cmd);
         if (sorted) {

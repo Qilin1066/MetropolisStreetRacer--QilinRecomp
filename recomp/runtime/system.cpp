@@ -18,6 +18,14 @@ namespace qilin::rt {
 
 namespace {
 
+// What a fatal message starts with: the game's short name (QILIN_APP, which
+// CMakeLists.txt sets for this file), or the runtime's own.
+#if defined(QILIN_APP)
+constexpr const char* kLogPrefix = QILIN_APP ": ";
+#else
+constexpr const char* kLogPrefix = "qilin: ";
+#endif
+
 std::vector<Provided>& registry() {
     static std::vector<Provided> r;  // sorted by entry
     return r;
@@ -164,12 +172,12 @@ void fatal(const char* format, ...) {
     if (std::FILE* f = log_file()) {
         va_list again;
         va_copy(again, args);
-        std::fputs("msr: ", f);
+        std::fputs(kLogPrefix, f);
         std::vfprintf(f, format, again);
         std::fputc('\n', f);
         va_end(again);
     }
-    std::fputs("msr: ", stderr);
+    std::fputs(kLogPrefix, stderr);
     std::vfprintf(stderr, format, args);
     std::fputc('\n', stderr);
     va_end(args);

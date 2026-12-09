@@ -17,6 +17,8 @@
 // draws scenes without the rest of the port.
 #pragma once
 
+#include "hud.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -62,12 +64,13 @@ struct Source {
     // Video memory as textures are addressed (pvr.hpp).
     void (*read)(uint32_t offset, uint8_t* out, uint32_t n) = nullptr;
     uint64_t (*generation)(uint32_t offset, uint32_t n) = nullptr;
-    // The picture drawn wider than the game's own by this (1: as the game
-    // draws it), to fill a screen wider than 4:3 when the game's camera has
-    // been widened as much (game.hpp): the 3D scene is spread across, and the
-    // 2D overlays drawn over it (the HUD, the menus' text: flat, in front)
-    // keep their shape, centred.
+    // Positive viewport factor relative to the game's 4:3; below one for
+    // narrow screens. Worlds match the camera factor (game.hpp). UI sprites
+    // retain their proportions, fitting uniformly on narrow screens, with
+    // native safe anchors and projected reticle positions within each player.
     float widen = 1.0f;
+    bool ui_scene = false;  // menu foreground, including its 3D widgets, fits as one UI
+    hud::Viewports hud_viewports;
 };
 
 // The picture of a scene: in TRANSFER_SRC_OPTIMAL layout, its drawing

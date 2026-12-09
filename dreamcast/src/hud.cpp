@@ -1,0 +1,227 @@
+#include "hud.hpp"
+#include "aspect.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace dreamcast::hud {
+namespace {
+struct Box { float x0, y0, x1, y1; };
+Box bounds(const ta::Strip& s, const ta::Vertex* v) {
+    Box b{v[0].x, v[0].y, v[0].x, v[0].y};
+    for (unsigned k = 1; k < s.count; ++k) {
+        b.x0 = std::min(b.x0, v[k].x), b.x1 = std::max(b.x1, v[k].x);
+        b.y0 = std::min(b.y0, v[k].y), b.y1 = std::max(b.y1, v[k].y);
+    }
+    return b;
+}
+unsigned frame_edge(const Box& b, const Rect& r) {
+    const auto near = [](float a, float c) { return std::abs(a - c) <= 1.01f; };
+    const float right = r.x + r.width, bottom = r.y + r.height;
+    if (near(b.x0, r.x) && near(b.x1, right) && b.y1 - b.y0 <= 8.01f) {
+        if (near((b.y0 + b.y1) * 0.5f, r.y)) return 1;
+        if (near((b.y0 + b.y1) * 0.5f, bottom)) return 2;
+    }
+    if (near(b.y0, r.y) && near(b.y1, bottom) && b.x1 - b.x0 <= 8.01f) {
+        if (near((b.x0 + b.x1) * 0.5f, r.x)) return 4;
+        if (near((b.x0 + b.x1) * 0.5f, right)) return 8;
+    }
+    return 0;
+}
+unsigned frame_slice(const Box& b, const Rect& r, float tile) {
+    const float x[] = {r.x, r.x + tile, r.x + r.width - tile, r.x + r.width};
+    const float y[] = {r.y, r.y + tile, r.y + r.height - tile, r.y + r.height};
+    for (unsigned j = 0; j < 3; ++j) for (unsigned i = 0; i < 3; ++i)
+        if (std::abs(b.x0 - x[i]) < 0.1f && std::abs(b.x1 - x[i + 1]) < 0.1f &&
+            std::abs(b.y0 - y[j]) < 0.1f && std::abs(b.y1 - y[j + 1]) < 0.1f) return 1u << (j * 3 + i);
+    return 0;
+}
+bool contains(const Rect& r, const Box& b, float tolerance = 0) {
+    return r.width > 0 && r.height > 0 && b.x0 >= r.x - tolerance && b.y0 >= r.y - tolerance &&
+           b.x1 <= r.x + r.width + tolerance && b.y1 <= r.y + r.height + tolerance;
+}
+// Font shadows may extend up to a few pixels beyond a zero outer border.
+// Include them in the group before clamping it, without crossing internal
+// split-screen seams (the game's native internal margins are retained).
+bool contains_hud(const Rect& r, const Box& b, unsigned width, unsigned height) {
+    return r.width > 0 && r.height > 0 &&
+           b.x0 >= r.x - (r.x == 0 ? 4.0f : 0.0f) &&
+           b.y0 >= r.y - (r.y == 0 ? 4.0f : 0.0f) &&
+           b.x1 <= r.x + r.width + (r.x + r.width >= float(width) - 1 ? 4.0f : 0.0f) &&
+           b.y1 <= r.y + r.height + (r.y + r.height >= float(height) - 1 ? 4.0f : 0.0f);
+}
+
+}
+
+bool overlay(unsigned width, const ta::Strip& s, const ta::Vertex* v) {
+    if (s.count < 3) return false;
+    // Flat (every vertex at one depth, or a sprite: a rectangle facing the
+    // screen, whose corners some games give unrelated depths) and in front.
+    float z = v[0].z;
+    for (unsigned k = 0; k < s.count; ++k) {
+        if ((!s.sprite && v[k].z != v[0].z) || !std::isfinite(v[k].x) || !std::isfinite(v[k].y)) return false;
+        z = std::min(z, v[k].z);
+    }
+    if ((s.isp >> 29) != 7 && !(z >= 0.5f)) return false;
+    const Box b = bounds(s, v);
+    return s.textured || b.x0 > 0 || b.x1 < float(width);
+}
+
+bool screen_fill(unsigned width, const ta::Strip& strip, const ta::Vertex* vertices) {
+    if (strip.textured || strip.count < 3) return false;
+    for (unsigned k = 1; k < strip.count; ++k) if (vertices[k].z != vertices[0].z) return false;
+    const Box b = bounds(strip, vertices);
+    return b.x0 <= 1.0f && b.x1 >= float(width) - 1.0f;
+}
+
+bool player_fill(const Viewports& viewports, const ta::Strip& strip, const ta::Vertex* vertices) {
+    if (strip.textured || strip.count < 3) return false;
+    const Box b = bounds(strip, vertices);
+    for (unsigned p = 0; p < std::min(viewports.count, 4u); ++p) {
+        const Rect& r = viewports.player[p];
+        if (contains(r, b, 1.0f) && b.x1 - b.x0 >= r.width * 0.75f && b.y1 - b.y0 >= r.height * 0.75f) return true;
+    }
+    return false;
+}
+
+float frame_coordinate(float value, float low, float high, float tile, float scale, float ui) {
+    if (value <= low + tile) return low * scale + (value - low) * ui;
+    if (value >= high - tile) return high * scale + (value - high) * ui;
+    return low * scale + tile * ui + (value - low - tile) / (high - low - 2 * tile) *
+           ((high - low) * scale - 2 * tile * ui);
+}
+
+namespace {
+constexpr ta::List kLists[] = {ta::kOpaque, ta::kOpaqueModifier, ta::kTranslucent, ta::kTranslucentModifier, ta::kPunchThrough};
+// Every strip of the scene, numbered as strip_number numbers it.
+template <class Visit>
+void for_each_strip(const ta::Scene& scene, Visit visit) {
+    size_t number = 0;
+    for (const ta::List list : kLists)
+        for (const ta::Strip& s : scene.strips(list)) visit(number++, s);
+}
+}  // namespace
+
+size_t strip_number(const ta::Scene& scene, ta::List list, size_t index) {
+    size_t before = 0;
+    for (const ta::List l : kLists) {
+        if (l == list) break;
+        before += scene.strips(l).size();
+    }
+    return before + index;
+}
+
+bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile) {
+    if (!(safe.width > 0 && safe.height > 0)) return false;
+    unsigned edges = 0;
+    for_each_strip(scene, [&](size_t, const ta::Strip& s) {
+        if (s.count < 3 || size_t(s.first) + s.count > scene.vertices.size()) return;
+        const Box b = bounds(s, scene.vertices.data() + s.first);
+        if (tile > 0) {
+            const unsigned patch = frame_slice(b, safe, tile);
+            if (s.textured || patch == 16u) edges |= patch; // native centre is an untextured gradient
+        } else if (!s.textured) edges |= frame_edge(b, safe);
+    });
+    return edges == (tile > 0 ? 511u : 15u);
+}
+
+std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports, unsigned width,
+                             unsigned height, float widening) {
+    std::vector<Placement> result;
+    if (!viewports.count) return result;
+    size_t total = 0;
+    for (const ta::List list : kLists) total += scene.strips(list).size();
+    result.resize(total);
+    struct Group { Box box; unsigned player; std::vector<size_t> strips; };
+    std::vector<Group> groups;
+    // (Groups join across lists and in any order: what was sent first doesn't matter.)
+    for_each_strip(scene, [&](size_t i, const ta::Strip& s) {
+        if (size_t(s.first) + s.count > scene.vertices.size()) return;
+        const ta::Vertex* v = scene.vertices.data() + s.first;
+        if (s.count < 3 || v[0].z < viewports.minimum_depth || v[0].z > viewports.maximum_depth) return;
+        const Box b = bounds(s, v);
+        if (viewports.preview && viewports.frame_tile > 0 && frame_slice(b, viewports.safe[0], viewports.frame_tile) &&
+            (s.textured || frame_slice(b, viewports.safe[0], viewports.frame_tile) == 16u)) {
+            result[i].player = 0;
+            result[i].frame = result[i].frame_sliced = true;
+            return;
+        }
+        bool preview_sprite = viewports.preview && viewports.frame_tile > 0 && s.textured;
+        for (unsigned k = 0; preview_sprite && k < s.count; ++k)
+            preview_sprite = v[k].z == v[0].z && std::isfinite(v[k].x) && std::isfinite(v[k].y);
+        if (!overlay(width, s, v) && !preview_sprite) return;
+        if (viewports.preview && !s.textured && frame_edge(b, viewports.safe[0])) {
+            result[i].player = 0;
+            result[i].frame = true;
+            result[i].frame_vertical = b.x1 - b.x0 < b.y1 - b.y0;
+            if (result[i].frame_vertical) result[i].x = (b.x0 + b.x1) * 0.5f * (widening - 1.0f);
+            return;
+        }
+        for (unsigned p = 0; p < std::min(viewports.count, 4u); ++p) {
+            const Rect& r = viewports.player[p];
+            if (!contains_hud(r, b, width, height)) continue;
+            // A per-player flash/filter/fade is a fill, not a bridge joining
+            // all four HUD corners into one group in split screen.
+            if (player_fill(viewports, s, v)) break;
+            groups.push_back({b, p, {i}});
+            break;
+        }
+    });
+    // Join neighbouring pieces transitively, including pieces drawn in different
+    // lists/depths (an icon's background, its border and the text above it).
+    for (size_t i = 0; i < groups.size(); ++i) {
+        bool joined;
+        do {
+            joined = false;
+            for (size_t j = i + 1; j < groups.size();) {
+                Group& a = groups[i];
+                const Group& b = groups[j];
+                const float gap = std::min(viewports.player[a.player].width, viewports.player[a.player].height) / 40.0f;
+                if (a.player == b.player && a.box.x0 <= b.box.x1 + gap && a.box.x1 + gap >= b.box.x0 &&
+                    a.box.y0 <= b.box.y1 + gap && a.box.y1 + gap >= b.box.y0) {
+                    a.box = {std::min(a.box.x0, b.box.x0), std::min(a.box.y0, b.box.y0),
+                             std::max(a.box.x1, b.box.x1), std::max(a.box.y1, b.box.y1)};
+                    a.strips.insert(a.strips.end(), b.strips.begin(), b.strips.end());
+                    groups.erase(groups.begin() + static_cast<std::ptrdiff_t>(j));
+                    joined = true;
+                } else ++j;
+            }
+        } while (joined);
+    }
+    const float ui = aspect::ui_scale(widening);
+    const float centred = (widening - ui) * float(width) * 0.5f;
+    for (const Group& g : groups) {
+        const Rect& r = viewports.player[g.player];
+        const Box& b = g.box;
+        const bool left = b.x0 < r.x + r.width * 0.25f && b.x1 <= r.x + r.width * 0.5f;
+        const bool right = b.x1 > r.x + r.width * 0.75f && b.x0 >= r.x + r.width * 0.5f;
+        const bool top = b.y0 < r.y + r.height * 0.25f && b.y1 <= r.y + r.height * 0.5f;
+        const bool bottom = b.y1 > r.y + r.height * 0.75f && b.y0 >= r.y + r.height * 0.5f;
+        const Rect& safe = viewports.safe[g.player];
+        Placement p;
+        p.player = int(g.player);
+        // Preserve the icon's own offset from the native safe boundary. At
+        // 4:3 this is exactly the original picture, even with asymmetric borders.
+        // Unanchored reticles/markers follow their projected position rather
+        // than scaling their distance from the centre with the icon's size.
+        const float anchor_x = left ? safe.x : right ? safe.x + safe.width : (b.x0 + b.x1) * 0.5f;
+        const float anchor_y = top ? safe.y : bottom ? safe.y + safe.height : (b.y0 + b.y1) * 0.5f;
+        p.x = anchor_x * (widening - ui) - centred;
+        p.y = (anchor_y - float(height) * 0.5f) * (1.0f - ui);
+        // Native text shadows can extend a pixel beyond a zero border. Keep
+        // each complete group inside its own player, including on narrow screens.
+        const float centre_y = (1.0f - ui) * float(height) * 0.5f;
+        const auto fit = [](float value, float low, float high) {
+            // An oversized message plus its shadow may be wider than a whole
+            // player. Centre/crop that group; clamp requires ordered bounds.
+            return low <= high ? std::clamp(value, low, high) : (low + high) * 0.5f;
+        };
+        p.x = fit(p.x, r.x * widening - b.x0 * ui - centred,
+                  (r.x + r.width) * widening - b.x1 * ui - centred);
+        p.y = fit(p.y, r.y - b.y0 * ui - centre_y,
+                  r.y + r.height - b.y1 * ui - centre_y);
+        for (size_t i : g.strips) result[i] = p;
+    }
+    return result;
+}
+}  // namespace dreamcast::hud

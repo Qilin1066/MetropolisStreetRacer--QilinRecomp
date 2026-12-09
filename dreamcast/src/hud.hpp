@@ -1,0 +1,52 @@
+// Placement of gameplay HUD groups, in the game's pixels. Independent of Vulkan.
+#pragma once
+
+#include <array>
+#include <vector>
+
+#include "ta.hpp"
+
+namespace dreamcast::hud {
+
+struct Rect {
+    float x = 0, y = 0, width = 0, height = 0;
+    bool operator==(const Rect&) const = default;
+};
+struct Viewports {
+    std::array<Rect, 4> player{};
+    // Native safe rectangles, in source pixels. The game has already applied
+    // its four border settings to the HUD: map these anchors, not a second inset.
+    std::array<Rect, 4> safe{};
+    unsigned count = 0;  // zero for menus, movies and games without HUD placement support
+    bool preview = false;
+    float frame_tile = 0;  // textured nine-slice preview; zero for thin boundary lines
+    float maximum_depth = 1.0e30f;
+    float minimum_depth = 0;  // preview HUD layer; keep menu labels/selectors separate
+};
+struct Placement {
+    float x = 0, y = 0;  // translation from the original centred overlay
+    int player = -1;     // -1: leave it alone
+    bool frame_vertical = false;
+    bool frame_sliced = false;
+    bool frame = false;  // the native adjustment screen's border, not a HUD group
+    bool operator==(const Placement&) const = default;
+};
+
+bool overlay(unsigned width, const ta::Strip& strip, const ta::Vertex* vertices);
+bool screen_fill(unsigned width, const ta::Strip& strip, const ta::Vertex* vertices);
+bool player_fill(const Viewports& viewports, const ta::Strip& strip, const ta::Vertex* vertices);
+// Connected HUD pieces move together: a label and its icon cannot acquire
+// different anchors. Central messages/crosshairs use their own player’s centre;
+// full-screen/player fills remain world-sized.
+// The result is indexed by strip_number: the scene's strips numbered list by
+// list, in ta::List's order, each list in the order it was sent.
+std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports, unsigned width,
+                             unsigned height, float widening);
+size_t strip_number(const ta::Scene& scene, ta::List list, size_t index);
+
+// Identify four thin boundary lines, or all nine native panel patches when
+// tile > 0. Require the complete frame before moving any pieces.
+bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile = 0);
+float frame_coordinate(float value, float low, float high, float tile, float scale, float ui);
+
+}  // namespace dreamcast::hud

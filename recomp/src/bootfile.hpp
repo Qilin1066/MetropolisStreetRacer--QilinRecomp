@@ -89,9 +89,8 @@ struct ArmDispatchTable {
     bool relative_words;  // unsigned 16-bit displacements from base, or absolute 32-bit addresses
 };
 
-// Programs this port supports, recognised by SHA-256. The disc holds more
-// than one: the boot file is a launcher, and the game is a second flat image
-// it loads over itself at the same address (docs/disc-and-boot-analysis.md).
+// Programs this port supports, recognised by SHA-256: the game's table, in
+// <game>/recomp/known_builds.cpp, says what each is and what it needs.
 struct KnownBuild {
     std::string_view sha256;
     std::string_view file;            // its name on the disc
@@ -128,8 +127,11 @@ struct KnownBuild {
     std::span<const ArmDispatchTable> sound_dispatch_tables = {};  // in that driver (qilin armlift)
     StartupCopy startup_copy = {};
 };
-const KnownBuild* known_build(std::string_view sha256_hex);
+// The game's own table (<game>/recomp/known_builds.cpp), and lookups in it.
 std::span<const KnownBuild> known_builds();
+const KnownBuild* known_build(std::string_view sha256_hex);
+// The SHA-256 of the known build that is `file` on disc `product`: a programming error if none.
+std::string_view known_sha256(std::string_view file, std::string_view product);
 
 // Thrown only for programming errors: reading outside the image.
 struct BootFileError : std::runtime_error {

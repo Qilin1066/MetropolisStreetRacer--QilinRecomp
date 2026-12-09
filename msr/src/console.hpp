@@ -10,7 +10,7 @@
 namespace msr {
 
 // Registers the natives for MSR.BIN's 0x8C1304BC, 0x8C13043E and
-// 0x8C130408 (recomp/src/bootfile.cpp lists them as replaced).
+// 0x8C130408 (msr/recomp/known_builds.cpp lists them as replaced).
 void install_console_settings();
 
 }  // namespace msr

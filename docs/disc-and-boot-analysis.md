@@ -33,7 +33,7 @@ The reader was also run on a synthetic GD-ROM built by the unit tests (CUE with 
 | `SG_DPLDR.BIN`, `MAIGO.BIN` | 14,856 each | | Sega's loader for the web browser (`2_DP.BIN`). They differ in a few bytes |
 | `2_DP.BIN` | 2,808,036 | | The Dream Passport web browser, with its files in `BROWSER/` and `DPWWW/`. Out of scope: the game's online features have no service to reach |
 
-Both `1ST_READ.BIN` and `MSR.BIN` are in `bootfile.cpp`'s table, and `qilin info` recognises either. **Decision (2026-11-21): the launcher is replaced natively, not lifted.** *The hand-over* below is what the replacement has to reproduce.
+Both `1ST_READ.BIN` and `MSR.BIN` are in the table of known builds (`msr/recomp/known_builds.cpp`), and `qilin info` recognises either. **Decision (2026-11-21): the launcher is replaced natively, not lifted.** *The hand-over* below is what the replacement has to reproduce.
 
 ### The hand-over between launcher and game
 
@@ -180,7 +180,7 @@ IP.BIN names it. It is `1ST_READ.BIN` on almost every disc, but not all (the ret
 - It must fit in RAM above its load address: 16 MiB less 64 KiB. `qilin` refuses anything larger.
 - **Code and data are mixed.** SH-4 code keeps its constants in literal pools next to the functions that use them, so data sits between functions and inside them. Nothing in the file says which words are which. `qilin insns` and `qilin profile` therefore cover every word, data included; separating the two is function discovery's job (`roadmap-and-design-targets.md`).
 
-A program is recognised by the SHA-256 of the whole file. `recomp/src/bootfile.cpp` holds the table of supported ones.
+A program is recognised by the SHA-256 of the whole file. `msr/recomp/known_builds.cpp` holds the table of supported ones; `recomp/src/bootfile.cpp` looks them up.
 
 ## Reading the disc
 
