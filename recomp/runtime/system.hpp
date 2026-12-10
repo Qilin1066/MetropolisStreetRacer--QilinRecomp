@@ -76,7 +76,10 @@ void backtrace(std::FILE* out, const Context& c, uint32_t stack_top, unsigned mo
 // stderr (an iPad app), the host shows it.
 void on_fatal(void (*show)(const char* message));
 void log(const char* format, ...) QILIN_PRINTF(1, 2);
-// The log file in the data folder (msr.log, msr/src/main.cpp), open until the
+// The game's short name (QILIN_APP: msr, wheeler), which messages from code
+// several ports share start with; "qilin" in the tools.
+const char* app_name();
+// The log file in the data folder (<game>.log, dreamcast/src/program.cpp), open until the
 // process ends: log, fatal and the stop report write to it as well as to
 // stderr. Null until set (and on iPadOS, where stderr is the log).
 void set_log_file(std::FILE* file);

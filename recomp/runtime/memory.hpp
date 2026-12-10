@@ -9,10 +9,12 @@
 // it can prove two accesses use different offsets from the base (constant
 // addresses at two aliases in one function), it may reorder them. Lifted code
 // that writes through one alias and reads through another has to be lifted
-// with that in mind: guest.hpp's access helpers fold a constant address to its
-// P1 view when compiled (rt::view).
+// with that in mind (Metropolis Street Racer's guest.hpp folds a constant
+// address to its P1 view, rt::view; Toy Commander's lifted code reaches RAM
+// only through P1 and sends the other views through the bus, bus.cpp).
 //
-// Runtime code: no std::format.
+// One copy for every Dreamcast port (docs/shared-code.md). Windows: needs
+// Windows 10 1803 or later (memory.cpp). Runtime code: no std::format.
 #pragma once
 
 #include <cstddef>

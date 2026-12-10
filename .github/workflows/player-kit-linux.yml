@@ -1,17 +1,18 @@
 name: Linux downloads
 
-# Builds the game's Linux downloads (tools/player-kit/package-linux.sh, as
-# Toy Commander--QilinRecomp's), x86-64 and ARM64 (the Raspberry Pi's), each
-# on its own processor: on every push, as artifacts to check; on a version
-# tag (vX.Y.Z), attached to that tag's GitHub Release as
-# MetropolisStreetRacer--QilinRecomp-X.Y.Z-linux-x86_64.tar.gz and
-# -linux-arm64.tar.gz. Built on Ubuntu 22.04, whose glibc (2.35) is the
-# oldest the downloads run on. No game data is used or included: players
-# lift the game's program from their own disc image with the bundled tools.
+# Builds each game's Linux downloads (tools/player-kit/package-linux.sh),
+# x86-64 and ARM64 (the Raspberry Pi's), each on its own processor: on every
+# push, as artifacts to check; on a game's release tag (tools/game.conf's
+# TAG_PREFIX and X.Y.Z), attached to that tag's GitHub Release as
+# <Package>-X.Y.Z-linux-x86_64.tar.gz and -linux-arm64.tar.gz. Built on
+# Ubuntu 22.04, whose glibc (2.35) is the oldest the downloads run on. No
+# game data is used or included: players lift the game's program from their
+# own disc image with the bundled tools. The same file in every project: the
+# games are tools/game.conf's (tools/player-kit/game-info.sh).
 on:
   push:
     branches: ['**']
-    tags: ['v*']
+    tags: ['v[0-9]*', '*-v[0-9]*']
   workflow_dispatch:
 
 permissions:
@@ -23,10 +24,6 @@ env:
   ZIG_AARCH64_SHA256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
   ZSTD_LICENSE_SHA256: 7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8   # zstd v1.5.7 LICENSE (BSD), for libchdr's bundled decompressor
   GLIBC_FLOOR: "2.35"     # Ubuntu 22.04's: the smoke test fails anything that needs newer
-  GAME: msr
-  PACKAGE: MetropolisStreetRacer--QilinRecomp
-  TITLE: Metropolis Street Racer
-  DISC: the North American release (MK-51012, version 1.010)
 
 # A newer push to a branch replaces the run before it. A tag's run (a release) and main's are
 # never cancelled or dropped: each has a group of its own (in a shared group a waiting run is
@@ -36,15 +33,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which games this run builds: a tag, its own game's; otherwise every game.
+  games:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      games: ${{ steps.games.outputs.games }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: games
+        run: echo "games=$(sh tools/player-kit/game-info.sh games)" >> "$GITHUB_OUTPUT"
+
   package:
-    timeout-minutes: 60
+    needs: games
+    if: needs.games.outputs.games != '[]'
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
+        game: ${{ fromJSON(needs.games.outputs.games) }}
         target:
           - { arch: x86_64, zig: x86_64, runner: ubuntu-22.04 }
           - { arch: arm64, zig: aarch64, runner: ubuntu-22.04-arm }
-    name: linux-${{ matrix.target.arch }}
+    name: ${{ matrix.game }} linux-${{ matrix.target.arch }}
     runs-on: ${{ matrix.target.runner }}
     env:
       ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/../zig-cache
@@ -53,6 +64,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0   # the tags, for the version of an untagged build
+      - name: The game (tools/game.conf)
+        env:
+          GAME: ${{ matrix.game }}
+        run: sh tools/player-kit/game-info.sh env "$GAME" | tee -a "$GITHUB_ENV"
       - name: Annotate compiler messages
         run: echo "::add-matcher::.github/matchers/compilers.json"
       - name: Build tools and SDL3's headers
@@ -86,24 +101,20 @@ jobs:
         env:
           ARCH: ${{ matrix.target.arch }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
-          else version="$(git describe --tags --always --match "v*")"; version="${version#v}"; fi
-          # A release's tag is the version CMake builds (what qilin --version prints and the launcher's
-          # updater compares): refused when they disagree (ApbArcade's check).
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            cmake_version="$(sed -nE 's/^project\(MetropolisStreetRacerQilinRecomp VERSION ([0-9]+\.[0-9]+\.[0-9]+) .*/\1/p' CMakeLists.txt)"
-            [[ "$version" == "$cmake_version" ]] || { echo "Tag v$version and CMakeLists.txt's version ($cmake_version) disagree"; exit 1; }
-          fi
+          # A release tag's version must be CMakeLists.txt's; an untagged build's is git describe's (X.Y.Z-N-gHASH).
+          version="$(sh tools/player-kit/game-info.sh version "$GAME")"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           tarball="$PACKAGE-$version-linux-$ARCH.tar.gz"
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
           BUILD_DIR="$PWD/build-player-kit-linux" tools/player-kit/package-linux.sh "$GAME" "$version" "$PWD/$tarball"
       # The launcher's build test and its portable parts, built with the bundled
-      # zig; and qilin's own tests (identify, the disc reader) with it.
+      # zig; the launcher's rebuild when the kit's CPU flags change; and qilin's
+      # own tests (identify, the disc reader) with it.
       - name: Launcher and recompiler tests (zig)
         run: |
-          cmake --build build-player-kit-linux --target qilin_launcher_cleanup_test qilin_launcher_test qilin_launcher_build_test qilin_launcher_stub msr_arm64_upgrade_test qilin_tests --parallel
-          ctest --test-dir build-player-kit-linux -R 'qilin_launcher|msr_arm64_upgrade|qilin_tests' --output-on-failure
+          cmake --build build-player-kit-linux --target qilin_launcher_cleanup_test qilin_launcher_test qilin_launcher_build_test qilin_launcher_stub qilin_arm64_upgrade_test qilin_tests --parallel
+          ctest --test-dir build-player-kit-linux -R 'qilin_launcher|qilin_arm64_upgrade|qilin_tests' --output-on-failure
+      # On ARM64, the compiled programs also run under QEMU's Cortex-A53 (no SVE or LSE).
       - name: Smoke test (the unpacked download)
         env:
           QILIN_ARM64_BASELINE_TEST: ${{ matrix.target.arch == 'arm64' && '1' || '0' }}
@@ -131,7 +142,7 @@ jobs:
               gh release upload "$GITHUB_REF_NAME" "$TARBALL" --clobber
             else
               gh release create "$GITHUB_REF_NAME" "$TARBALL" --title "$TITLE QilinRecomp $VERSION" \
-                --notes "To play on Windows: download $PACKAGE-$VERSION-windows-x64.zip below, unzip it, open the folder and double-click Play $TITLE.exe. On Linux: $PACKAGE-$VERSION-linux-x86_64.tar.gz, or -linux-arm64.tar.gz for ARM computers such as a Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS only); unpack it and double-click Play $TITLE. Choose your disc (or drag it onto the window); the first start builds the game from it. You need your own disc, $DISC, as a .cue with its .bin tracks, a .gdi or a .chd. Changes: CHANGELOG.md."
+                --notes "To play on Windows: download $PACKAGE-$VERSION-windows-x64.zip below, unzip it, open the folder and double-click Play $TITLE.exe. On Linux: $PACKAGE-$VERSION-linux-x86_64.tar.gz, or -linux-arm64.tar.gz for ARM computers such as a Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS only); unpack it and double-click Play $TITLE. Choose your disc (or drag it onto the window); the first start builds the game from it. You need your own disc, $DISC, as a .cue with its .bin tracks, a .gdi or a .chd. Changes: $CHANGELOG."
             fi
           }
           attach || { sleep 20; attach; }

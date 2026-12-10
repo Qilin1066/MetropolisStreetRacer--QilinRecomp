@@ -7,14 +7,33 @@ on:
 permissions:
   contents: read
 
+# The same file in every project: what differs is in tools/game.conf (read by
+# tools/player-kit/game-info.sh): the project's own checks (ci_checks) and
+# whether the sanitizer jobs run (CI_SANITIZE, CI_TSAN).
+
 # A newer push to the same branch or pull request replaces the run before it. Not on main or a
 # tag, where every commit's result is kept: each run there has a group of its own (in a shared
 # group a waiting run is dropped when a newer one arrives, even without cancel-in-progress).
+# A push's run and a pull request's are apart.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && github.run_id || 'latest' }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && github.run_id || 'latest' }}
   cancel-in-progress: true
 
 jobs:
+  # What tools/game.conf turns on.
+  settings:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sanitize: ${{ steps.flags.outputs.sanitize }}
+      tsan: ${{ steps.flags.outputs.tsan }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: flags
+        run: |
+          echo "sanitize=$(sh tools/player-kit/game-info.sh flag CI_SANITIZE)" >> "$GITHUB_OUTPUT"
+          echo "tsan=$(sh tools/player-kit/game-info.sh flag CI_TSAN)" >> "$GITHUB_OUTPUT"
+
   build:
     timeout-minutes: 60   # (a hung test or download doesn't hold a runner for the default six hours)
     strategy:
@@ -33,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       # Nothing .gitignore names is tracked: game data, lifted code and build output never reach the
-      # repository (Billy Hatcher's check).
+      # repository.
       - name: Check for tracked local data and build files
         shell: bash
         run: |
@@ -52,7 +71,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq g++-14 ${{ startsWith(matrix.cc, 'clang') && matrix.cc || '' }} ${{ matrix.sweep && 'binutils-sh4-linux-gnu' || '' }}
+          sudo apt-get install -y -qq g++-14 ${{ startsWith(matrix.cc, 'clang') && matrix.cc || '' }}
           # What SDL3 (fetched by CMake) builds against on Linux: without X11 or Wayland it refuses to configure.
           sudo apt-get install -y -qq libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
             libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev libdecor-0-dev libegl-dev libdrm-dev libgbm-dev \
@@ -81,22 +100,17 @@ jobs:
           else
             ctest --test-dir build -C Release --output-on-failure
           fi
-      # The sound CPU's decoder against GNU objdump over a sample of words (docs/sound.md).
-      - name: ARM decoder check
-        if: matrix.sweep
-        run: |
-          sudo apt-get install -y -qq binutils-arm-none-eabi
-          python3 tools/check/verify_arm.py --qilin build/qilin --random 300000
       # The shaders are committed as SPIR-V; check that it matches the sources and that they compile.
       - name: Shaders up to date
         if: matrix.sweep
         run: |
           sudo apt-get install -y -qq glslang-tools
           python3 tools/build_shaders.py --check
-      # The decoder against GNU objdump on all 65,536 words (no game files needed).
-      - name: Decoder sweep
+      # The project's own checks (tools/game.conf's ci_checks): its decoders against a reference, and
+      # what else its tools check (no game files needed).
+      - name: Project checks
         if: matrix.sweep
-        run: python3 tools/check/verify_decoder.py --qilin build/qilin --sweep
+        run: sh tools/player-kit/game-info.sh ci-checks
       # The Windows tool, so a disc can be read without setting up a compiler.
       - name: Upload qilin
         if: matrix.artifact
@@ -112,6 +126,8 @@ jobs:
   # job's do; what the graphics stack and SDL keep until exit is suppressed
   # (tools/check/lsan.supp). As Mario Kart: Double Dash's job.
   sanitize:
+    needs: settings
+    if: needs.settings.outputs.sanitize == '1'
     name: linux-x64-asan-ubsan
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -154,6 +170,8 @@ jobs:
   # it, with ThreadSanitizer (Clang 19). Newer kernels randomise mmap over more bits than TSan's
   # memory layout allows: lowered for the run.
   tsan:
+    needs: settings
+    if: needs.settings.outputs.tsan == '1'
     name: linux-x64-tsan
     runs-on: ubuntu-24.04
     timeout-minutes: 30

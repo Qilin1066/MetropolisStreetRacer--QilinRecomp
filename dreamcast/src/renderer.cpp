@@ -297,7 +297,10 @@ CacheHeader cache_header(const VkPhysicalDeviceProperties& p, const uint8_t* dat
 // background level). Best effort.
 void lower_this_thread() {
 #if defined(_WIN32)
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    // (Lowest: in the game's program, which raises itself to above normal
+    // (dreamcast/src/program.cpp), that is other programs' normal, where below
+    // normal would still be above it.)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
 #elif defined(__APPLE__)
     pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
 #else
@@ -625,7 +628,9 @@ struct Renderer::Impl {
     // QILIN_RENDER_STATS: where a render's time goes, logged every ten
     // seconds: the scene built on the CPU, the wait for the last render's
     // GPU work, the commands recorded and submitted, and that work's own time
-    // on the GPU (two timestamps around it; not where the queue can't time).
+    // on the GPU (two timestamps around it; not where the queue can't time),
+    // and the longest from one render's start to the next's (a stalled game
+    // thread).
     using TimingClock = std::chrono::steady_clock;
     bool timing = false;
     VkQueryPool timestamps = VK_NULL_HANDLE;
@@ -634,9 +639,9 @@ struct Renderer::Impl {
     uint64_t timestamp_mask = ~0ull;
     struct Timing {
         uint32_t renders = 0, gpu_renders = 0;
-        double build_ms = 0, wait_ms = 0, record_ms = 0, gpu_ms = 0, gpu_worst_ms = 0, worst_ms = 0;
+        double build_ms = 0, wait_ms = 0, record_ms = 0, gpu_ms = 0, gpu_worst_ms = 0, worst_ms = 0, gap_ms = 0;
     } timing_sum;
-    TimingClock::time_point timing_next{};
+    TimingClock::time_point timing_next{}, timing_last{};
 
     static double ms_between(TimingClock::time_point a, TimingClock::time_point b) {
         return std::chrono::duration<double, std::milli>(b - a).count();
@@ -680,13 +685,15 @@ struct Renderer::Impl {
         ++s.renders;
         s.build_ms += ms_between(start, waiting), s.wait_ms += ms_between(waiting, waited), s.record_ms += ms_between(waited, end);
         s.worst_ms = std::max(s.worst_ms, ms_between(start, end));
+        if (timing_last != TimingClock::time_point{}) s.gap_ms = std::max(s.gap_ms, ms_between(timing_last, start));
+        timing_last = start;
         if (end < timing_next) return;
         timing_next = end + std::chrono::seconds(10);
         const double n = std::max(s.renders, 1u), g = std::max(s.gpu_renders, 1u);
         rt::log("renderer: %u renders, CPU %.3f ms each (scene %.3f, waiting for the GPU %.3f, recording %.3f; worst %.2f), "
-                "GPU %.3f ms each (worst %.2f)",
+                "GPU %.3f ms each (worst %.2f); longest between renders %.1f ms",
                 s.renders, (s.build_ms + s.wait_ms + s.record_ms) / n, s.build_ms / n, s.wait_ms / n, s.record_ms / n, s.worst_ms,
-                s.gpu_ms / g, s.gpu_worst_ms);
+                s.gpu_ms / g, s.gpu_worst_ms, s.gap_ms);
         s = {};
     }
 

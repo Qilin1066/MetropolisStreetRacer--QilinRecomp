@@ -1,0 +1,323 @@
+// Metropolis Street Racer's own tests, included by recomp/tests/tests.cpp (whose CHECK they use)
+// before its main, which calls test_game: what only this port has, the native launcher, the intro
+// movie's ADX sound, Shinobi's settings queries (console.cpp) and the frame rate (frame_rate.cpp,
+// with QILIN_TEST_FRAME_RATE: the build gives that test the Dreamcast layer's clock).
+#include "adx.hpp"
+#include "console.hpp"
+#include "frame_rate.hpp"
+#include "launcher.hpp"
+#ifdef QILIN_TEST_FRAME_RATE
+#include "clock.hpp"
+#include "game.hpp"
+
+namespace dreamcast { void set_blank_rate(double) {} }  // no interrupt hardware in the restart fixture
+#endif
+
+namespace dreamcast::game {  // dreamcast/src/game.hpp's, which console.cpp gives
+void set_console(unsigned language, bool stereo);
+void on_sound_mode(void (*save)(bool stereo));
+}  // namespace dreamcast::game
+
+#ifdef QILIN_TEST_FRAME_RATE
+void restart_car_body(rt::Context& c) { rt::st32(c.r[4], rt::b32(100.0f)); }
+void restart_world_body(rt::Context& c) {
+    c.r[4] = 0x8C200000u;
+    rt::wrapped(c, 0x8C03C14Eu, restart_car_body);
+}
+void restart_tasks_body(rt::Context& c) { rt::wrapped(c, 0x8C03BAD4u, restart_world_body); }
+void restart_empty_body(rt::Context&) {}
+void test_frame_rate_restart() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::game::set_frame_rate(144, 0);
+    rt::st32(0x8C1BB960u, rt::b32(60.0f));
+    rt::Context c;
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    rt::st32(0x8C114888u, 123);
+    dreamcast::pause_guest_time(true);
+    rt::wrapped(c, 0x8C02CBBCu, restart_tasks_body);
+    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
+    // Simulate a newly loaded image with distinct values in the old car's
+    // memory and in the random seed. No old cached write may reach it.
+    for (unsigned i = 0; i < 16; ++i) rt::st32(0x8C200000u + 4 * i, rt::b32(1.0f));
+    rt::st32(0x8C114888u, 999);
+    msr::restart_frame_rate();
+    CHECK(rt::g_frame_share == 1.0);
+    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
+    rt::wrapped(c, 0x8C03BAD4u, restart_empty_body);
+    CHECK(rt::ld32(0x8C114888u) == 999);
+    for (unsigned i = 0; i < 16; ++i) CHECK(rt::ld32(0x8C200000u + 4 * i) == rt::b32(1.0f));
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    CHECK(rt::ld32(0x8C1BB95Cu) == rt::b32(144.0f));  // player choice survives the restart
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
+// A car the game moves outside the world step (the race's setup putting it on the grid, a restart,
+// a new race in the same car's memory) stays where the game put it: the last race's pose isn't put
+// back over it (issue #7: races starting in the air, off the track).
+constexpr uint32_t kMovedCar = 0x8C200000u;
+void moved_car_body(rt::Context& c) { rt::st32(c.r[4], rt::b32(100.0f)); }  // moves +0 only
+void moved_world_body(rt::Context& c) {
+    c.r[4] = kMovedCar;
+    rt::wrapped(c, 0x8C03C14Eu, moved_car_body);
+}
+void moved_tasks_body(rt::Context& c) { rt::wrapped(c, 0x8C03BAD4u, moved_world_body); }
+void place_car(float v) {
+    for (unsigned i = 1; i < 16; ++i) rt::st32(kMovedCar + 4 * i, rt::b32(v));
+}
+bool car_placed(float v) {
+    for (unsigned i = 1; i < 16; ++i)
+        if (rt::ld32(kMovedCar + 4 * i) != rt::b32(v)) return false;
+    return true;
+}
+void test_frame_rate_moved_car() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::game::set_frame_rate(144, 0);
+    rt::st32(0x8C1BB960u, rt::b32(60.0f));
+    rt::Context c;
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    dreamcast::pause_guest_time(true);
+    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);  // a world step
+    CHECK(rt::ld32(kMovedCar) != 0);
+    // A restart in the race: the car put on the grid between world steps.
+    place_car(5.0f);
+    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
+    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
+    CHECK(car_placed(5.0f));
+    // The race over (the menus at the game's own rate), then the next race's grid in the same memory.
+    rt::native_at(0x8C02D0D0u)->fn(c);
+    CHECK(rt::g_frame_share == 1.0);
+    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
+    place_car(7.0f);
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    CHECK(rt::g_frame_share < 1.0);
+    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
+    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
+    CHECK(car_placed(7.0f));
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
+// Two viewports each fade a car's light once a step, as the original did: the second starts from
+// the true value, not from the one the first showed between steps.
+constexpr uint32_t kFadedLight = 0x8C200000u;
+void fade_body(rt::Context& c) { rt::st32(c.r[4], rt::b32(rt::f32(rt::ld32(c.r[4])) + 0.25f)); }
+void faded_twice(rt::Context&) { CHECK(rt::ld32(kFadedLight) == rt::b32(0.5f)); }
+void test_frame_rate_split_screen_fade() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::pause_guest_time(true);
+    rt::g_frame_share = 0.5;
+    rt::st32(kFadedLight, rt::b32(0.0f));
+    rt::Context c;
+    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);  // one of the game's pictures due
+    for (uint32_t view = 0; view < 2; ++view) {
+        rt::st8(0x8C10AD99u, view);
+        c.r[4] = kFadedLight;
+        rt::wrapped(c, 0x8C036310u, fade_body);
+    }
+    CHECK(rt::ld32(kFadedLight) != rt::b32(0.5f));  // shown between steps
+    rt::wrapped(c, 0x8C02CBBCu, faded_twice);         // the game's tasks see the true value
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
+void test_scenery_interpolation() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::pause_guest_time(true);
+    rt::g_frame_share = 0.5;
+
+    constexpr uint32_t kTask = 0x8C200000u, kCones = 0x8C210000u;
+    constexpr uint32_t kFlag = 0x8C220000u, kNodes = 0x8C221000u, kVertices = 0x8C222000u;
+    constexpr uint32_t kSky = 0x8C53B50Cu;
+    rt::st32(0x8C5287FCu, 1);
+    rt::st32(0x8C528800u, kCones);
+    rt::st32(kCones, rt::b32(10.0f));
+    rt::st32(0x8C528864u, 1);
+    rt::st32(0x8C528868u, kFlag);
+    rt::st32(kFlag + 16, 3);
+    rt::st32(kFlag + 20, kNodes);
+    // Descending and aliased vertices exercise the fallback lookup.
+    rt::st32(kNodes + 4, kVertices + 12);
+    rt::st32(kNodes + 24, kVertices);
+    rt::st32(kNodes + 44, kVertices + 12);
+    rt::st32(kVertices, rt::b32(2.0f));
+    rt::st32(kVertices + 12, rt::b32(4.0f));
+    rt::st32(kSky, rt::b32(350.0f));
+
+    rt::Context c;
+    rt::wrapped(c, 0x8C02CBBCu, [](rt::Context& task) {
+        task.r[14] = kTask;
+        rt::st32(kTask + 8, 0x8C041A90u);
+        rt::wrapped(task, 0x8C041A90u, [](rt::Context&) {
+            rt::st32(kCones, rt::b32(20.0f));
+            rt::st32(0x8C5287FCu, 2);
+            rt::st32(kCones + 232, rt::b32(30.0f));
+        });
+        rt::st32(kTask + 8, 0x8C04334Au);
+        rt::wrapped(task, 0x8C04334Au, [](rt::Context&) {
+            rt::st32(kVertices, rt::b32(4.0f));
+            rt::st32(kVertices + 12, rt::b32(8.0f));
+        });
+        rt::st32(kTask + 8, 0x8C07660Cu);
+        rt::wrapped(task, 0x8C07660Cu, [](rt::Context&) { rt::st32(kSky, rt::b32(10.0f)); });
+    });
+    CHECK(rt::ld32(kCones) == rt::b32(15.0f));
+    CHECK(rt::ld32(kCones + 232) == rt::b32(30.0f));
+    CHECK(rt::ld32(kVertices) == rt::b32(3.0f));
+    CHECK(rt::ld32(kVertices + 12) == rt::b32(6.0f));
+    CHECK(rt::ld32(kSky) == rt::b32(0.0f));
+
+    rt::st32(kCones, rt::b32(99.0f));
+    rt::wrapped(c, 0x8C02CBBCu, [](rt::Context&) {
+        CHECK(rt::ld32(kCones) == rt::b32(99.0f));
+        CHECK(rt::ld32(kVertices) == rt::b32(4.0f));
+        CHECK(rt::ld32(kVertices + 12) == rt::b32(8.0f));
+        CHECK(rt::ld32(kSky) == rt::b32(10.0f));
+    });
+    CHECK(rt::ld32(kCones) == rt::b32(99.0f));
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+#endif
+
+void test_launcher() {
+    std::string program;
+    auto args = msr::launcher_arguments("1st_read.bin -DEMO=3 -ZONE=2 -SPEED=0", program);
+    CHECK(program == "1ST_READ.BIN");
+    CHECK((args == std::vector<std::string>{"-DEMO=-1", "-DEMO=3", "-ZONE=2", "-SPEED=0"}));
+    msr::launcher_arguments("\\sg_dpldr.bin", program);
+    CHECK(program == "SG_DPLDR.BIN");
+    std::vector<uint8_t> block(msr::kArgumentBlockSize, 0xEE);
+    CHECK(msr::write_argument_block(block, args));
+    const std::string expect = std::string("\\manifest.bin\0-DEMO=-1\0-DEMO=3\0-ZONE=2\0-SPEED=0\0\0\0", 50);
+    CHECK(std::equal(expect.begin(), expect.end(), block.begin()));
+    CHECK(std::all_of(block.begin() + 50, block.end(), [](uint8_t b) { return b == 0; }));
+    CHECK(!msr::write_argument_block(block, {"x"}));                        // too short for the game's count
+    CHECK(!msr::write_argument_block(block, {std::string(600, 'a')}));      // doesn't fit
+}
+
+// ADX decoding: one mono frame of 32 samples, each error 1 at scale 100.
+void test_adx() {
+    std::vector<uint8_t> adx = {0x80, 0x00, 0x00, 0x10, 3, 18, 4, 1, 0, 0, 0xAC, 0x44, 0, 0, 0, 32, 0x01, 0xF4, 4, 0};
+    adx.resize(0x14, 0);
+    // The data starts at the copyright offset (0x10) + 4 = 0x14.
+    adx.push_back(0), adx.push_back(100);
+    for (int i = 0; i < 16; ++i) adx.push_back(0x11);
+    msr::Pcm pcm;
+    std::string why;
+    CHECK(msr::decode_adx(adx, pcm, why));
+    CHECK(pcm.rate == 44100 && pcm.left_right.size() == 64);
+    CHECK(pcm.left_right[0] == 100 && pcm.left_right[1] == 100);  // mono, doubled
+    CHECK(pcm.left_right[2] > 100);                               // the prediction adds to the next
+    const auto saved = pcm.left_right;
+    adx[4] = 4;                                                    // the exponential-scale encoding
+    CHECK(!msr::decode_adx(adx, pcm, why));
+    adx[4] = 3, adx[15] = 64;                                      // more samples than the data holds
+    CHECK(!msr::decode_adx(adx, pcm, why));
+    CHECK(pcm.rate == 44100 && pcm.left_right == saved);
+    adx[12] = adx[13] = adx[14] = adx[15] = 255;
+    CHECK(!msr::decode_adx(adx, pcm, why));
+    CHECK(pcm.left_right == saved);
+    adx[12] = adx[13] = adx[14] = 0; adx[15] = 32;
+    adx[2] = adx[3] = 0;
+    CHECK(!msr::decode_adx(adx, pcm, why));
+    adx[3] = 0x10;
+    CHECK(msr::decode_adx(adx, pcm, why) && why.empty());
+    adx[9] = 4;  // rate exceeds the playback stream's limit
+    CHECK(!msr::decode_adx(adx, pcm, why));
+    adx[9] = 0;
+    adx[16] = 0xFF;  // high-pass cutoff above Nyquist
+    CHECK(!msr::decode_adx(adx, pcm, why));
+    adx[16] = 1;
+    adx[15] = 0;
+    CHECK(!msr::decode_adx(adx, pcm, why) && pcm.left_right == saved);
+
+    // Split reads inside a block and across the next block boundary.
+    adx[15] = 64;
+    const std::vector<uint8_t> block(adx.begin() + 0x14, adx.end());
+    adx.insert(adx.end(), block.begin(), block.end());
+    adx.back() = 0x7F;
+    CHECK(msr::decode_adx(adx, pcm, why));
+    auto stream = msr::AdxDecoder::open(adx, why);
+    CHECK(stream.has_value());
+    if (stream) {
+        std::vector<int16_t> chunked(128);
+        CHECK(stream->read(std::span(chunked).first(6)) == 3);
+        CHECK(stream->read(std::span(chunked).subspan(6, 62)) == 31);
+        CHECK(stream->read(std::span(chunked).subspan(68)) == 30);
+        CHECK(stream->remaining() == 0 && chunked == pcm.left_right);
+    }
+}
+
+int g_saved_mode = -1;  // what the settings were told: 1 stereo, 0 mono
+
+// Shinobi's language and sound-mode queries, and setting the sound mode.
+void test_console() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::install_console_settings();
+    dreamcast::game::set_console(3, false);  // French, mono
+    dreamcast::game::on_sound_mode([](bool stereo) { g_saved_mode = stereo ? 1 : 0; });
+    constexpr uint32_t kGetLanguage = 0x8C1304BCu, kGetSound = 0x8C13043Eu, kSetSound = 0x8C130408u;
+    constexpr uint32_t kWorkArea = 0x8C151E08u, kOut = 0x8C200000u;
+    rt::Context c;
+    const auto call = [&](uint32_t native, uint32_t r4) {
+        c.r[4] = r4;
+        rt::native_at(native)->fn(c);
+        return c.r[0];
+    };
+    // No work area yet: the queries fail and leave 0; a null r4 fails without a store.
+    rt::st32(kOut, 0xDEADBEEFu);
+    CHECK(call(kGetLanguage, kOut) == 0xFFFFFFFFu && rt::ld32(kOut) == 0);
+    CHECK(call(kGetLanguage, 0) == 0xFFFFFFFFu);
+    CHECK(call(kSetSound, 0) == 0xFFFFFFFFu && g_saved_mode == -1);
+    // With one: the answers, and the boot ROM's copies the queries leave.
+    rt::st32(kWorkArea, 0x8C300000u);
+    CHECK(call(kGetLanguage, kOut) == 0 && rt::ld32(kOut) == 3 && rt::ld8(0x8C00007Du) == 3);
+    CHECK(call(kGetSound, kOut) == 0 && rt::ld32(kOut) == 1 && rt::ld8(0x8C00007Eu) == 1);
+    // Setting it: 0 or 1 only, passed on for the settings file.
+    CHECK(call(kSetSound, 2) == 0xFFFFFFFFu && g_saved_mode == -1);
+    CHECK(call(kSetSound, 0) == 0 && g_saved_mode == 1);
+    CHECK(call(kGetSound, kOut) == 0 && rt::ld32(kOut) == 0);
+    rt::g_mem = saved;
+}
+
+void test_game() {
+#ifdef QILIN_TEST_FRAME_RATE
+    msr::install_frame_rate();
+    test_frame_rate_restart();
+    test_frame_rate_moved_car();
+    test_frame_rate_split_screen_fade();
+    test_scenery_interpolation();
+#endif
+    test_launcher();
+    test_adx();
+    test_console();
+}

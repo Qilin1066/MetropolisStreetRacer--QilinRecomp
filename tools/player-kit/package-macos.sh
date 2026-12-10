@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds the game's macOS download (what package.sh is for Windows; Toy
-# Commander's):
-#   tools/player-kit/package-macos.sh msr <version> <out.dmg>
+# Builds a game's macOS download (what package.sh is for Windows):
+#   tools/player-kit/package-macos.sh <game> <version> <out.dmg>
+# (<game>: one of tools/game.conf's GAMES.)
 #
 # On a Mac with Xcode 16 or newer, universal (arm64 and x86_64), into a disk
 # image holding the app, a link to /Applications and README.txt:
@@ -9,7 +9,7 @@
 #                       MacOS/Play <Title>            the launcher
 #                       Frameworks/libMoltenVK.dylib  Vulkan over Metal
 #                       Resources/AppIcon.icns, LICENSES/
-#                       Resources/kit/  qilin, lib/libmsr_kit.a, include/,
+#                       Resources/kit/  qilin, lib/lib<game>_kit.a, include/,
 #                                       build-flags.txt, game.txt, files.txt,
 #                                       VERSION
 #                       Resources/ios-kit/  the iOS kit, for "Play on iPad"
@@ -35,7 +35,7 @@
 #   BUILD_DIR         where to build (default build-player-kit-macos)
 #   CMAKE_EXTRA       more cmake arguments (e.g. -DFETCHCONTENT_SOURCE_DIR_IMGUI=...)
 set -eu
-[ $# -eq 3 ] || { echo "usage: tools/player-kit/package-macos.sh msr <version> <out.dmg>" >&2; exit 2; }
+[ $# -eq 3 ] || { echo "usage: tools/player-kit/package-macos.sh <game> <version> <out.dmg>" >&2; exit 2; }
 game=$1
 version=$2
 out=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
@@ -56,8 +56,8 @@ launcher="Play $TITLE"
 
 # shellcheck disable=SC2086
 cmake -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" \
-      -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON ${CMAKE_EXTRA:-}
-cmake --build "$build" --target qilin qilin_launcher msr_kit msr_kit_link_check --parallel
+      -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON $KIT_CMAKE_ARGS ${CMAKE_EXTRA:-}
+cmake --build "$build" --target qilin qilin_launcher "${game}_kit" "${game}_kit_link_check" --parallel
 mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
 cmake --install "$build" --component "$game" --prefix "$contents/Resources"
 # The iOS kit: built for iPadOS and iOS (a CMake build of its own), as it is.
@@ -151,8 +151,9 @@ on iPad") contains MoltenVK ${MOLTENVK_VERSION} too, built for iPadOS and iOS:
 the static library (MoltenVK.xcframework, ios-arm64) from its release's
 MoltenVK-ios.tar (SHA-256 ${MOLTENVK_IOS_SHA256:?set MOLTENVK_IOS_SHA256}),
 unchanged, with the same contents and licences. The iOS kit's other parts
-(SDL3, Dear ImGui, Vulkan-Headers, volk, pl_mpeg, libchdr and what it
-bundles) are the ones whose licences are beside this folder.
+(SDL3, Dear ImGui, Vulkan-Headers, volk, ${EXTRA_COMPONENTS}AMD FidelityFX FSR 1,
+SMAA, libchdr and what it bundles) are the ones whose licences are beside
+this folder.
 EOF
 
 # Every file the release holds (itself too), relative to the app: the

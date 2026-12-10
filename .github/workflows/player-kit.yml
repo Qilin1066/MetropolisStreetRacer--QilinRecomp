@@ -1,15 +1,16 @@
-name: Windows download
+name: Windows downloads
 
-# Builds the game's Windows download (tools/player-kit/package.sh, as Toy
-# Commander--QilinRecomp's): on every push, as an artifact to check; on a
-# version tag (vX.Y.Z), attached to that tag's GitHub Release as
-# MetropolisStreetRacer--QilinRecomp-X.Y.Z-windows-x64.zip. No game data is
-# used or included: players lift the game's program from their own disc image
-# with the bundled tools.
+# Builds each game's Windows download (tools/player-kit/package.sh, as
+# Punch-Out's): on every push to any branch, as artifacts to check; on a
+# game's release tag (tools/game.conf's TAG_PREFIX and X.Y.Z), attached to
+# that tag's GitHub Release as <Package>-X.Y.Z-windows-x64.zip. No game data
+# is used or included: players lift the game's program from their own disc
+# image with the bundled tools. The same file in every project: the games are
+# tools/game.conf's (tools/player-kit/game-info.sh).
 on:
   push:
     branches: ['**']
-    tags: ['v*']
+    tags: ['v[0-9]*', '*-v[0-9]*']
   workflow_dispatch:
 
 permissions:
@@ -20,10 +21,6 @@ env:
   LLVM_MINGW_CROSS_SHA256: 919380403de87dca3c581c2053230cd298af5e891286628ba0613b7fed370926
   LLVM_MINGW_WINDOWS_SHA256: 552191b5754c49a5a20723276a6fc56541ea1922c4c50b7b669022333fc1b40f
   ZSTD_LICENSE_SHA256: 7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8   # zstd v1.5.7 LICENSE (BSD), for libchdr's bundled decompressor
-  GAME: msr
-  PACKAGE: MetropolisStreetRacer--QilinRecomp
-  TITLE: Metropolis Street Racer
-  DISC: the North American release (MK-51012, version 1.010)
 
 # A newer push to a branch replaces the run before it. A tag's run (a release) and main's are
 # never cancelled or dropped: each has a group of its own (in a shared group a waiting run is
@@ -33,13 +30,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which games this run builds: a tag, its own game's; otherwise every game.
+  games:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      games: ${{ steps.games.outputs.games }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: games
+        run: echo "games=$(sh tools/player-kit/game-info.sh games)" >> "$GITHUB_OUTPUT"
+
   package:
+    needs: games
+    if: needs.games.outputs.games != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        game: ${{ fromJSON(needs.games.outputs.games) }}
+    name: ${{ matrix.game }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0   # the tags, for the version of an untagged build
+      - name: The game (tools/game.conf)
+        env:
+          GAME: ${{ matrix.game }}
+        run: sh tools/player-kit/game-info.sh env "$GAME" | tee -a "$GITHUB_ENV"
       - name: Annotate compiler messages
         run: echo "::add-matcher::.github/matchers/compilers.json"
       - name: Ninja and zip (Linux, for the cross build)
@@ -62,16 +81,14 @@ jobs:
           echo "LLVM_MINGW_WINDOWS=$PWD/windows/llvm-mingw-$LLVM_MINGW-ucrt-x86_64" >> "$GITHUB_ENV"
       - name: Package
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
-          else version="$(git describe --tags --always --match "v*")"; version="${version#v}"; fi
-          # A release's tag is the version CMake builds (what qilin --version prints and the launcher's
-          # updater compares): refused when they disagree (ApbArcade's check).
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            cmake_version="$(sed -nE 's/^project\(MetropolisStreetRacerQilinRecomp VERSION ([0-9]+\.[0-9]+\.[0-9]+) .*/\1/p' CMakeLists.txt)"
-            [[ "$version" == "$cmake_version" ]] || { echo "Tag v$version and CMakeLists.txt's version ($cmake_version) disagree"; exit 1; }
-          fi
+          # A release tag's version must be CMakeLists.txt's; an untagged build's is git describe's (X.Y.Z-N-gHASH).
+          version="$(sh tools/player-kit/game-info.sh version "$GAME")"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           tools/player-kit/package.sh "$GAME" "$version" "$PWD/$PACKAGE-$version-windows-x64.zip"
+      # The zip as a player gets it: the files the launcher needs, kit/files.txt naming every
+      # file and nothing else, and game.txt's names for this game's releases.
+      - name: Check the zip
+        run: sh tools/player-kit/check-windows.sh "$GAME" "$PACKAGE-$VERSION-windows-x64.zip" "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PACKAGE }}-${{ env.VERSION }}-windows-x64
@@ -93,7 +110,7 @@ jobs:
               gh release upload "$GITHUB_REF_NAME" "$zip" --clobber
             else
               gh release create "$GITHUB_REF_NAME" "$zip" --title "$TITLE QilinRecomp $VERSION" \
-                --notes "To play: download $zip below, unzip it, open the folder and double-click Play $TITLE.exe. Choose your disc (or drag it onto the window); the first start builds the game from it in a few minutes. You need your own disc, $DISC, as a .cue with its .bin tracks, a .gdi or a .chd. Changes: CHANGELOG.md."
+                --notes "To play: download $zip below, unzip it, open the folder and double-click Play $TITLE.exe. Choose your disc (or drag it onto the window); the first start builds the game from it in a few minutes. You need your own disc, $DISC, as a .cue with its .bin tracks, a .gdi or a .chd. Changes: $CHANGELOG."
             fi
           }
           attach || { sleep 20; attach; }

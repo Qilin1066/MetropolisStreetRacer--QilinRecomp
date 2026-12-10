@@ -2,8 +2,19 @@
 #include "memory.hpp"
 
 #if defined(_WIN32)
+// VirtualAlloc2, MapViewOfFile3, UnmapViewOfFile2 (Windows 10 1803+) are found
+// at run time (below): no import library. MinGW's headers declare them from
+// Windows 10 1803 (RS4) only, which newer releases (llvm-mingw's) don't assume
+// by default.
+#if !defined(_MSC_VER) && !defined(NTDDI_VERSION)
+#define NTDDI_VERSION 0x0A000005
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 
 #include <vector>

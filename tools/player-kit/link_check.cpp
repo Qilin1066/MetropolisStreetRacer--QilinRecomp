@@ -25,7 +25,7 @@ extern const char g_driver_sha256[] = "";
 }  // namespace qilin::arm_rt
 
 namespace qilin::armgen {
-// The driver's reset and FIQ vectors (msr/src/sound_cpu.cpp calls them by name).
+// The driver's reset and FIQ vectors (shinobi/src/sound_cpu.cpp calls them by name).
 void arm_000000(arm_rt::Context&) {}
 void arm_00001c(arm_rt::Context&) {}
 }  // namespace qilin::armgen

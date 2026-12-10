@@ -13,7 +13,7 @@
 #include "guest.hpp"
 #include "system.hpp"
 
-namespace msr {
+namespace shinobi {
 
 namespace rt = qilin::rt;
 
@@ -28,7 +28,7 @@ bool g_enabled = false;     // +8 bit 0: writes to the time are allowed
 // An access the clock doesn't take: said in full (the stop's value is the address; the bus
 // names the instruction), as the on-chip registers' are.
 [[noreturn]] void unsupported(uint32_t a, bool write, uint32_t v, unsigned n) {
-    rt::log("msr: the game %s the real-time clock at %08X (%u bytes, value %08X), which it doesn't take", write ? "writes" : "reads", a, n, v);
+    rt::log("%s: the game %s the real-time clock at %08X (%u bytes, value %08X), which it doesn't take", rt::app_name(), write ? "writes" : "reads", a, n, v);
     throw rt::Stop{rt::Stop::Unsupported, 0, a};
 }
 
@@ -108,4 +108,4 @@ void write(uint32_t a, uint32_t v, unsigned n) {
 
 void map_rtc() { rt::map({kBase, kBase + 12u, "real-time clock", read, write}); }
 
-}  // namespace msr
+}  // namespace shinobi

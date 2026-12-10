@@ -1,7 +1,8 @@
 #!/bin/sh
-# Builds the game's Linux download, for the processor it runs on (x86-64 or
-# ARM64, the Raspberry Pi's), as Toy Commander's:
-#   tools/player-kit/package-linux.sh msr <version> <out.tar.gz>
+# Builds a game's Linux download, for the processor it runs on (x86-64 or
+# ARM64, the Raspberry Pi's):
+#   tools/player-kit/package-linux.sh <game> <version> <out.tar.gz>
+# (<game>: one of tools/game.conf's GAMES.)
 #
 # Built with the zig it bundles (zig cc and zig c++ as CMake's compilers),
 # so the kit's library has the libc++ the player's compiles link with, for
@@ -11,13 +12,12 @@
 # SDL3. Everything is compiled for the processor family's baseline
 # (-mcpu=baseline), not this computer's. Then lays out:
 #   <Package>/Play <Title>, README.txt, LICENSES/
-#   <Package>/kit/  qilin, lib/libmsr_kit.a, include/, build-flags.txt,
+#   <Package>/kit/  qilin, lib/lib<game>_kit.a, include/, build-flags.txt,
 #                   game.txt, files.txt, VERSION, icon.png,
 #                   toolchain/zig/ (the zig release, less other systems' C libraries)
-# Nothing in it is made from the game: the player's computer takes MSR.BIN
-# and the sound driver from their own disc image, lifts them and compiles
-# that code with the bundled zig (Play <Title>, the launcher,
-# tools/player-kit/launcher).
+# Nothing in it is made from the game: the player's computer takes the
+# game's program from their own disc image, lifts it and compiles that code
+# with the bundled zig (Play <Title>, the launcher, tools/player-kit/launcher).
 #
 # Environment:
 #   ZIG_DIR        the unpacked zig release for this processor (pinned by the workflow)
@@ -25,7 +25,7 @@
 #   BUILD_DIR      where to build (default build-player-kit-linux)
 #   CMAKE_EXTRA    more cmake arguments (e.g. -DFETCHCONTENT_SOURCE_DIR_IMGUI=...)
 set -eu
-[ $# -eq 3 ] || { echo "usage: tools/player-kit/package-linux.sh msr <version> <out.tar.gz>" >&2; exit 2; }
+[ $# -eq 3 ] || { echo "usage: tools/player-kit/package-linux.sh <game> <version> <out.tar.gz>" >&2; exit 2; }
 game=$1
 version=$2
 out=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
@@ -37,7 +37,7 @@ build=${BUILD_DIR:-$root/build-player-kit-linux}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT   # however it ends: a failure part-way left hundreds of MB behind
 pkg="$stage/$PACKAGE"
-exe=${EXE%.exe}   # MetropolisStreetRacer: no .exe on Linux
+exe=${EXE%.exe}   # no .exe on Linux
 
 # zig as CMake's compilers and archiver, through wrappers (CMake wants one
 # program per tool).
@@ -56,8 +56,8 @@ wrap zig-ranlib ranlib
 cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_C_COMPILER="$tools/zig-cc" -DCMAKE_CXX_COMPILER="$tools/zig-c++" \
       -DCMAKE_AR="$tools/zig-ar" -DCMAKE_RANLIB="$tools/zig-ranlib" \
-      -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON ${CMAKE_EXTRA:-}
-cmake --build "$build" --target qilin qilin_launcher msr_kit msr_kit_link_check --parallel
+      -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON $KIT_CMAKE_ARGS ${CMAKE_EXTRA:-}
+cmake --build "$build" --target qilin qilin_launcher "${game}_kit" "${game}_kit_link_check" --parallel
 cmake --install "$build" --component "$game" --prefix "$pkg"
 
 cp "$build/qilin_launcher" "$pkg/Play $TITLE"
@@ -79,7 +79,7 @@ done
 # What the launcher needs to know about the game (games.sh), and the
 # compiler: the bundled zig, run as `zig c++`.
 write_game_txt "$pkg/kit/game.txt" "$exe" "toolchain/zig/zig" "c++"
-fill "$here/README-linux.txt.in" | sed "s|@EXE_LINUX@|$exe|g" > "$pkg/README.txt"
+fill "$here/README-linux.txt.in" > "$pkg/README.txt"
 printf '%s\n' "$version" > "$pkg/kit/VERSION"
 python3 "$here/launcher/make_icon.py" --png "$pkg/kit/icon.png"   # the menu entry's
 

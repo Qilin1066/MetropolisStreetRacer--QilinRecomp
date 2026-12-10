@@ -31,6 +31,6 @@ README and NEWS, release 13.0.04 and later):
 
 This project (GPL-3.0) takes them under the GPL, version 3 of the licence
 being one of the later versions the first choice allows; the glyphs as
-converted are in the project's source (msr/src/romfont_glyphs.inc), which
+converted are in the project's source (shinobi/src/romfont_glyphs.inc), which
 says so at its top. Unifont is by Roman Czyborra, Paul Hardy and its other
 contributors (Unifont's README names them).

@@ -29,15 +29,9 @@
 #include "decoder.hpp"
 #include "drive.hpp"
 #include "romfont.hpp"
-#include "adx.hpp"
-#include "launcher.hpp"
-#include "frame_rate.hpp"
+#include "onchip.hpp"
 #include "rtc.hpp"
 #include "bus.hpp"
-#ifdef QILIN_TEST_FRAME_RATE
-#include "game.hpp"
-#include "clock.hpp"
-#endif
 #include "transfer.hpp"
 #include "system.hpp"
 #include "gdrom.hpp"
@@ -50,10 +44,6 @@
 #include "sha256.hpp"
 
 using namespace qilin;
-
-#ifdef QILIN_TEST_FRAME_RATE
-namespace dreamcast { void set_blank_rate(double) {} }  // no interrupt hardware in the restart fixture
-#endif
 
 namespace {
 
@@ -255,10 +245,15 @@ void test_boot_file() {
         }
         CHECK(threw);
         CHECK(known_build(boot->sha256) == nullptr);
-        const KnownBuild* game = known_build("7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888");
-        CHECK(game && game->file == "MSR.BIN" && game->version == "V1.010");
-        const KnownBuild* launcher = known_build("b5515a96ba7e67dc2dfe08b6adf7d99a4d6c95e7e9fb015fe1f70dffa59af0e9");
-        CHECK(launcher && launcher->file == "1ST_READ.BIN" && launcher->product_number == "MK-51012");
+        // The game's own table (<game>/recomp/known_builds.cpp): each build found by its SHA-256,
+        // and each supported disc's program one of them.
+        CHECK(!known_builds().empty());
+        for (const KnownBuild& build : known_builds())
+            CHECK(build.sha256.size() == 64 && known_build(build.sha256) == &build && !build.file.empty());
+        for (const SupportedDisc& disc : supported_discs()) {
+            const KnownBuild* program = known_build(disc.sha256);
+            CHECK(program && program->file == disc.program && program->product_number == disc.product && program->version == disc.version);
+        }
         const std::string json = to_json(*boot, nullptr);
         CHECK(json.contains("\"build\": null"));
         CHECK(json.contains("\"load_address\": \"0x8C010000\""));
@@ -1541,7 +1536,7 @@ void check_disc_contents(const GdRom& disc, const SyntheticDisc& s) {
 
 void test_gdrom() {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "qilin_msr_tests";
+    const fs::path dir = fs::temp_directory_path() / (std::string("qilin_") + rt::app_name() + "_tests");
     fs::remove_all(dir);
     fs::create_directories(dir);
     SyntheticDisc s;
@@ -1599,7 +1594,7 @@ void test_gdrom() {
             CHECK(!disc->read(45039, 12, span));
             CHECK(std::ranges::all_of(span, [](uint8_t byte) { return byte == 0xA5; }));
 
-            auto drive = msr::Drive::of_image(*disc);
+            auto drive = shinobi::Drive::of_image(*disc);
             const auto await_batch = [&](uint32_t sector, uint32_t count, uint8_t* out) {
                 const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
                 do {
@@ -1635,7 +1630,7 @@ void test_gdrom() {
             std::array<uint8_t, 4 * 2048> span{};
             const auto result = disc->read(45003, 4, span);
             CHECK(!result && result.error().contains("45005") && result.error().contains("invalid Mode 1"));
-            auto drive = msr::Drive::of_image(*disc);
+            auto drive = shinobi::Drive::of_image(*disc);
             drive->prefetch(45003, 4);  // includes a bad sector beyond the current DMA
             CHECK(drive->read_many(45003, 1, span.data()));
             CHECK(std::memcmp(span.data(), s.at(45003), 2048) == 0);
@@ -1834,7 +1829,7 @@ void test_gdrom() {
 // program, and inputs that can't be read; and .chd images libchdr refuses.
 void test_identify() {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "qilin_msr_identify";
+    const fs::path dir = fs::temp_directory_path() / (std::string("qilin_") + rt::app_name() + "_identify");
     fs::remove_all(dir);
     fs::create_directories(dir);
     SyntheticDisc s;
@@ -1858,7 +1853,7 @@ void test_identify() {
         {"Fixture (World)", "T-00000", "V1.002", "1ST_READ.BIN", zero},
         {"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", sha},
     };
-    const SupportedDisc elsewhere[] = {{"Fixture (World)", "T-00000", "V1.002", "MSR.BIN", sha}};
+    const SupportedDisc elsewhere[] = {{"Fixture (World)", "T-00000", "V1.002", "ALT.BIN", sha}};
 
     const Identity right = identify(cue, "Fixture (World)", discs);
     CHECK(right.ok && right.code == 0 && right.title == "Fixture (World)" && right.id == "T-00000" && right.version == "1.002");
@@ -1877,13 +1872,16 @@ void test_identify() {
     // A Dreamcast disc without the game's program.
     const Identity absent = identify(cue, "Fixture (World)", elsewhere);
     CHECK(!absent.ok && absent.code == 3 && absent.title == "A SYNTHETIC DISC");
-    CHECK(absent.message == "This disc (A SYNTHETIC DISC, product T-00000, version 1.002) has no MSR.BIN, the game's program. "
+    CHECK(absent.message == "This disc (A SYNTHETIC DISC, product T-00000, version 1.002) has no ALT.BIN, the game's program. "
                             "This download is for Fixture (World), T-00000 version 1.002.");
     CHECK(identify(cue, "No Such Build", discs).code == 2);
-    // The real table: this synthetic disc isn't Metropolis Street Racer.
+    // The real table: this synthetic disc isn't the game.
     CHECK(supported_discs().size() == 1 && supported_discs()[0].sha256.size() == 64);
-    const Identity real = identify(cue, "Metropolis Street Racer (USA)");
-    CHECK(!real.ok && real.code == 3 && real.message.ends_with("This download is for Metropolis Street Racer (USA), MK-51012 version 1.010."));
+    const SupportedDisc& ours = supported_discs()[0];
+    const Identity real = identify(cue, ours.title);
+    CHECK(ours.version.starts_with("V"));
+    CHECK(!real.ok && real.code == 3 &&
+          real.message.ends_with(std::format("This download is for {}, {} version {}.", ours.title, ours.product, ours.version.substr(1))));
     // The JSON: one object, the message escaped.
     Identity quoted = right;
     quoted.message = "a \"quote\"\\ and\na line";
@@ -2068,7 +2066,7 @@ void scheduler(rt::Context& c, int rounds) {
 // The launcher's replacement: what the game is restarted with, and its argument block.
 
 void test_transfer_ranges() {
-    using namespace msr::transfer;
+    using namespace shinobi::transfer;
     CHECK(read_bytes(150, 1) == 2048u);
     CHECK(!read_bytes(149, 1) && !read_bytes(150, 0));
     CHECK(read_bytes(150, 0x1FFFFF) == 0xFFFFF800u);
@@ -2078,261 +2076,6 @@ void test_transfer_ranges() {
     CHECK(address_range(0xFFFFF800u, 2048));
     CHECK(!address_range(0xFFFFF800u, 2049));
     CHECK(!address_range(0x8C000000u, UINT32_MAX));
-}
-
-#ifdef QILIN_TEST_FRAME_RATE
-void restart_car_body(rt::Context& c) { rt::st32(c.r[4], rt::b32(100.0f)); }
-void restart_world_body(rt::Context& c) {
-    c.r[4] = 0x8C200000u;
-    rt::wrapped(c, 0x8C03C14Eu, restart_car_body);
-}
-void restart_tasks_body(rt::Context& c) { rt::wrapped(c, 0x8C03BAD4u, restart_world_body); }
-void restart_empty_body(rt::Context&) {}
-void test_frame_rate_restart() {
-    rt::GuestMemory memory;
-    CHECK(memory.ok());
-    if (!memory.ok()) return;
-    uint8_t* const saved = rt::g_mem;
-    rt::g_mem = memory.base();
-    msr::restart_frame_rate();
-    dreamcast::game::set_frame_rate(144, 0);
-    rt::st32(0x8C1BB960u, rt::b32(60.0f));
-    rt::Context c;
-    rt::native_at(0x8C02D0E6u)->fn(c);
-    rt::st32(0x8C114888u, 123);
-    dreamcast::pause_guest_time(true);
-    rt::wrapped(c, 0x8C02CBBCu, restart_tasks_body);
-    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
-    // Simulate a newly loaded image with distinct values in the old car's
-    // memory and in the random seed. No old cached write may reach it.
-    for (unsigned i = 0; i < 16; ++i) rt::st32(0x8C200000u + 4 * i, rt::b32(1.0f));
-    rt::st32(0x8C114888u, 999);
-    msr::restart_frame_rate();
-    CHECK(rt::g_frame_share == 1.0);
-    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
-    rt::wrapped(c, 0x8C03BAD4u, restart_empty_body);
-    CHECK(rt::ld32(0x8C114888u) == 999);
-    for (unsigned i = 0; i < 16; ++i) CHECK(rt::ld32(0x8C200000u + 4 * i) == rt::b32(1.0f));
-    rt::native_at(0x8C02D0E6u)->fn(c);
-    CHECK(rt::ld32(0x8C1BB95Cu) == rt::b32(144.0f));  // player choice survives the restart
-    dreamcast::pause_guest_time(false);
-    msr::restart_frame_rate();
-    rt::g_mem = saved;
-}
-
-// A car the game moves outside the world step (the race's setup putting it on the grid, a restart,
-// a new race in the same car's memory) stays where the game put it: the last race's pose isn't put
-// back over it (issue #7: races starting in the air, off the track).
-constexpr uint32_t kMovedCar = 0x8C200000u;
-void moved_car_body(rt::Context& c) { rt::st32(c.r[4], rt::b32(100.0f)); }  // moves +0 only
-void moved_world_body(rt::Context& c) {
-    c.r[4] = kMovedCar;
-    rt::wrapped(c, 0x8C03C14Eu, moved_car_body);
-}
-void moved_tasks_body(rt::Context& c) { rt::wrapped(c, 0x8C03BAD4u, moved_world_body); }
-void place_car(float v) {
-    for (unsigned i = 1; i < 16; ++i) rt::st32(kMovedCar + 4 * i, rt::b32(v));
-}
-bool car_placed(float v) {
-    for (unsigned i = 1; i < 16; ++i)
-        if (rt::ld32(kMovedCar + 4 * i) != rt::b32(v)) return false;
-    return true;
-}
-void test_frame_rate_moved_car() {
-    rt::GuestMemory memory;
-    CHECK(memory.ok());
-    if (!memory.ok()) return;
-    uint8_t* const saved = rt::g_mem;
-    rt::g_mem = memory.base();
-    msr::restart_frame_rate();
-    dreamcast::game::set_frame_rate(144, 0);
-    rt::st32(0x8C1BB960u, rt::b32(60.0f));
-    rt::Context c;
-    rt::native_at(0x8C02D0E6u)->fn(c);
-    dreamcast::pause_guest_time(true);
-    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);  // a world step
-    CHECK(rt::ld32(kMovedCar) != 0);
-    // A restart in the race: the car put on the grid between world steps.
-    place_car(5.0f);
-    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
-    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
-    CHECK(car_placed(5.0f));
-    // The race over (the menus at the game's own rate), then the next race's grid in the same memory.
-    rt::native_at(0x8C02D0D0u)->fn(c);
-    CHECK(rt::g_frame_share == 1.0);
-    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
-    place_car(7.0f);
-    rt::native_at(0x8C02D0E6u)->fn(c);
-    CHECK(rt::g_frame_share < 1.0);
-    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
-    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
-    CHECK(car_placed(7.0f));
-    dreamcast::pause_guest_time(false);
-    msr::restart_frame_rate();
-    rt::g_mem = saved;
-}
-
-// Two viewports each fade a car's light once a step, as the original did: the second starts from
-// the true value, not from the one the first showed between steps.
-constexpr uint32_t kFadedLight = 0x8C200000u;
-void fade_body(rt::Context& c) { rt::st32(c.r[4], rt::b32(rt::f32(rt::ld32(c.r[4])) + 0.25f)); }
-void faded_twice(rt::Context&) { CHECK(rt::ld32(kFadedLight) == rt::b32(0.5f)); }
-void test_frame_rate_split_screen_fade() {
-    rt::GuestMemory memory;
-    CHECK(memory.ok());
-    if (!memory.ok()) return;
-    uint8_t* const saved = rt::g_mem;
-    rt::g_mem = memory.base();
-    msr::restart_frame_rate();
-    dreamcast::pause_guest_time(true);
-    rt::g_frame_share = 0.5;
-    rt::st32(kFadedLight, rt::b32(0.0f));
-    rt::Context c;
-    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);  // one of the game's pictures due
-    for (uint32_t view = 0; view < 2; ++view) {
-        rt::st8(0x8C10AD99u, view);
-        c.r[4] = kFadedLight;
-        rt::wrapped(c, 0x8C036310u, fade_body);
-    }
-    CHECK(rt::ld32(kFadedLight) != rt::b32(0.5f));  // shown between steps
-    rt::wrapped(c, 0x8C02CBBCu, faded_twice);         // the game's tasks see the true value
-    dreamcast::pause_guest_time(false);
-    msr::restart_frame_rate();
-    rt::g_mem = saved;
-}
-
-void test_scenery_interpolation() {
-    rt::GuestMemory memory;
-    CHECK(memory.ok());
-    if (!memory.ok()) return;
-    uint8_t* const saved = rt::g_mem;
-    rt::g_mem = memory.base();
-    msr::restart_frame_rate();
-    dreamcast::pause_guest_time(true);
-    rt::g_frame_share = 0.5;
-
-    constexpr uint32_t kTask = 0x8C200000u, kCones = 0x8C210000u;
-    constexpr uint32_t kFlag = 0x8C220000u, kNodes = 0x8C221000u, kVertices = 0x8C222000u;
-    constexpr uint32_t kSky = 0x8C53B50Cu;
-    rt::st32(0x8C5287FCu, 1);
-    rt::st32(0x8C528800u, kCones);
-    rt::st32(kCones, rt::b32(10.0f));
-    rt::st32(0x8C528864u, 1);
-    rt::st32(0x8C528868u, kFlag);
-    rt::st32(kFlag + 16, 3);
-    rt::st32(kFlag + 20, kNodes);
-    // Descending and aliased vertices exercise the fallback lookup.
-    rt::st32(kNodes + 4, kVertices + 12);
-    rt::st32(kNodes + 24, kVertices);
-    rt::st32(kNodes + 44, kVertices + 12);
-    rt::st32(kVertices, rt::b32(2.0f));
-    rt::st32(kVertices + 12, rt::b32(4.0f));
-    rt::st32(kSky, rt::b32(350.0f));
-
-    rt::Context c;
-    rt::wrapped(c, 0x8C02CBBCu, [](rt::Context& task) {
-        task.r[14] = kTask;
-        rt::st32(kTask + 8, 0x8C041A90u);
-        rt::wrapped(task, 0x8C041A90u, [](rt::Context&) {
-            rt::st32(kCones, rt::b32(20.0f));
-            rt::st32(0x8C5287FCu, 2);
-            rt::st32(kCones + 232, rt::b32(30.0f));
-        });
-        rt::st32(kTask + 8, 0x8C04334Au);
-        rt::wrapped(task, 0x8C04334Au, [](rt::Context&) {
-            rt::st32(kVertices, rt::b32(4.0f));
-            rt::st32(kVertices + 12, rt::b32(8.0f));
-        });
-        rt::st32(kTask + 8, 0x8C07660Cu);
-        rt::wrapped(task, 0x8C07660Cu, [](rt::Context&) { rt::st32(kSky, rt::b32(10.0f)); });
-    });
-    CHECK(rt::ld32(kCones) == rt::b32(15.0f));
-    CHECK(rt::ld32(kCones + 232) == rt::b32(30.0f));
-    CHECK(rt::ld32(kVertices) == rt::b32(3.0f));
-    CHECK(rt::ld32(kVertices + 12) == rt::b32(6.0f));
-    CHECK(rt::ld32(kSky) == rt::b32(0.0f));
-
-    rt::st32(kCones, rt::b32(99.0f));
-    rt::wrapped(c, 0x8C02CBBCu, [](rt::Context&) {
-        CHECK(rt::ld32(kCones) == rt::b32(99.0f));
-        CHECK(rt::ld32(kVertices) == rt::b32(4.0f));
-        CHECK(rt::ld32(kVertices + 12) == rt::b32(8.0f));
-        CHECK(rt::ld32(kSky) == rt::b32(10.0f));
-    });
-    CHECK(rt::ld32(kCones) == rt::b32(99.0f));
-    dreamcast::pause_guest_time(false);
-    msr::restart_frame_rate();
-    rt::g_mem = saved;
-}
-#endif
-
-void test_launcher() {
-    std::string program;
-    auto args = msr::launcher_arguments("1st_read.bin -DEMO=3 -ZONE=2 -SPEED=0", program);
-    CHECK(program == "1ST_READ.BIN");
-    CHECK((args == std::vector<std::string>{"-DEMO=-1", "-DEMO=3", "-ZONE=2", "-SPEED=0"}));
-    msr::launcher_arguments("\\sg_dpldr.bin", program);
-    CHECK(program == "SG_DPLDR.BIN");
-    std::vector<uint8_t> block(msr::kArgumentBlockSize, 0xEE);
-    CHECK(msr::write_argument_block(block, args));
-    const std::string expect = std::string("\\manifest.bin\0-DEMO=-1\0-DEMO=3\0-ZONE=2\0-SPEED=0\0\0\0", 50);
-    CHECK(std::equal(expect.begin(), expect.end(), block.begin()));
-    CHECK(std::all_of(block.begin() + 50, block.end(), [](uint8_t b) { return b == 0; }));
-    CHECK(!msr::write_argument_block(block, {"x"}));                        // too short for the game's count
-    CHECK(!msr::write_argument_block(block, {std::string(600, 'a')}));      // doesn't fit
-}
-
-// ADX decoding: one mono frame of 32 samples, each error 1 at scale 100.
-void test_adx() {
-    std::vector<uint8_t> adx = {0x80, 0x00, 0x00, 0x10, 3, 18, 4, 1, 0, 0, 0xAC, 0x44, 0, 0, 0, 32, 0x01, 0xF4, 4, 0};
-    adx.resize(0x14, 0);
-    // The data starts at the copyright offset (0x10) + 4 = 0x14.
-    adx.push_back(0), adx.push_back(100);
-    for (int i = 0; i < 16; ++i) adx.push_back(0x11);
-    msr::Pcm pcm;
-    std::string why;
-    CHECK(msr::decode_adx(adx, pcm, why));
-    CHECK(pcm.rate == 44100 && pcm.left_right.size() == 64);
-    CHECK(pcm.left_right[0] == 100 && pcm.left_right[1] == 100);  // mono, doubled
-    CHECK(pcm.left_right[2] > 100);                               // the prediction adds to the next
-    const auto saved = pcm.left_right;
-    adx[4] = 4;                                                    // the exponential-scale encoding
-    CHECK(!msr::decode_adx(adx, pcm, why));
-    adx[4] = 3, adx[15] = 64;                                      // more samples than the data holds
-    CHECK(!msr::decode_adx(adx, pcm, why));
-    CHECK(pcm.rate == 44100 && pcm.left_right == saved);
-    adx[12] = adx[13] = adx[14] = adx[15] = 255;
-    CHECK(!msr::decode_adx(adx, pcm, why));
-    CHECK(pcm.left_right == saved);
-    adx[12] = adx[13] = adx[14] = 0; adx[15] = 32;
-    adx[2] = adx[3] = 0;
-    CHECK(!msr::decode_adx(adx, pcm, why));
-    adx[3] = 0x10;
-    CHECK(msr::decode_adx(adx, pcm, why) && why.empty());
-    adx[9] = 4;  // rate exceeds the playback stream's limit
-    CHECK(!msr::decode_adx(adx, pcm, why));
-    adx[9] = 0;
-    adx[16] = 0xFF;  // high-pass cutoff above Nyquist
-    CHECK(!msr::decode_adx(adx, pcm, why));
-    adx[16] = 1;
-    adx[15] = 0;
-    CHECK(!msr::decode_adx(adx, pcm, why) && pcm.left_right == saved);
-
-    // Split reads inside a block and across the next block boundary.
-    adx[15] = 64;
-    const std::vector<uint8_t> block(adx.begin() + 0x14, adx.end());
-    adx.insert(adx.end(), block.begin(), block.end());
-    adx.back() = 0x7F;
-    CHECK(msr::decode_adx(adx, pcm, why));
-    auto stream = msr::AdxDecoder::open(adx, why);
-    CHECK(stream.has_value());
-    if (stream) {
-        std::vector<int16_t> chunked(128);
-        CHECK(stream->read(std::span(chunked).first(6)) == 3);
-        CHECK(stream->read(std::span(chunked).subspan(6, 62)) == 31);
-        CHECK(stream->read(std::span(chunked).subspan(68)) == 30);
-        CHECK(stream->remaining() == 0 && chunked == pcm.left_right);
-    }
 }
 
 // A folder served as a disc: the file system a GD-ROM driver reads.
@@ -2473,7 +2216,7 @@ void test_arm_lifter_jumps() {
 
 // The font served in place of the boot ROM's: the scaling, and the layout the game's library reads.
 void test_romfont() {
-    namespace rf = msr::romfont;
+    namespace rf = shinobi::romfont;
     // A single pixel: a 3x3 block at three times the size, which halves to (0,0), (1,0) and (0,1)
     // (two or more of their four pixels set) but not (1,1) (one).
     std::vector<uint8_t> dot(8 * 16, 0);
@@ -2513,10 +2256,10 @@ void test_folder_drive() {
     write(dir / "a.bin", "hello");
     write(dir / "sub" / "b.txt", std::string(3000, 'b'));
     std::string why;
-    CHECK(msr::Drive::of_folder(dir, why) == nullptr);  // no disc.json: the disc's sectors unknown
+    CHECK(shinobi::Drive::of_folder(dir, why) == nullptr);  // no disc.json: the disc's sectors unknown
     write(dir / "disc.json", R"({"files": [{"path": "A.BIN", "sector": 50000, "size": 4},
         {"path": "SUB/B.TXT", "sector": 50010, "size": 3000}]})");
-    CHECK(msr::Drive::of_folder(dir, why) == nullptr);  // A.BIN's size differs
+    CHECK(shinobi::Drive::of_folder(dir, why) == nullptr);  // A.BIN's size differs
     write(dir / "disc.json", R"({"files": [{"path": "A.BIN", "sector": 50000, "size": 5},
         {"path": "SUB/B.TXT", "sector": 50010, "size": 3000}]})");
     const std::string good_layout = R"({"files": [{"path":"A.BIN","sector":50000,"size":5},
@@ -2536,14 +2279,14 @@ void test_folder_drive() {
     };
     for (const auto& bad : bad_layouts) {
         write(dir / "disc.json", bad);
-        CHECK(msr::Drive::of_folder(dir, why) == nullptr);
+        CHECK(shinobi::Drive::of_folder(dir, why) == nullptr);
         CHECK(!why.empty());
     }
     write(dir / "disc.json", "\xEF\xBB\xBF" + good_layout);
     write(dir / "IP.BIN", std::string(32769, 'I'));
-    CHECK(msr::Drive::of_folder(dir, why) == nullptr && why.find("32 KB") != std::string::npos);
+    CHECK(shinobi::Drive::of_folder(dir, why) == nullptr && why.find("32 KB") != std::string::npos);
     write(dir / "IP.BIN", std::string(32768, 'I'));
-    auto drive = msr::Drive::of_folder(dir, why);
+    auto drive = shinobi::Drive::of_folder(dir, why);
     CHECK(drive != nullptr);
     if (!drive) return;
     uint8_t s[2048];
@@ -2585,13 +2328,13 @@ void test_folder_drive() {
     write(dir / "sub" / unicode_name, "extra");
     write(dir / "disc.json", R"({"files": [{"path":"A.BIN","sector":50000,"size":5},
         {"path":"SUB/B.TXT","sector":50010,"size":3000},{"path":"sub/\u00e9dit{a}.bin","sector":50012,"size":5}]})");
-    drive = msr::Drive::of_folder(dir, why);
+    drive = shinobi::Drive::of_folder(dir, why);
     CHECK(drive && drive->read(50012, s) && std::memcmp(s, "extra", 5) == 0);
     drive.reset();
     fs::remove(dir / "sub" / unicode_name);
     write(dir / "disc.json", good_layout);
     for (unsigned i = 0; i < 200; ++i) fs::create_directories(dir / ("directory_" + std::to_string(i)));
-    drive = msr::Drive::of_folder(dir, why);
+    drive = shinobi::Drive::of_folder(dir, why);
     CHECK(drive != nullptr);
     if (drive) {
         CHECK(drive->read(45016, s));
@@ -2611,7 +2354,7 @@ void test_folder_drive() {
     // Windows' legacy host path limit may reject this fixture first.
     const auto long_name = dir / std::string(222, 'N');
     write(long_name, "x");
-    CHECK(msr::Drive::of_folder(dir, why) == nullptr && why.find("too long") != std::string::npos);
+    CHECK(shinobi::Drive::of_folder(dir, why) == nullptr && why.find("too long") != std::string::npos);
     fs::remove(long_name);
 #endif
     fs::remove_all(dir);
@@ -2666,7 +2409,7 @@ extern const size_t g_jump_site_count = 3;
 void test_rtc() {
     namespace rt = qilin::rt;
     constexpr uint32_t base = 0xA0710000u;
-    msr::map_rtc();
+    shinobi::map_rtc();
     const auto read_time = [&] {
         for (;;) {
             const uint32_t high = rt::bus_read(base, 4), low = rt::bus_read(base + 4, 4);
@@ -2717,6 +2460,45 @@ void test_rtc() {
     near(0x80002345u);  // only the low 16 bits of each register are used
     set_time(original, true);
     rt::bus_write(base + 8, 0, 4);
+    rt::unmap_all();
+}
+
+void test_tlb_arrays() {
+    namespace rt = qilin::rt;
+    shinobi::map_onchip();
+    constexpr uint32_t pteh = 0xFF000000u, ptel = 0xFF000004u, ptea = 0xFF000034u;
+    constexpr uint32_t mmucr = 0xFF000010u;
+    constexpr uint32_t page = 0x0C10400Du, data = 0x0C2081F4u;
+    constexpr uint32_t address = 0xF6001700u, low = 0xF7001700u, assist = 0xF7801700u;
+    rt::bus_write(pteh, page, 4);
+    rt::bus_write(ptel, data, 4);
+    rt::bus_write(ptea, 7, 4);
+    rt::bus_write(mmucr, 23u << 10, 4);
+    rt::Context c{};
+    c.sr = 0;
+    bool stopped = false;
+    try {
+        rt::ldtlb(c, 0x8C000100u);
+    } catch (const rt::Stop& stop) {
+        stopped = stop.kind == rt::Stop::Unsupported && stop.pc == 0x8C000100u;
+    }
+    CHECK(stopped && rt::bus_read(low, 4) == 0);
+    c.sr = 0x40000000u;
+    rt::ldtlb(c, 0x8C000100u);
+    CHECK(rt::bus_read(address, 4) == (page | 0x300u));
+    CHECK(rt::bus_read(low, 4) == data);
+    CHECK(rt::bus_read(assist, 4) == 7);
+    CHECK(rt::bus_read(0xF7001800u, 4) == 0);
+    rt::bus_write(address, page, 4);
+    CHECK(rt::bus_read(low, 4) == (data & ~0x104u));
+    rt::bus_write(low, data, 4);
+    rt::bus_write(0xF3000200u, 0x0C009190u, 4);
+    CHECK(rt::bus_read(0xF2000200u, 4) == 0x100u);
+    rt::bus_write(mmucr, (23u << 10) | 4u, 4);
+    CHECK(rt::bus_read(mmucr, 4) == 23u << 10);
+    CHECK(rt::bus_read(low, 4) == (data & ~0x100u));
+    CHECK(rt::bus_read(0xF2000200u, 4) == 0);
+    rt::g_load_tlb = nullptr;
     rt::unmap_all();
 }
 
@@ -2780,8 +2562,12 @@ void test_ldtlb_hook() {
     rt::g_load_tlb = nullptr;
 }
 
+// What only this game's port has: <game>/src/game_tests.inc, which gives test_game.
+#include "game_tests.inc"
+
 int main() {
     test_store_queue();
+    test_tlb_arrays();
     test_interrupt_unblock();
     test_ldtlb_hook();
     test_rtc();
@@ -2799,15 +2585,7 @@ int main() {
     test_guest_threads();
     test_folder_drive();
     test_transfer_ranges();
-#ifdef QILIN_TEST_FRAME_RATE
-    msr::install_frame_rate();
-    test_frame_rate_restart();
-    test_frame_rate_moved_car();
-    test_frame_rate_split_screen_fade();
-    test_scenery_interpolation();
-#endif
-    test_launcher();
-    test_adx();
+    test_game();
     test_arm_decoder();
     test_arm_lifter_jumps();
     test_romfont();

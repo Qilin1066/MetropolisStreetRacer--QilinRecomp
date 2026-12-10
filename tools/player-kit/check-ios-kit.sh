@@ -1,15 +1,15 @@
 #!/bin/sh
-# Checks the game's iOS kit as the Mac app's "Play on iPad" uses it (CI, on a
-# Mac with Xcode; Toy Commander--QilinRecomp's, for this project's one game):
-#   tools/player-kit/check-ios-kit.sh msr <ios-kit> [<simulator ios-kit>]
+# Checks a game's iOS kit as the Mac app's "Play on iPad" uses it (CI, on a
+# Mac with Xcode):
+#   tools/player-kit/check-ios-kit.sh <game> <ios-kit> [<simulator ios-kit>]
 # The kit's layout and archive; then the game's app built as README-ios.txt
 # says, with tools/player-kit/link_check.cpp (an empty function table) as
 # the lifted code: compiled with build-flags.txt, archived, and linked by the
 # kit's Xcode project for a device, unsigned. With a Simulator kit, the same
 # for the Simulator, and the app installed on an iPad Simulator and started
 # in its self test (QILIN_IOS_SELFTEST=1): with no disc it must reach the
-# "no disc" message, make the guest's address space (4 GB, RAM at its
-# sixteen addresses), then open its window and draw with MoltenVK.
+# "no disc" message (and log game.conf's IOS_SELFTEST_LINES), then open its
+# window and draw with MoltenVK.
 set -eu
 game=$1
 kit=$(cd "$2" && pwd)
@@ -29,7 +29,8 @@ trap cleanup EXIT
 
 # The layout.
 layout() {  # <kit>
-    for f in lib/lib${game}_ios_kit.a include/guest.hpp include/arm_guest.hpp build-flags.txt README-ios.txt VERSION \
+    for h in $KIT_HEADERS; do [ -f "$1/include/$h" ] || fail "missing: $1/include/$h"; done
+    for f in lib/lib${game}_ios_kit.a build-flags.txt README-ios.txt VERSION \
              xcode/QilinGame.xcodeproj/project.pbxproj xcode/QilinGame.xcodeproj/xcshareddata/xcschemes/QilinGame.xcscheme \
              xcode/Info.plist xcode/Game.xcconfig xcode/QilinGame.xcconfig xcode/app.c \
              xcode/Assets.xcassets/Contents.json xcode/Assets.xcassets/AppIcon.appiconset/Contents.json \
@@ -146,7 +147,9 @@ PY
     xcrun simctl spawn "$udid" log show --last 5m --style compact --predicate "process == \"$EXE\"" 2>/dev/null | tail -60 || true
 fi
 grep -q '^QILIN_IOS_SELFTEST: no disc: No disc image here yet' "$scratch/run.txt" || fail "the self test didn't reach the no-disc message"
-grep -q '^QILIN_IOS_SELFTEST: guest memory: 4 GB reserved, RAM at 16 addresses' "$scratch/run.txt" || fail "the self test didn't make the guest's memory"
+printf '%s\n' "$IOS_SELFTEST_LINES" | while IFS= read -r line; do
+    [ -z "$line" ] || grep -qF "$line" "$scratch/run.txt" || fail "the self test didn't log: $line"
+done || exit 1
 grep -q '^QILIN_IOS_SELFTEST: drawing with ' "$scratch/run.txt" || fail "the self test didn't make a Vulkan device (MoltenVK)"
 grep -q '^QILIN_IOS_SELFTEST: passed' "$scratch/run.txt" || fail "the self test didn't finish"
 echo "check-ios-kit: $kit and $sim are good; the Simulator ran the self test"

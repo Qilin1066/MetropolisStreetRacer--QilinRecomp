@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cctype>
 #include <condition_variable>
 #include <exception>
 #include <limits>
@@ -19,8 +20,9 @@
 #include "gdrom.hpp"
 #include "json.hpp"
 #include "path.hpp"
+#include "system.hpp"
 
-namespace msr {
+namespace shinobi {
 
 namespace {
 
@@ -135,7 +137,8 @@ public:
                 ahead_ = std::make_unique<ReadAhead>(disc_);
             } catch (const std::exception& e) {
                 // Streams still read, on demand: said once, so a slow load has its reason.
-                std::fprintf(stderr, "msr: the disc's read-ahead can't start (%s): streams are read as they are asked for\n", e.what());
+                std::fprintf(stderr, "%s: the disc's read-ahead can't start (%s): streams are read as they are asked for\n", qilin::rt::app_name(),
+                             e.what());
                 read_ahead_unavailable_ = true;
                 return;
             }
@@ -273,8 +276,8 @@ public:
                              (missing > 1 ? " (and " + std::to_string(missing - 1) + " more)" : std::string()) +
                              "; QILIN_PARTIAL_DISC=1 runs a partly staged disc, its missing files read as zeros",
                        false;
-            std::fprintf(stderr, "msr: QILIN_PARTIAL_DISC: %zu of the disc's files aren't in the folder (%s first): they read as zeros\n",
-                         missing, first_missing.c_str());
+            std::fprintf(stderr, "%s: QILIN_PARTIAL_DISC: %zu of the disc's files aren't in the folder (%s first): they read as zeros\n",
+                         qilin::rt::app_name(), missing, first_missing.c_str());
         }
         end_ = std::max(end_, next);
         fill_path_table(path_l_, false);
@@ -512,7 +515,9 @@ private:
         out[6] = 1;
         std::memset(out + 8, ' ', 32);
         std::memset(out + 40, ' ', 32);
-        std::memcpy(out + 40, "MSR", 3);
+        // The volume's name: the port's (MSR, WHEELER). The game finds its files by their names.
+        for (size_t i = 0; i < 32 && qilin::rt::app_name()[i]; ++i)
+            out[40 + i] = static_cast<uint8_t>(std::toupper(static_cast<unsigned char>(qilin::rt::app_name()[i])));
         both32(out + 80, end_);
         both16(out + 120, 1);
         both16(out + 124, 1);
@@ -556,4 +561,4 @@ std::unique_ptr<Drive> Drive::of_folder(const std::filesystem::path& folder, std
     return d;
 }
 
-}  // namespace msr
+}  // namespace shinobi

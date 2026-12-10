@@ -37,7 +37,7 @@ int count(const fs::path& file, const std::string& action) {
     return result;
 }
 struct Fixture {
-    fs::path top = fs::temp_directory_path() / ("msr-cpu-upgrade-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path top = fs::temp_directory_path() / ("qilin-cpu-upgrade-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     Fixture() { require(fs::create_directory(top), "fixture directory already exists"); }
     ~Fixture() { std::error_code ec; fs::remove_all(top, ec); }
 };

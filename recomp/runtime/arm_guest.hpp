@@ -250,7 +250,7 @@ inline void returned_to(Context& c, uint32_t expected, uint32_t pc) {
 }
 
 // ---- interrupts: FIQ, delivered at loops' heads ----
-// The runtime's poll (msr/src/sound_cpu.cpp): the chip's timers and
+// The runtime's poll (shinobi/src/sound_cpu.cpp): the chip's timers and
 // interrupts brought up to the present, FIQ taken if one is due and the core
 // takes it, and the thread put to sleep while the driver only waits.
 inline void (*g_poll)(Context&) = nullptr;

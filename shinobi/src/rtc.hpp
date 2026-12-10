@@ -7,8 +7,8 @@
 // Runtime code: no std::format.
 #pragma once
 
-namespace msr {
+namespace shinobi {
 
 void map_rtc();
 
-}  // namespace msr
+}  // namespace shinobi

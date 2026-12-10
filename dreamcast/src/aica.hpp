@@ -10,15 +10,13 @@
 #include <cstdint>
 #include <span>
 
-namespace qilin {
-class GdRom;
-}
-
 namespace dreamcast {
+
+class CdAudio;
 
 // The disc: CD audio's samples (sound.cpp); null where there is no image (a folder in
 // development: CD audio then stops).
-void map_aica(const qilin::GdRom* disc);
+void map_aica(const CdAudio* disc);
 // Sound RAM, 2 MB.
 uint8_t* sound_ram();
 // DMA uses two spans when the SH-4's main RAM wraps at a mirror boundary.

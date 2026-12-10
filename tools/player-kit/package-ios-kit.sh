@@ -1,12 +1,12 @@
 #!/bin/sh
-# Builds the game's iOS kit (iPadOS and iOS), which the macOS download carries
-# in its app as Contents/Resources/ios-kit (package-macos.sh; Toy
-# Commander--QilinRecomp's, for this project's one game):
-#   tools/player-kit/package-ios-kit.sh msr <version> <out folder> [device|simulator]
+# Builds a game's iOS kit (iPadOS and iOS), which the macOS download carries
+# in its app as Contents/Resources/ios-kit (package-macos.sh):
+#   tools/player-kit/package-ios-kit.sh <game> <version> <out folder> [device|simulator]
+# (<game>: one of tools/game.conf's GAMES.)
 #
 # On a Mac with Xcode 16 or newer (the iOS SDK), arm64, iOS 16 and later:
-#   <out>/lib/libmsr_ios_kit.a      everything but the lifted code, MoltenVK too
-#        include/                   the runtime's headers (the sound driver's too)
+#   <out>/lib/lib<game>_ios_kit.a   everything but the lifted code, MoltenVK too
+#        include/                   the runtime's headers
 #        build-flags.txt            sdk, cxxflags ($kit: the ios-kit folder)
 #        xcode/                     QilinGame.xcodeproj, Info.plist, Game.xcconfig,
 #                                   QilinGame.xcconfig, app.c, Assets.xcassets
@@ -48,13 +48,13 @@ fi
 # shellcheck disable=SC2086
 cmake -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS "-DCMAKE_OSX_SYSROOT=$sysroot" \
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 "-DQILIN_MOLTENVK_STATIC=$moltenvk" \
-      -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON ${CMAKE_EXTRA:-}
+      -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON $KIT_CMAKE_ARGS ${CMAKE_EXTRA:-}
 cmake --build "$build" --target "${game}_ios_kit" --parallel
 
 rm -rf "$out"
 mkdir -p "$out/lib" "$out/include" "$out/xcode"
-cp "$build/ios-kit/lib/lib${game}_ios_kit.a" "$out/lib/"
-cp "$build/ios-kit/build-flags.txt" "$out/"
+cp "$build/ios-kit/$game/lib/lib${game}_ios_kit.a" "$out/lib/"
+cp "$build/ios-kit/$game/build-flags.txt" "$out/"
 cp "$root"/recomp/runtime/*.hpp "$out/include/"
 cp -R "$here/ios/QilinGame.xcodeproj" "$here/ios/Assets.xcassets" "$here/ios/Info.plist" "$here/ios/QilinGame.xcconfig" \
       "$here/ios/app.c" "$out/xcode/"

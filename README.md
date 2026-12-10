@@ -161,12 +161,14 @@ Prove the decoders agree with GNU objdump: mnemonic and every operand, and a wor
 | `recomp/src/` | Recompiler: `gdrom` (disc images), `bootfile` (IP.BIN, the boot file, known builds), `decoder` (SH-4), `cfg` (function discovery, control flow, floating-point mode), `lifter` (SH-4 → C++), `arm/` (the sound CPU's decoder and lifter), `report` (JSON), `main` (the `qilin` CLI) |
 | `recomp/runtime/` | What lifted code runs on: register context, guest memory, the bus, function dispatch, guest threads (fibers) |
 | `recomp/tests/` | Unit tests on a synthetic disc image and synthetic programs |
-| `dreamcast/` | The Dreamcast hardware: PowerVR2 and the Vulkan renderer, sound chip, Maple bus, timers, interrupts, flash, settings and menu, with tests |
-| `host/` | The SDL3 window, Vulkan, audio and pads, SMAA and FSR 1, with tests |
-| `msr/src/` | The `msr` program and this game's port: SH-4 control registers, boot ROM calls, disc drive, clock, sound CPU, launcher replacement, intro movie, ROM font |
+| `dreamcast/` | The Dreamcast hardware: PowerVR2 and the Vulkan renderer, sound chip, Maple bus, timers, interrupts, flash, settings and menu, the program's log and crash reports, with tests (the same files in every Dreamcast port: `docs/shared-code.md`) |
+| `host/` | The SDL3 window, Vulkan, audio and pads, SMAA and FSR 1, with tests (shared too) |
+| `msr/src/` | The `msr` program and this game's own port: launcher replacement, intro movie, console settings, frame rate |
+| `shinobi/` | The console below the lifted Shinobi library, shared with 18 Wheeler--QilinRecomp: SH-4 control registers, boot ROM calls, disc drive, clock, sound CPU, ROM font, with tests |
 | `tools/player-kit/` | The downloads: the players' launcher (`launcher/`, Toy Commander--QilinRecomp's, copied unchanged), the packaging scripts, their checks and the README templates |
 | `tools/check/` | The SH-4 and ARM decoder checks against GNU objdump (`verify_decoder.py`, `verify_arm.py`), and the sanitizer job's leak suppressions (`lsan.supp`) |
 | `tools/difftest/` | The differential test: lifted code against the original under QEMU |
+| `tools/shared/` | The list of the files shared with the other Dreamcast ports, their record and `sync.py`, which copies and checks them (`docs/shared-code.md`) |
 | `tools/` | Shader, SMAA, FSR and ROM-font generators (`build_shaders.py`, `smaa_spirv.sh`, `fsr_spirv.sh`, `make_romfont.py`) |
 | `docs/` | Roadmap and design targets, disc and boot analysis, recompiler core, runtime, sound, prior art |
 

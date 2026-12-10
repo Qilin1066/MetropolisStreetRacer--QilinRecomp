@@ -1,15 +1,16 @@
 #!/bin/sh
-# Builds the game's Windows download (as Toy Commander's):
-#   tools/player-kit/package.sh msr <version> <out.zip>
+# Builds a game's Windows download (as Punch-Out's):
+#   tools/player-kit/package.sh <game> <version> <out.zip>
+# (<game>: one of tools/game.conf's GAMES.)
 #
 # Cross-compiles on Linux with llvm-mingw, then lays out:
 #   <Package>/Play <Title>.exe, README.txt, LICENSES/
-#   <Package>/kit/  qilin.exe, lib/libmsr_kit.a, lib/icon.o, include/,
+#   <Package>/kit/  qilin.exe, lib/lib<game>_kit.a, lib/icon.o, include/,
 #                   build-flags.txt, game.txt, files.txt, VERSION,
 #                   toolchain/ (llvm-mingw, trimmed)
-# Nothing in it is made from the game: the player's PC takes MSR.BIN and the
-# sound driver from their own disc image, lifts them and compiles that code
-# with the bundled compiler (Play <Title>.exe, the launcher:
+# Nothing in it is made from the game: the player's PC takes the game's
+# program from their own disc image, lifts it and compiles that code with
+# the bundled compiler (Play <Title>.exe, the launcher:
 # tools/player-kit/launcher, which reads kit/game.txt).
 #
 # Environment:
@@ -19,7 +20,7 @@
 #   BUILD_DIR           where to build (default build-player-kit)
 #   CMAKE_EXTRA         more cmake arguments (e.g. -DFETCHCONTENT_SOURCE_DIR_IMGUI=...)
 set -eu
-[ $# -eq 3 ] || { echo "usage: tools/player-kit/package.sh msr <version> <out.zip>" >&2; exit 2; }
+[ $# -eq 3 ] || { echo "usage: tools/player-kit/package.sh <game> <version> <out.zip>" >&2; exit 2; }
 game=$1
 version=$2
 out=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
@@ -33,8 +34,8 @@ pkg="$stage/$PACKAGE"
 
 # shellcheck disable=SC2086
 cmake -S "$root" -B "$build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$here/mingw-cross.cmake" \
-      -DCMAKE_BUILD_TYPE=Release -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON ${CMAKE_EXTRA:-}
-cmake --build "$build" --target qilin qilin_launcher msr_kit msr_kit_link_check --parallel
+      -DCMAKE_BUILD_TYPE=Release -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON $KIT_CMAKE_ARGS ${CMAKE_EXTRA:-}
+cmake --build "$build" --target qilin qilin_launcher "${game}_kit" "${game}_kit_link_check" --parallel
 cmake --install "$build" --component "$game" --prefix "$pkg"
 
 "$here/trim-toolchain.sh" "$LLVM_MINGW_WINDOWS" "$pkg/kit/toolchain"

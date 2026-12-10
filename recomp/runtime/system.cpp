@@ -21,8 +21,10 @@ namespace {
 // What a fatal message starts with: the game's short name (QILIN_APP, which
 // CMakeLists.txt sets for this file), or the runtime's own.
 #if defined(QILIN_APP)
+constexpr const char* kAppName = QILIN_APP;
 constexpr const char* kLogPrefix = QILIN_APP ": ";
 #else
+constexpr const char* kAppName = "qilin";
 constexpr const char* kLogPrefix = "qilin: ";
 #endif
 
@@ -192,6 +194,8 @@ void end(int code) {
     std::fflush(nullptr);
     std::_Exit(code);
 }
+
+const char* app_name() { return kAppName; }
 
 void log(const char* format, ...) {
     va_list args;

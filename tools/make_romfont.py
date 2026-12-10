@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write msr/src/romfont_glyphs.inc: the glyphs msr serves in place of the
+"""Write shinobi/src/romfont_glyphs.inc: the glyphs msr serves in place of the
 Dreamcast boot ROM's font, taken from GNU Unifont's Japanese variant.
 
 The boot ROM's font is Sega's and can't be shipped. The game reads it
@@ -14,7 +14,7 @@ layout this file follows (docs/runtime.md, "The boot ROM's font"):
       where the library's tables of icons start.
 
 Unifont's glyphs are 8x16 and 16x16; msr scales them to 12x24 and 24x24
-when the game first asks for the font (msr/src/romfont.cpp). This file
+when the game first asks for the font (shinobi/src/romfont.cpp). This file
 keeps them as Unifont has them, in hex, one per slot ("" for a slot with no
 character). JIS X 0208 is mapped to Unicode with Python's own EUC-JP codec.
 
@@ -33,7 +33,7 @@ import sys
 
 VERSION = "18.0.01"
 SHA256 = "c9c3af339e1f86076c95e4d3c34806a0cf6f0d37a4e168d697a04c1ea948736b"  # unifont_jp-18.0.01.hex.gz
-OUT = pathlib.Path(__file__).resolve().parent.parent / "msr" / "src" / "romfont_glyphs.inc"
+OUT = pathlib.Path(__file__).resolve().parent.parent / "shinobi" / "src" / "romfont_glyphs.inc"
 
 NARROW_SLOTS = 288
 WIDE_ROWS = list(range(1, 8)) + list(range(16, 85))

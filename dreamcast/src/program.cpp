@@ -1,0 +1,183 @@
+// What every game's program does around the game (program.hpp). Merged from
+// Toy Commander's shinobi/src/main.cpp and Metropolis Street Racer's and
+// 18 Wheeler's main.cpp: the Windows filter is Metropolis Street Racer's, the
+// signal handler Toy Commander's (only what a signal handler may call) with
+// Metropolis Street Racer's own stack for it and its signals.
+#include "program.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <system_error>
+
+#include "guest.hpp"
+#include "path.hpp"
+#include "qilin/host/paths.hpp"
+#include "system.hpp"
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <signal.h>
+#include <unistd.h>
+#endif
+
+#ifndef QILIN_APP
+#error "QILIN_APP (the game's short name) is the host layer's: link qilin_host_<game>"
+#endif
+
+// Where the game was: rt::g_pc, which checked and bring-up builds note.
+#if defined(QILIN_CHECKED_MEMORY) || defined(QILIN_BRINGUP)
+#define QILIN_PROGRAM_KNOWS_PC 1
+#endif
+
+namespace dreamcast::program {
+
+namespace rt = qilin::rt;
+
+namespace {
+
+#if defined(_WIN32)
+// The C runtime's own filter, which this one takes the place of: it is what turns an exception
+// nobody caught into std::terminate (and so into `terminated`'s line), so it is called on
+// (APB's crash.cpp found the filter without it ended the program before std::terminate ran).
+LPTOP_LEVEL_EXCEPTION_FILTER g_runtime_filter = nullptr;
+
+LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
+    for (std::FILE* out : {stderr, rt::log_file()}) {  // (and into the log file)
+        if (!out) continue;
+#ifdef QILIN_PROGRAM_KNOWS_PC
+        std::fprintf(out, QILIN_APP ": crashed: exception %08lX at host %p; the game was at %08X\n",
+                     static_cast<unsigned long>(e->ExceptionRecord->ExceptionCode), e->ExceptionRecord->ExceptionAddress, rt::g_pc);
+#else
+        std::fprintf(out, QILIN_APP ": crashed: exception %08lX at host %p\n", static_cast<unsigned long>(e->ExceptionRecord->ExceptionCode),
+                     e->ExceptionRecord->ExceptionAddress);
+#endif
+        std::fflush(out);
+    }
+    return g_runtime_filter ? g_runtime_filter(e) : EXCEPTION_CONTINUE_SEARCH;
+}
+#elif !defined(QILIN_IOS)
+// The log file's descriptor, for the signal handler (open_log).
+int g_log_fd = -1;
+
+// Only what a signal handler may call: the line is put together by hand and
+// written with write(). The handler is taken off as it's entered
+// (SA_RESETHAND), so returning runs the instruction again and the system
+// ends the program as it would have (with its core dump or crash report).
+// It runs on a stack of its own, so a used-up stack is reported too.
+void crashed(int sig, siginfo_t* info, void*) {
+    char line[200];
+    size_t n = 0;
+    const auto text = [&](const char* t) {
+        while (*t && n < sizeof line - 1) line[n++] = *t++;
+    };
+    const auto hex = [&](unsigned long long v, int digits) {
+        for (int k = digits - 1; k >= 0 && n < sizeof line - 1; --k) line[n++] = "0123456789ABCDEF"[(v >> (4 * k)) & 15u];
+    };
+    text(QILIN_APP ": crashed: ");
+    text(sig == SIGSEGV ? "a segmentation fault"
+         : sig == SIGBUS ? "a bus error"
+         : sig == SIGILL ? "an illegal instruction"
+         : sig == SIGFPE ? "an arithmetic fault"
+                         : "an abort");
+    text(" (signal ");
+    hex(static_cast<unsigned>(sig), 2);
+    text(" hex) at host address ");
+    hex(reinterpret_cast<unsigned long long>(info ? info->si_addr : nullptr), 16);
+#ifdef QILIN_PROGRAM_KNOWS_PC
+    text("; the game was at ");
+    hex(rt::g_pc, 8);
+#endif
+    text("\n");
+    (void)!write(2, line, n);
+    if (g_log_fd >= 0) (void)!write(g_log_fd, line, n);  // (the log file is unbuffered: nothing of it is waiting)
+}
+#endif
+
+// An exception nothing caught (a std::filesystem error, no memory, a stop
+// thrown on a thread that has no report of its own), on any thread: what it
+// says, before the program ends. (Not std::abort: that would be reported
+// again as a crash.)
+[[noreturn]] void terminated() {
+    if (const std::exception_ptr e = std::current_exception()) {
+        try {
+            std::rethrow_exception(e);
+        } catch (const rt::Stop& s) {
+            rt::log(QILIN_APP ": stopped outside the game's own thread: stop %u at %08X (value %08X)", static_cast<unsigned>(s.kind), s.pc,
+                    s.value);
+        } catch (const std::exception& x) {
+            rt::log(QILIN_APP ": stopped by an exception nothing caught: %s", x.what());
+        } catch (...) {
+            rt::log(QILIN_APP ": stopped by an exception nothing caught");
+        }
+    } else {
+        rt::log(QILIN_APP ": std::terminate was called");
+    }
+#ifdef QILIN_PROGRAM_KNOWS_PC
+    rt::log(QILIN_APP ": the game was at %08X", rt::g_pc);
+#endif
+    std::fflush(nullptr);
+    std::_Exit(70);
+}
+
+}  // namespace
+
+void open_log() {
+#if !defined(QILIN_IOS)
+    const std::filesystem::path dir = qilin::host::user_folder(), log = dir / QILIN_APP ".log";
+    std::error_code ec;
+    std::filesystem::rename(log, dir / QILIN_APP ".old.log", ec);
+    // (By its UTF-8 name, wide on Windows: a user's folder may be outside the code page.)
+    std::FILE* f = qilin::open_utf8(qilin::utf8_path(log), "w");
+    if (!f) {
+        std::fprintf(stderr, QILIN_APP ": the log %s can't be written: only here\n", qilin::utf8_path(log).c_str());
+        return;
+    }
+    std::setvbuf(f, nullptr, _IONBF, 0);
+#if !defined(_WIN32)
+    g_log_fd = fileno(f);
+#endif
+    rt::set_log_file(f);  // open until the process ends
+#endif
+}
+
+void report_crashes() {
+    std::set_terminate(terminated);
+#if defined(_WIN32)
+    if (const LPTOP_LEVEL_EXCEPTION_FILTER before = SetUnhandledExceptionFilter(crashed); before != crashed) g_runtime_filter = before;
+#elif !defined(QILIN_IOS)
+    // A stack of its own for the handler on this thread, so a used-up stack can still be reported.
+    static char stack[64u << 10];
+    stack_t alternate{};
+    alternate.ss_sp = stack;
+    alternate.ss_size = sizeof stack;
+    // (Not given: a crash is still reported, unless it is the stack that ran out.)
+    if (sigaltstack(&alternate, nullptr) != 0) rt::log(QILIN_APP ": no stack of its own for the crash report: a used-up stack won't be reported");
+    struct sigaction action {};
+    action.sa_sigaction = crashed;
+    action.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
+    sigemptyset(&action.sa_mask);
+    for (const int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT})
+        if (sigaction(sig, &action, nullptr) != 0) rt::log(QILIN_APP ": signal %d's crash report can't be set up", sig);
+#endif
+}
+
+void run_above_background() {
+#if defined(_WIN32)
+    const char* e = std::getenv("QILIN_PRIORITY");
+    if (e && std::strcmp(e, "normal") == 0) return;
+    if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
+        rt::log(QILIN_APP ": the process's priority stays normal (error %lu)", static_cast<unsigned long>(GetLastError()));
+#endif
+}
+
+}  // namespace dreamcast::program

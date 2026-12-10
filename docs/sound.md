@@ -56,7 +56,7 @@ The driver is the game's data: like `MSR.BIN`, it is lifted from the player's di
     - any other write leaves the function with the address in `ret`, which the caller checks. A "return" to a function's start is a jump to it, a tail call through a register, and the caller runs it.
   - **Lifting**: every instruction is lifted under its condition. The registers live in the context for now; locals synced at calls, as for the SH-4, would be faster. Loads give an unaligned word rotated, as this core does. `stm`/`ldm` with `^` and no pc (the user bank) stop. Halfword transfers, long multiplies, `swi` and the coprocessor space stop too.
   - **Result**: 186 functions, 18,144 lifted instructions (shared code is lifted in each function that reaches it), 4,751 distinct words of the driver's 9,032. The rest is data: the header text, tables and the literal pools (253 words). 4 places reach something that isn't code here, and stop. It compiles with `-Wall -Wextra -Werror` under GCC 14 and Clang 19.
-- **The sound CPU** (2026-11-22). `msr/src/sound_cpu.cpp`:
+- **The sound CPU** (2026-11-22). `shinobi/src/sound_cpu.cpp`:
   - **The chip's sound-CPU registers:**
     - timers A, B and C, counted from guest time at 44.1 kHz with their prescale; a wrap sets the source's pending bit;
     - SCIEB/SCIPD/SCIRE and SCILV0–2, the sound CPU's interrupt controller;

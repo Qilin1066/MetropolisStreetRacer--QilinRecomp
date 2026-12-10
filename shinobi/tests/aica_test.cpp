@@ -13,6 +13,7 @@
 #include "arm_guest.hpp"
 #include "bus.hpp"
 #include "clock.hpp"
+#include "disc_audio.hpp"
 #include "gdrom.hpp"
 #include "guest.hpp"
 #include "memory.hpp"
@@ -471,6 +472,11 @@ void timer_interrupt(qilin::rt::Context&, uint32_t event) {
 }
 }
 
+namespace qilin::arm_rt {
+// The SHA-256 of the zero-length driver the Session below checks at each reset release.
+extern const char g_driver_sha256[] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+}
+
 namespace qilin::armgen {
 void arm_000000(arm_rt::Context& c) {
     expect(c.control == (arm_rt::kSvc | arm_rt::kFiqDisable | arm_rt::kIrqDisable) && c.r[0] == 0,
@@ -498,8 +504,9 @@ extern const size_t g_jump_site_count = 0;
 int main() {
     using qilin::rt::bus_write;
     qilin::GdRom disc;
-    dreamcast::map_aica(&disc);
-    msr::sound_cpu::install();
+    const shinobi::DiscAudio cd_audio(disc);  // (its tracks are read at each play: disc_audio sets them)
+    dreamcast::map_aica(&cd_audio);
+    const shinobi::sound_cpu::Session sound_cpu(0);  // no driver bytes (the empty one's hash): the stand-in below runs
     bus_write(kSlot + 8, 2, 4);      // LSA
     bus_write(kSlot + 12, 0x104, 4); // LEA (exclusive)
     bus_write(kSlot, 0xC200, 4);     // KYONEX, KYONB, looping PCM16

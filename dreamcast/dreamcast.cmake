@@ -1,0 +1,84 @@
+# The Dreamcast layer's build (dreamcast/): the same file in every Dreamcast
+# port (docs/shared-code.md; tools/shared/sync.py keeps the copies identical).
+# Included by the top CMakeLists.txt after host/host.cmake. It defines:
+#   QILIN_DREAMCAST_SOURCES          the hardware the port provides, the renderer and the
+#                                    program's own parts (program.cpp): compiled by each game's
+#                                    library with its runtime's settings (QILIN_CHECKED_MEMORY
+#                                    and the like), as the project builds its game;
+#   qilin_dreamcast_menu(<game> <version>)
+#                                    dreamcast_menu_<game>: the settings file and menu and the
+#                                    saves' history, with qilin_host_<game> (QILIN_HOST only);
+#   qilin_dreamcast_tests(<game> <title>)
+#                                    the layer's tests, the graphical ones with qilin_host_<game>.
+# What the game's library defines for these sources: QILIN_VERSION, and
+# QILIN_ASPECT_NOTE (the menu's line under the aspect ratio: what the game draws wider).
+
+find_package(Threads REQUIRED)
+
+set(QILIN_DREAMCAST_SOURCES
+    dreamcast/src/pvr.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp dreamcast/src/video.cpp dreamcast/src/frame_tools.cpp
+    dreamcast/src/hud.cpp dreamcast/src/maple.cpp dreamcast/src/sh4.cpp dreamcast/src/clock.cpp dreamcast/src/ta.cpp
+    dreamcast/src/interrupts.cpp dreamcast/src/interrupt_clock.cpp dreamcast/src/aica.cpp dreamcast/src/sound.cpp dreamcast/src/flash.cpp
+    dreamcast/src/program.cpp)
+
+# Vulkan structures are written {sType} with the rest zeroed: that's the idiom, not a mistake.
+if(NOT MSVC)
+    set_source_files_properties(dreamcast/src/renderer.cpp dreamcast/src/menu.cpp dreamcast/src/video.cpp dreamcast/tests/render_test.cpp
+                                PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
+endif()
+
+function(qilin_dreamcast_menu game version)
+    add_library(dreamcast_menu_${game} STATIC dreamcast/src/settings.cpp dreamcast/src/menu.cpp dreamcast/src/save_history.cpp)
+    target_include_directories(dreamcast_menu_${game} PUBLIC dreamcast/src recomp/runtime)
+    target_link_libraries(dreamcast_menu_${game} PUBLIC qilin_host_${game} qilin_imgui PRIVATE SDL3::SDL3-static qilin_warnings qilin_file_store)
+    target_compile_definitions(dreamcast_menu_${game} PRIVATE QILIN_VERSION="${version}")
+endfunction()
+
+function(qilin_dreamcast_tests game title)
+    # HUD placement on wide screens (hud.cpp): no Vulkan, no game.
+    add_executable(dreamcast_hud_test dreamcast/tests/hud_test.cpp dreamcast/src/hud.cpp)
+    target_include_directories(dreamcast_hud_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_hud_test PRIVATE qilin_warnings)
+    add_test(NAME dreamcast_hud_test COMMAND dreamcast_hud_test)
+
+    # Guest time: pauses racing readers, and the sound's sample count after days
+    # of play (from Metropolis Street Racer's).
+    add_executable(dreamcast_clock_test dreamcast/tests/clock_test.cpp dreamcast/src/clock.cpp dreamcast/src/interrupt_clock.cpp)
+    target_include_directories(dreamcast_clock_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_clock_test PRIVATE qilin_warnings Threads::Threads)
+    add_test(NAME dreamcast_clock_test COMMAND dreamcast_clock_test)
+    set_tests_properties(dreamcast_clock_test PROPERTIES TIMEOUT 20)
+
+    if(NOT QILIN_HOST)
+        return()
+    endif()
+    # (The rest with the host layer's headers and libraries.)
+    # Picture tools (frame_tools.cpp).
+    add_executable(dreamcast_frame_tools_test dreamcast/tests/frame_tools_test.cpp dreamcast/src/frame_tools.cpp)
+    target_include_directories(dreamcast_frame_tools_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_frame_tools_test PRIVATE qilin_warnings)
+    add_test(NAME dreamcast_frame_tools_test COMMAND dreamcast_frame_tools_test)
+
+    # The settings file's reader and writer (from Punch-Out's).
+    add_executable(dreamcast_settings_test dreamcast/tests/settings_test.cpp dreamcast/src/settings.cpp)
+    target_include_directories(dreamcast_settings_test PRIVATE dreamcast/src recomp/runtime host/include)
+    target_link_libraries(dreamcast_settings_test PRIVATE qilin_warnings qilin_file_store)
+    target_compile_definitions(dreamcast_settings_test PRIVATE QILIN_APP="${game}" QILIN_APP_TITLE="${title}")
+    add_test(NAME dreamcast_settings_test COMMAND dreamcast_settings_test)
+
+    # The saves' history (from Punch-Out's).
+    add_executable(dreamcast_save_history_test dreamcast/tests/save_history_test.cpp dreamcast/src/save_history.cpp)
+    target_include_directories(dreamcast_save_history_test PRIVATE dreamcast/src recomp/runtime)
+    target_link_libraries(dreamcast_save_history_test PRIVATE qilin_warnings qilin_file_store)
+    add_test(NAME dreamcast_save_history_test COMMAND dreamcast_save_history_test)
+
+    # The tile accelerator, the PowerVR2's DMA, the texture decoder and the
+    # renderer, without the game (the renderer's part skips where there's no
+    # Vulkan 1.3 device; the test then exits 77).
+    add_executable(dreamcast_render_test dreamcast/tests/render_test.cpp dreamcast/src/ta.cpp dreamcast/src/pvr.cpp dreamcast/src/texture.cpp
+                   dreamcast/src/renderer.cpp dreamcast/src/hud.cpp recomp/runtime/memory.cpp)
+    target_include_directories(dreamcast_render_test PRIVATE dreamcast/src recomp/runtime)
+    target_link_libraries(dreamcast_render_test PRIVATE qilin_host_${game} qilin_file_store qilin_warnings)
+    add_test(NAME dreamcast_render_test COMMAND dreamcast_render_test)
+    set_tests_properties(dreamcast_render_test PROPERTIES SKIP_RETURN_CODE 77)
+endfunction()

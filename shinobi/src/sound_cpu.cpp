@@ -14,7 +14,7 @@
 //                           interrupt; the sound CPU writes MCIPD bit 5 to raise it
 //   0x2D00  INTREQ  (the sound CPU reads) the level of the interrupt taken
 //   0x2D04  INTCLEAR (it writes 1) the end of it: the next can come
-// The driver's FIQ handler (0x244 in MANATEE.DRV) reads INTREQ, switches on
+// The driver's FIQ handler (0x244 in Metropolis Street Racer's MANATEE.DRV) reads INTREQ, switches on
 // the level (2: timer A, 5: the SH-4's interrupt), acknowledges in SCIRE and
 // ends with INTCLEAR.
 #include "sound_cpu.hpp"
@@ -29,21 +29,27 @@
 #include <iterator>
 #include <cstdio>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include "aica.hpp"
 #include "arm_guest.hpp"
 #include "clock.hpp"
 #include "pvr.hpp"
+#include "sha256.hpp"
 #include "sound.hpp"
 #include "system.hpp"
+
+namespace qilin::arm_rt {
+extern const char g_driver_sha256[];  // the lifted driver's (qilin armlift's arm_table.cpp)
+}
 
 namespace qilin::armgen {
 void arm_000000(qilin::arm_rt::Context& c);  // the reset vector (qilin armlift's)
 void arm_00001c(qilin::arm_rt::Context& c);  // the FIQ vector
 }  // namespace qilin::armgen
 
-namespace msr::sound_cpu {
+namespace shinobi::sound_cpu {
 
 namespace arm = qilin::arm_rt;
 namespace rt = qilin::rt;
@@ -87,6 +93,7 @@ struct BusHold {
 };
 uint32_t g_reset = kResetBit;  // protected by g_lock
 bool g_worker_started = false;
+std::optional<std::size_t> g_driver_size;  // the lifted driver's length, for its SHA-256 at each start
 std::atomic<uint64_t> g_generation{0};
 thread_local uint64_t g_active_generation = 0;  // set only on the ARM worker
 struct Reset {};
@@ -258,6 +265,18 @@ void access_reset(bool write, uint32_t& v, unsigned shift, uint32_t mask) {
     const uint32_t previous = g_reset;
     g_reset = (g_reset & ~mask) | ((v << shift) & mask);
     if (!((previous ^ g_reset) & kResetBit)) return;
+    // A driver the boot program carries (18 Wheeler's) is uploaded to address zero before the
+    // reset is released: only the driver that was lifted may run. Checked here, at the release,
+    // on the SH-4's thread: the guest is sound RAM's only writer and can't change it during this
+    // store (the mixer's lock is held), and the sound CPU is still held. (Checked later on the
+    // sound CPU's thread, the guest's next stores could race the hash.) A mismatch stops the
+    // guest, with its backtrace.
+    if (!(g_reset & kResetBit) && g_driver_size &&
+        qilin::sha256_hex({dreamcast::sound_ram(), *g_driver_size}) != arm::g_driver_sha256) {
+        g_reset = previous;
+        rt::log("%s: the sound RAM at reset release does not hold the lifted driver", rt::app_name());
+        throw rt::Stop{rt::Stop::Unsupported, 0, 0x00702C00u};
+    }
     g_in_service = false;
     g_level = 0;
     g_generation.fetch_add(1, std::memory_order_release);
@@ -364,7 +383,7 @@ void execute() {
                                                 "a jump to no function", "a return to an unexpected address",
                                                 "an operation the port doesn't support"};
         static_assert(std::size(kKind) == arm::Stop::Unsupported + 1, "a name for each of arm::Stop's kinds");
-        rt::log("msr: the sound driver stopped: %s at %06X (value %08X)", s.kind < std::size(kKind) ? kKind[s.kind] : "a stop of an unknown kind",
+        rt::log("%s: the sound driver stopped: %s at %06X (value %08X)", rt::app_name(), s.kind < std::size(kKind) ? kKind[s.kind] : "a stop of an unknown kind",
                 s.pc, s.value);
         for (std::FILE* out : {stderr, rt::log_file()}) {
             if (!out) continue;
@@ -373,7 +392,7 @@ void execute() {
         rt::end(3);
     } catch (const rt::Stop& s) {
         if (reset_pending()) return;
-        rt::log("msr: the sound driver hit a bus error at ARM PC %06X", arm::g_pc);
+        rt::log("%s: the sound driver hit a bus error at ARM PC %06X", rt::app_name(), arm::g_pc);
         for (std::FILE* out : {stderr, rt::log_file()}) {
             if (out) rt::report(out, s, nullptr);
         }
@@ -396,7 +415,12 @@ void run() {
 
 }  // namespace
 
-void install() {
+Session::Session(std::optional<std::size_t> driver_size) {
+    // The release's hash reads this much of sound RAM (2 MB): more would read past it.
+    constexpr std::size_t kSoundRamBytes = 2u << 20;
+    if (driver_size && *driver_size > kSoundRamBytes)
+        rt::fatal("a sound driver of %zu bytes, which sound RAM (%zu bytes) can't hold", *driver_size, kSoundRamBytes);
+    g_driver_size = driver_size;
     // Sound RAM straight from the chip's array, under the lock its device functions take
     // (aica.cpp's ram_read and ram_write: with this driver, the lock and a copy), held from
     // access to access (hold_ram). Not through the bus: its lookup, and a lock for each access,
@@ -435,4 +459,10 @@ void install() {
     dreamcast::set_sound_cpu({access});
 }
 
-}  // namespace msr::sound_cpu
+Session::~Session() {
+    // The worker is process-lifetime (it waits for the next reset release);
+    // unhooking stops the chip from reaching it.
+    dreamcast::set_sound_cpu({});
+}
+
+}  // namespace shinobi::sound_cpu

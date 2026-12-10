@@ -31,8 +31,8 @@
 #include <utility>
 #include <vector>
 
+#include "cd_audio.hpp"
 #include "clock.hpp"
-#include "gdrom.hpp"
 #include "path.hpp"
 #include "qilin/host/audio.hpp"
 #include "system.hpp"
@@ -51,7 +51,7 @@ std::mutex g_mutex;
 std::atomic<unsigned> g_lock_waiters{0};  // threads blocked in lock()
 const uint8_t* g_regs = nullptr;
 const uint8_t* g_ram = nullptr;
-const qilin::GdRom* g_disc = nullptr;
+const CdAudio* g_disc = nullptr;
 
 uint32_t reg(uint32_t off) {
     uint32_t v;
@@ -224,7 +224,7 @@ struct Cd {
     // left) are read into `ahead` by a task while the buffer plays. The
     // reader keeps the track's file open; only that task or, when none is
     // running, the lock's holder uses it.
-    std::optional<qilin::gdrom::AudioReader> reader;
+    std::unique_ptr<CdAudioReader> reader;
     std::future<std::expected<void, std::string>> reading;
     std::vector<int16_t> ahead;
     uint32_t ahead_from = 0, ahead_count = 0;
@@ -241,7 +241,7 @@ void cd_fill(uint32_t sector) {
         if (!*done) rt::fatal("sound: CD audio: %s", done->error().c_str());
         g_cd.buffer.swap(g_cd.ahead);
     } else {
-        if (!g_cd.reader) g_cd.reader.emplace(*g_disc);
+        if (!g_cd.reader) g_cd.reader = g_disc->reader();
         if (auto r = g_cd.reader->read(sector, count, g_cd.buffer); !r) rt::fatal("sound: CD audio: %s", r.error().c_str());
     }
     g_cd.buffered = sector;
@@ -465,7 +465,7 @@ std::unique_lock<std::mutex> lock() {
 
 bool lock_wanted() { return g_lock_waiters.load(std::memory_order_relaxed) != 0; }
 
-void attach(const uint8_t* registers, const uint8_t* ram, const qilin::GdRom* disc) {
+void attach(const uint8_t* registers, const uint8_t* ram, const CdAudio* disc) {
     g_regs = registers, g_ram = ram, g_disc = disc;
 }
 
@@ -525,17 +525,20 @@ uint32_t monitor(uint32_t offset, unsigned size) {
 
 void cd_play(unsigned first, unsigned last, uint32_t repeats) {
     sync();
-    const qilin::GdTrack* from = nullptr;
-    const qilin::GdTrack* to = nullptr;
+    const CdTrack* from = nullptr;
+    const CdTrack* to = nullptr;
     if (!g_disc) rt::fatal("sound: CD audio needs the disc image (this run reads a folder)");
-    for (const auto& t : g_disc->tracks) {
+    const std::vector<CdTrack> tracks = g_disc->tracks();
+    for (const auto& t : tracks) {
         if (t.number == first) from = &t;
         if (t.number == last) to = &t;
     }
-    if (!from || !to || from->data || to->data || last < first || from->start >= to->end() || repeats > 15)
+    if (!from || !to || !from->audio || !to->audio || last < first || from->start >= to->end || repeats > 15)
         rt::fatal("sound: CD play of tracks %u to %u, %u repeats", first, last, repeats);
+    static const bool trace = std::getenv("QILIN_TRACE_SOUND") != nullptr;
+    if (trace) std::fprintf(stderr, "sound: CD play of tracks %u to %u, %u repeats\n", first, last, repeats);
     g_cd.playing = true, g_cd.repeats = repeats, g_cd.frame = 0;
-    g_cd.start = from->start + kFrameOffset, g_cd.end = to->end() + kFrameOffset, g_cd.at = g_cd.start;
+    g_cd.start = from->start + kFrameOffset, g_cd.end = to->end + kFrameOffset, g_cd.at = g_cd.start;
     g_cd.buffer.clear();
 }
 void cd_pause() {

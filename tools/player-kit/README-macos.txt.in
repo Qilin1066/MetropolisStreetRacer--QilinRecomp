@@ -1,17 +1,27 @@
 @TITLE@ QilinRecomp for macOS (Apple silicon and Intel)
 ==========================================================
 
+@IF DEVELOPMENT@
+Development build. Disc identification and native startup are under test.
+Gameplay is still in bring-up.
+@ELSE@
 @TITLE@ (@STUDIO@), recompiled to run natively: the game's own program
 translated into C++ and compiled for your Mac, drawn with Vulkan (through
 MoltenVK, which comes with the app).
+@END@
 
 No game data is included. You need your own copy of the game: @RELEASE@,
 dumped from the GD-ROM as a .cue file with its .bin tracks (a Redump-style
-dump), a .gdi with its tracks, or a .chd.
+dump@DUMP_NOTE@), a .gdi with its tracks, or a .chd.
 
 
+@IF DEVELOPMENT@
+Development launcher
+--------------------
+@ELSE@
 Playing
 -------
+@END@
 1. Drag @TITLE@.app onto Applications (in this disk image's window). Building
    the game needs about 2 GB free.
 2. Open @TITLE@ from Applications. The first time, macOS stops it (the app
@@ -48,6 +58,9 @@ Apple's command line tools from Xcode 16 or newer, which need that macOS
 Software Update). Graphics go through MoltenVK, Vulkan over Apple's Metal.
 
 
+@IF DEVELOPMENT@
+F1 opens the shared Dreamcast settings when the runtime is displaying frames.
+@ELSE@
 Controls
 --------
 A Dreamcast controller. Up to four players: the first controller (or the
@@ -67,6 +80,7 @@ Option+Return, or the window's green button: full screen. On a Mac
 keyboard F1 may need the fn key. A controller that rumbles plays the Jump
 Pack. F9 (fn+F9): captures the next pictures for a bug report, with the log
 and the settings, in one file in captures (in the folder below). Send it.
+@END@
 
 Settings and memory-card saves are kept in ~/Library/Application
 Support/qilin/@GAME@, with the disc you chose, the build (work) and its cache
@@ -80,9 +94,20 @@ Right-click @TITLE@.app, Show Package Contents:
 
 Contents/MacOS/Play @TITLE@       chooses your disc, builds the game (once)
                                   and starts it
+@IF RECOMPILES=boot-file@
+Contents/Resources/kit/qilin      the recompiler: turns the disc's @BOOT@
+                                  into C++
+@END@
+@IF RECOMPILES=program@
+Contents/Resources/kit/qilin      the recompiler: takes the game's program
+                                  (@BOOT@) from your disc and turns it
+                                  into C++
+@END@
+@IF RECOMPILES=program-and-driver@
 Contents/Resources/kit/qilin      the recompiler: takes the game's program
                                   (@BOOT@) and its sound driver from your
                                   disc and turns them into C++
+@END@
 Contents/Resources/kit/lib, include
                                   the prebuilt rest of the game: its
                                   runtime, the renderer, sound, the window
@@ -130,3 +155,7 @@ If the sound output is unavailable, the game keeps running and retries it
 once a second. Playback resumes with the selected volume and mute setting;
 sound from the outage is discarded rather than played late. Recovery and
 errors are recorded in run-errors.log.
+
+A controller that pressed while all four ports were full can take a port
+when another controller disconnects. Existing players keep their ports.
+Vibration expires quickly if the game stops updating it.

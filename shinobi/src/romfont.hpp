@@ -1,4 +1,4 @@
-// The font msr serves in place of the Dreamcast boot ROM's (docs/runtime.md, "The boot ROM's
+// The font the port serves in place of the Dreamcast boot ROM's (docs/runtime.md, "The boot ROM's
 // font"): GNU Unifont's glyphs, scaled to the boot ROM font's sizes and laid out as the game's
 // font library reads it.
 //
@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace msr::romfont {
+namespace shinobi::romfont {
 
 // Bytes from the font's start (0xA0100020 on the console) to where the library's icon tables
 // begin: 288 narrow glyphs of 12x24 (36 bytes), then 7,056 wide glyphs of 24x24 (72 bytes).
@@ -25,4 +25,4 @@ const std::vector<uint8_t>& image();
 // its four pixels are. For the tests.
 std::vector<uint8_t> scale_glyph(const std::vector<uint8_t>& pixels, unsigned w);
 
-}  // namespace msr::romfont
+}  // namespace shinobi::romfont

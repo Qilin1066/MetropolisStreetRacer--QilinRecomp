@@ -3,7 +3,7 @@
 #include <limits>
 #include <optional>
 
-namespace msr::transfer {
+namespace shinobi::transfer {
 constexpr uint32_t kSectorBytes = 2048, kLeadIn = 150;
 
 // The drive exposes 32-bit sector addresses and byte counts. Check wide
@@ -18,4 +18,4 @@ constexpr std::optional<uint32_t> read_bytes(uint32_t frame, uint32_t sectors) {
 constexpr bool address_range(uint32_t to, uint32_t bytes) {
     return uint64_t(to) + bytes <= (uint64_t{1} << 32);
 }
-}  // namespace msr::transfer
+}  // namespace shinobi::transfer
