@@ -167,16 +167,22 @@ constexpr std::array<rt::Provided, 3> kNatives{{
 
 // A body at the game's own frame rate: the pictures-a-second float and the shared-out steps as
 // it asked, as the original ran it.
+// Put back on the way out too: an unwind through the body (a guest thread's longjmp) mustn't
+// leave the port at the game's rate in a race drawn faster.
 void at_game_rate(rt::Context& c, rt::Body body) {
-    const uint32_t fps = rt::ld32(kPicturesPerSecond);
-    const double share = rt::g_frame_share;
-    const uint64_t stores = g_stores;
+    struct Restore {
+        uint32_t fps;
+        double share;
+        uint64_t stores;
+        ~Restore() {
+            if (g_stores != stores) return;  // the game asked for a rate meanwhile: that's in force
+            rt::st32(kPicturesPerSecond, fps);
+            rt::g_frame_share = share;
+        }
+    } restore{rt::ld32(kPicturesPerSecond), rt::g_frame_share, g_stores};
     rt::st32(kPicturesPerSecond, rt::b32(game_rate()));
     rt::g_frame_share = 1.0;
     body(c);
-    if (g_stores != stores) return;  // the game asked for a rate meanwhile: that's in force
-    rt::st32(kPicturesPerSecond, fps);
-    rt::g_frame_share = share;
 }
 
 // A car's pose: its matrix, four rows of four floats from +0 (three axes and the position, the
@@ -201,6 +207,8 @@ struct Car {
     uint32_t after[kPoseFloats] = {};   // its pose as it left it: the true one
     float wheels_before[4] = {};
     float wheels_after[4] = {};
+    uint32_t pose_written[kPoseFloats] = {};  // its pose as the port last wrote it (or the step left it)
+    uint32_t wheels_written[4] = {};          // likewise its wheels' angles
     uint32_t per_picture[kPerPictureCount] = {};  // as the physics left them (the game's units)
     uint32_t written[kPerPictureCount] = {};      // as last written in the port's
 };
@@ -240,15 +248,45 @@ void log_step() {
 void pose(uint32_t car, uint32_t* to) {
     for (uint32_t i = 0; i < kPoseFloats; ++i) to[i] = rt::ld32(car + 4 * i);
 }
-void set_pose(uint32_t car, const uint32_t* from) {
-    for (uint32_t i = 0; i < kPoseFloats; ++i) rt::st32(car + 4 * i, from[i]);
+// A car's pose and wheels' angles written, and noted as written (taken_as_moved).
+void write_pose(Car& car, const uint32_t* from) {
+    for (uint32_t i = 0; i < kPoseFloats; ++i) rt::st32(car.at + 4 * i, car.pose_written[i] = from[i]);
+}
+void write_wheel(Car& car, size_t w, float angle) { rt::st32(car.at + kWheelAngles[w], car.wheels_written[w] = rt::b32(angle)); }
+// The pose and wheels as the world step left them: the truth, and what's in RAM.
+void note_stepped(Car& car) {
+    pose(car.at, car.after);
+    std::copy(std::begin(car.after), std::end(car.after), car.pose_written);
+    for (size_t w = 0; w < 4; ++w) {
+        car.wheels_written[w] = rt::ld32(car.at + kWheelAngles[w]);
+        car.wheels_after[w] = rt::f32(car.wheels_written[w]);
+    }
+}
+// Something outside the world step moved the car since the port last wrote it (the race's setup
+// putting it on the grid, a restart, a reset onto the road, or a new race using the same car's
+// memory): what it wrote is the truth, before and after, and the car is shown there. Putting the
+// last step's pose back over it started races in the air, where the last race had left the car
+// (issue #7).
+void taken_as_moved(Car& car) {
+    for (uint32_t i = 0; i < kPoseFloats; ++i) {
+        const uint32_t now = rt::ld32(car.at + 4 * i);
+        if (now != car.pose_written[i]) car.before[i] = car.after[i] = car.pose_written[i] = now;
+    }
+    for (size_t w = 0; w < 4; ++w) {
+        const uint32_t now = rt::ld32(car.at + kWheelAngles[w]);
+        if (now != car.wheels_written[w]) {
+            car.wheels_before[w] = car.wheels_after[w] = rt::f32(now);
+            car.wheels_written[w] = now;
+        }
+    }
 }
 // A car's per-picture values as the physics left them, its true ones (`units` 1), or in the port's
 // units (`units` the share). One something outside has changed since it was written is taken as
 // it is, in the units it was written in.
-void per_picture_in(Car& car, double units) {
+void per_picture_in(Car& car, double units, bool ours_only = false) {
     for (size_t i = 0; i < kPerPictureCount; ++i) {
         const uint32_t at = car.at + kPerPicture[i], now = rt::ld32(at);
+        if (ours_only && now != car.written[i]) continue;  // not the port's any more: left as it is
         if (now != car.written[i]) car.per_picture[i] = rt::b32(static_cast<float>(rt::f32(now) / g_units));
         const uint32_t v = units == 1.0 ? car.per_picture[i] : rt::b32(static_cast<float>(rt::f32(car.per_picture[i]) * units));
         rt::st32(at, v);
@@ -256,16 +294,29 @@ void per_picture_in(Car& car, double units) {
     }
 }
 
-// The cars as the physics left them: true poses and the game's units.
-void put_back() {
+// The cars as the physics left them: true poses and the game's units. `ours_only`: only the
+// words still as the port wrote them (the race over: the cars' memory may be something else's).
+void put_back(bool ours_only = false) {
     if (!g_stepped) return;
     for (size_t i = 0; i < g_car_count; ++i) {
         Car& car = g_cars[i];
-        set_pose(car.at, car.after);
-        for (size_t w = 0; w < 4; ++w) rt::st32(car.at + kWheelAngles[w], rt::b32(car.wheels_after[w]));
-        per_picture_in(car, 1.0);
+        taken_as_moved(car);
+        write_pose(car, car.after);
+        for (size_t w = 0; w < 4; ++w) write_wheel(car, w, car.wheels_after[w]);
+        per_picture_in(car, 1.0, ours_only);
     }
     g_units = 1;
+}
+
+// The game's own rate again: the cars as the physics left them, and nothing of them kept for the
+// next race. The race goes on when the player chose the original rate in it (the game still asks
+// for every second blank): then the words the game changed meanwhile are in the port's units and
+// are turned into its own; when the game left the race they're left alone.
+void forget_cars() {
+    put_back(g_asked < 2);
+    g_stepped = false;
+    g_car_count = 0;
+    g_corners_due = false;
 }
 
 // Each car `t` of the way from its pose before the last world step to the one after (t 1: exactly
@@ -274,22 +325,25 @@ void show(double t) {
     const double units = rt::g_frame_share;
     for (size_t i = 0; i < g_car_count; ++i) {
         Car& car = g_cars[i];
+        taken_as_moved(car);
         per_picture_in(car, units);
         if (t >= 1.0) {
-            set_pose(car.at, car.after);
-            for (size_t w = 0; w < 4; ++w) rt::st32(car.at + kWheelAngles[w], rt::b32(car.wheels_after[w]));
+            write_pose(car, car.after);
+            for (size_t w = 0; w < 4; ++w) write_wheel(car, w, car.wheels_after[w]);
             continue;
         }
         const float f = static_cast<float>(t);
+        uint32_t between[kPoseFloats];
         for (uint32_t k = 0; k < kPoseFloats; ++k) {
             const float a = rt::f32(car.before[k]), b = rt::f32(car.after[k]);
-            rt::st32(car.at + 4 * k, rt::b32(a + (b - a) * f));
+            between[k] = rt::b32(a + (b - a) * f);
         }
+        write_pose(car, between);
         for (size_t w = 0; w < 4; ++w) {  // the short way across the wrap
             float turn = car.wheels_after[w] - car.wheels_before[w];
             if (turn > 0.5f * kWheelTurn) turn -= kWheelTurn;
             if (turn < -0.5f * kWheelTurn) turn += kWheelTurn;
-            rt::st32(car.at + kWheelAngles[w], rt::b32(car.wheels_before[w] + turn * f));
+            write_wheel(car, w, car.wheels_before[w] + turn * f);
         }
     }
     g_units = units;
@@ -301,9 +355,7 @@ double shown() { return 1.0 - (whole_ceil(g_time) - g_time); }
 
 void world_step(rt::Context& c, rt::Body body) {
     if (rt::g_frame_share >= 1.0) {  // the game's own rate (or the choice changed back): as it ran
-        put_back();
-        g_stepped = false;
-        g_car_count = 0;
+        forget_cars();
         body(c);
         log_step();
         return;
@@ -313,13 +365,21 @@ void world_step(rt::Context& c, rt::Body body) {
         put_back();
         g_car_count = 0;
         g_in_world_step = true;
-        at_game_rate(c, body);
+        try {
+            at_game_rate(c, body);
+        } catch (...) {
+            // Unwound through (a guest thread's longjmp): the cars are as the game left them, true
+            // ones (put back above), and none of this step's records are whole.
+            g_in_world_step = g_stepped = g_corners_due = false;
+            g_car_count = 0;
+            g_units = 1;
+            throw;
+        }
         g_in_world_step = false;
         log_step();
         for (size_t k = 0; k < g_car_count; ++k) {
             Car& car = g_cars[k];
-            pose(car.at, car.after);
-            for (size_t w = 0; w < 4; ++w) car.wheels_after[w] = rt::f32(rt::ld32(car.at + kWheelAngles[w]));
+            note_stepped(car);
             for (size_t j = 0; j < kPerPictureCount; ++j) car.written[j] = car.per_picture[j] = rt::ld32(car.at + kPerPicture[j]);
         }
         g_units = 1;
@@ -364,6 +424,7 @@ void task_runner(rt::Context& c, rt::Body body) {
         g_frame_ns = 0;
         put_back_shown();
         forget_between_steps();
+        forget_cars();
         g_seed_drawn = false;
         return body(c);
     }
@@ -383,7 +444,12 @@ void task_runner(rt::Context& c, rt::Body body) {
         set_rate(static_cast<float>(g_unlimited_rate));
     }
     g_in_tasks = true;
-    body(c);
+    try {
+        body(c);
+    } catch (...) {
+        g_in_tasks = false;
+        throw;
+    }
     g_in_tasks = false;
     show_scenery(shown());
     g_seed_drawn = g_due == 0;  // drawn now: a picture the original didn't draw
@@ -788,6 +854,12 @@ void light_fade(rt::Context& c, rt::Body body) {
         g_fades.push_back({at, view, rt::ld32(at), rt::ld32(at), UINT64_MAX});
         it = g_fades.end() - 1;
     }
+    // Another viewport may have shown this light already this picture: its true value is under that.
+    for (auto s = g_shown.rbegin(); s != g_shown.rend(); ++s)
+        if (s->at == at) {
+            if (rt::ld32(at) == s->written) rt::st32(at, s->truth);
+            break;
+        }
     if (rt::ld32(at) != it->to) it->from = it->to = rt::ld32(at);  // set by something else meanwhile
     if (it->step != g_step) {  // the game's pictures due since this light last faded
         const uint64_t due = it->step == UINT64_MAX ? 1 : std::min<uint64_t>(g_step - it->step, 8);

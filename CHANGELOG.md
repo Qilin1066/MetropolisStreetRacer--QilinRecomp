@@ -11,6 +11,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Fixed
+
+- **Races drawn above 30 pictures a second no longer start in the air, off the track** (issue #7). To draw the cars between their physics steps, the port keeps each car's pose from the last step and puts it back before the next. It kept those poses after a race ended, and put them back over anything else that had moved the car since. The next race's first step (or a restart's) then put the car back where the last race had left it: in the air, off the track, sometimes a race that could not be finished. The port now notes what it last wrote to each car. A pose or wheel angle the game has changed since (the grid, a restart, a reset onto the road) is taken as the truth, and the cars are forgotten when the race ends. When the game leaves a race, only the words still as the port wrote them are put back: the cars' memory may already be something else's. A scripted race with the throttle held, crash into the first barrier included, steps the car exactly as at 30 at 60 a second (1,898 steps), and the same as before this change. `qilin_tests` covers a restart in the race and a new race in the same car's memory; both failed before the fix.
+- **Split screen: each viewport's fade of a car's lights starts from the true value.** The second viewport faded from the value the first had shown between physics steps, and left that as the light's true value.
+- **An unwind through a race's physics step or task runner** (a guest thread's `longjmp`) no longer leaves the port at the game's frame rate, the task runner marked as running, or half-made records of the cars.
+
 ## [0.13.0] - 2026-12-10
 
 ### Improved

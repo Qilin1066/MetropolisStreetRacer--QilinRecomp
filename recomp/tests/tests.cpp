@@ -2120,6 +2120,87 @@ void test_frame_rate_restart() {
     rt::g_mem = saved;
 }
 
+// A car the game moves outside the world step (the race's setup putting it on the grid, a restart,
+// a new race in the same car's memory) stays where the game put it: the last race's pose isn't put
+// back over it (issue #7: races starting in the air, off the track).
+constexpr uint32_t kMovedCar = 0x8C200000u;
+void moved_car_body(rt::Context& c) { rt::st32(c.r[4], rt::b32(100.0f)); }  // moves +0 only
+void moved_world_body(rt::Context& c) {
+    c.r[4] = kMovedCar;
+    rt::wrapped(c, 0x8C03C14Eu, moved_car_body);
+}
+void moved_tasks_body(rt::Context& c) { rt::wrapped(c, 0x8C03BAD4u, moved_world_body); }
+void place_car(float v) {
+    for (unsigned i = 1; i < 16; ++i) rt::st32(kMovedCar + 4 * i, rt::b32(v));
+}
+bool car_placed(float v) {
+    for (unsigned i = 1; i < 16; ++i)
+        if (rt::ld32(kMovedCar + 4 * i) != rt::b32(v)) return false;
+    return true;
+}
+void test_frame_rate_moved_car() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::game::set_frame_rate(144, 0);
+    rt::st32(0x8C1BB960u, rt::b32(60.0f));
+    rt::Context c;
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    dreamcast::pause_guest_time(true);
+    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);  // a world step
+    CHECK(rt::ld32(kMovedCar) != 0);
+    // A restart in the race: the car put on the grid between world steps.
+    place_car(5.0f);
+    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
+    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
+    CHECK(car_placed(5.0f));
+    // The race over (the menus at the game's own rate), then the next race's grid in the same memory.
+    rt::native_at(0x8C02D0D0u)->fn(c);
+    CHECK(rt::g_frame_share == 1.0);
+    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
+    place_car(7.0f);
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    CHECK(rt::g_frame_share < 1.0);
+    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
+    rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
+    CHECK(car_placed(7.0f));
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
+// Two viewports each fade a car's light once a step, as the original did: the second starts from
+// the true value, not from the one the first showed between steps.
+constexpr uint32_t kFadedLight = 0x8C200000u;
+void fade_body(rt::Context& c) { rt::st32(c.r[4], rt::b32(rt::f32(rt::ld32(c.r[4])) + 0.25f)); }
+void faded_twice(rt::Context&) { CHECK(rt::ld32(kFadedLight) == rt::b32(0.5f)); }
+void test_frame_rate_split_screen_fade() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::pause_guest_time(true);
+    rt::g_frame_share = 0.5;
+    rt::st32(kFadedLight, rt::b32(0.0f));
+    rt::Context c;
+    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);  // one of the game's pictures due
+    for (uint32_t view = 0; view < 2; ++view) {
+        rt::st8(0x8C10AD99u, view);
+        c.r[4] = kFadedLight;
+        rt::wrapped(c, 0x8C036310u, fade_body);
+    }
+    CHECK(rt::ld32(kFadedLight) != rt::b32(0.5f));  // shown between steps
+    rt::wrapped(c, 0x8C02CBBCu, faded_twice);         // the game's tasks see the true value
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
 void test_scenery_interpolation() {
     rt::GuestMemory memory;
     CHECK(memory.ok());
@@ -2721,6 +2802,8 @@ int main() {
 #ifdef QILIN_TEST_FRAME_RATE
     msr::install_frame_rate();
     test_frame_rate_restart();
+    test_frame_rate_moved_car();
+    test_frame_rate_split_screen_fade();
     test_scenery_interpolation();
 #endif
     test_launcher();
