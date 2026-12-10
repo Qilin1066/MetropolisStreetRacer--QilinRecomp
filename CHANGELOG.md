@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-10
+
 ### Improved
 
 - `ftrv` (the 4x4 matrix times a vector the game transforms its vertices with, the hottest floating-point helper in a race: about 9% of the game thread's time in a sampled race) works out its four rows at once with SSE2 on x86-64 and NEON on ARM64 (GCC and Clang), in the same order and rounding as the scalar definition, which MSVC's ARM64 builds and the differential test's QEMU mode keep. `qilin_tests` compares the two on 400,000 random and special operand sets (zeros, denormals, infinities, NaNs, terms that cancel), rounded to nearest and toward zero: no difference.
