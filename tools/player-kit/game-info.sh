@@ -33,13 +33,22 @@ tagged() {
     case "$ref_name" in "$TAG_PREFIX"[0-9]*) return 0 ;; *) return 1 ;; esac
 }
 
+# Whether a game's kit is built in this run: every game, but on a release tag only the tag's.
+# (A function, not a case inside $(...): macOS's bash 3.2 can't parse a case's ")" in one.)
+picked() {
+    case "$ref" in
+    refs/tags/*) if tagged; then echo yes; else echo no; fi ;;
+    *) echo yes ;;
+    esac
+}
+
 case "$1" in
 games)
     game=; GAMES=
     . "$root/tools/game.conf"
     list=
     for g in $GAMES; do
-        pick=$(load "$g"; case "$ref" in refs/tags/*) if tagged; then echo yes; else echo no; fi ;; *) echo yes ;; esac) || exit 1
+        pick=$(load "$g"; picked) || exit 1
         if [ "$pick" = yes ]; then list="$list${list:+,}\"$g\""; fi
     done
     echo "[$list]"
