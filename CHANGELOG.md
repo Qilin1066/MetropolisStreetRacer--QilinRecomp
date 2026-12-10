@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-10
+
 ### Improved
 
 - Let direct GPU frames use two window presentation slots, with independent Vulkan command buffers, descriptors and acquire semaphores.
