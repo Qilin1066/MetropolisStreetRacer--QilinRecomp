@@ -11,6 +11,17 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Improved
+
+- `ftrv` (the 4x4 matrix times a vector the game transforms its vertices with, the hottest floating-point helper in a race: about 9% of the game thread's time in a sampled race) works out its four rows at once with SSE2 on x86-64 and NEON on ARM64 (GCC and Clang), in the same order and rounding as the scalar definition, which MSVC's ARM64 builds and the differential test's QEMU mode keep. `qilin_tests` compares the two on 400,000 random and special operand sets (zeros, denormals, infinities, NaNs, terms that cancel), rounded to nearest and toward zero: no difference.
+- Windows: the game runs at above-normal priority, so other busy programs (a build, say) don't take the processor from its threads for long stretches (Grabbed by the Ghoulies--QilinRecomp's change: its worst frame under a background build went from 1.6 s to about 150 ms). `QILIN_PRIORITY=normal` keeps it normal.
+- The sound CPU's thread (the lifted driver, `msr/src/sound_cpu.cpp`) spent most of its time on locks and the bus: each of its 40 million or so sound RAM accesses a second took the ARM's bus lock and the sound lock and went through the bus's device lookup. It now reads and writes sound RAM straight from the chip's array and keeps the sound lock from one access to the next, letting go at a register access (whose device functions take it themselves) and at an access or poll that finds another thread waiting, which then gets it first (`sound::lock_wanted`). A reset still can't fall between an access's check and the access: a reset write takes the sound lock as well as the ARM's bus lock, which is now a plain mutex. In sampled races the thread's time in locks went from 54% to 24% and in the bus from 20% to 3.5%, and the driver's main loop turns about 2.7 times as often on the same core (0.5 to 1.4 million polls a second); its timer interrupts stay at 1,002 a second, and the captured sound differs from the old build's no more than two runs of the old build differ. It still holds a core: Manatee's main loop never waits (every turn writes a chip register and a channel's record, a round of the 64 channels), its timer interrupt comes 1,000 times a second, and Windows' finest sleep that can be woken early ends 0.2 to 1 ms late (a condition variable's, about 15 ms), so a sleeping driver would take its interrupts and start its notes late. `QILIN_TRACE_BUS` keeps the old route, so the bus still lists the sound CPU's accesses.
+
+### Added
+
+- `QILIN_SOUND_STATS` also logs the sound CPU's polls, sound RAM and register accesses, FIQs and sleeps a second.
+- `QILIN_RENDER_STATS=1` logs, every ten seconds, where the renderer's time goes: the scene built on the CPU, the wait for the last render's GPU work, the commands recorded and submitted, and that work's own time on the GPU (two timestamps around it), each a render on average and at worst.
+
 ## [0.12.0] - 2026-12-10
 
 ### Improved

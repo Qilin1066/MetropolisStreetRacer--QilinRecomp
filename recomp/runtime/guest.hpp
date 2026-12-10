@@ -17,6 +17,15 @@
 #include <initializer_list>
 #include <numbers>
 #include "guest_address.hpp"
+// ftrv four elements at a time (ftrv below): SSE2 on x86-64, NEON on ARM64
+// (GCC and Clang; MSVC's ARM64 builds take the scalar path).
+#if !defined(QILIN_REFERENCE_QEMU) && (defined(__SSE2__) || defined(_M_X64))
+#include <emmintrin.h>
+#define QILIN_FTRV_SSE2 1
+#elif !defined(QILIN_REFERENCE_QEMU) && defined(__aarch64__)
+#include <arm_neon.h>
+#define QILIN_FTRV_NEON 1
+#endif
 #ifdef _MSC_VER
 #pragma fenv_access(on)  // FPSCR.RM sets the host's rounding mode (set_rounding)
 #endif
@@ -508,12 +517,73 @@ inline uint32_t fipr(const uint32_t* bank, unsigned m, unsigned n) {
     return fipr4(bank[m], bank[m + 1], bank[m + 2], bank[m + 3], bank[n], bank[n + 1], bank[n + 2], bank[n + 3]);
 }
 // Each element as fipr computes it: row i of the matrix is its words i, 4 + i, 8 + i and 12 + i.
-inline void ftrv(const uint32_t* matrix, uint32_t* bank, unsigned n) {
+inline void ftrv_scalar(const uint32_t* matrix, uint32_t* bank, unsigned n) {
     uint32_t r[4];
     for (unsigned i = 0; i < 4; ++i)
         r[i] = fipr4(matrix[i], matrix[4 + i], matrix[8 + i], matrix[12 + i], bank[n], bank[n + 1], bank[n + 2], bank[n + 3]);
     for (unsigned i = 0; i < 4; ++i) bank[n + i] = r[i];
 }
+// The same four rows at once, where the host has vectors of doubles (the game's
+// hottest floating-point helper in a race: its vertices are transformed by it).
+// Each lane forms the scalar's products and sums them in the scalar's order,
+// ((p0 + p1) + p2) + p3 in double (the first sum p0 + p1, not 0 + p0: a
+// negative zero stays one), rounds once to single in the current rounding
+// mode, and gives a NaN the default NaN and a denormal zero, as out() does:
+// the same bits as ftrv_scalar (recomp/tests compares them on random and
+// special operands, in both rounding modes).
+#if defined(QILIN_FTRV_SSE2)
+inline __m128i flush4(__m128i b) {
+    const __m128i zero_exponent = _mm_cmpeq_epi32(_mm_and_si128(b, _mm_set1_epi32(0x7F800000)), _mm_setzero_si128());
+    return _mm_andnot_si128(_mm_and_si128(zero_exponent, _mm_set1_epi32(0x7FFFFFFF)), b);
+}
+inline void ftrv(const uint32_t* matrix, uint32_t* bank, unsigned n) {
+    const auto column = [&](unsigned k, __m128d& lo, __m128d& hi) {
+        const __m128 col = _mm_castsi128_ps(flush4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(matrix + 4 * k))));
+        const __m128d v = _mm_set1_pd(static_cast<double>(f32(in(bank[n + k]))));
+        lo = _mm_mul_pd(_mm_cvtps_pd(col), v);
+        hi = _mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(col, col)), v);
+    };
+    __m128d lo, hi, plo, phi;
+    column(0, lo, hi);
+    column(1, plo, phi);
+    lo = _mm_add_pd(lo, plo), hi = _mm_add_pd(hi, phi);
+    column(2, plo, phi);
+    lo = _mm_add_pd(lo, plo), hi = _mm_add_pd(hi, phi);
+    column(3, plo, phi);
+    lo = _mm_add_pd(lo, plo), hi = _mm_add_pd(hi, phi);
+    const __m128 r = _mm_movelh_ps(_mm_cvtpd_ps(lo), _mm_cvtpd_ps(hi));
+    const __m128i nan = _mm_castps_si128(_mm_cmpunord_ps(r, r));
+    const __m128i bits = _mm_or_si128(_mm_andnot_si128(nan, flush4(_mm_castps_si128(r))),
+                                      _mm_and_si128(nan, _mm_set1_epi32(static_cast<int>(kDefaultNan))));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(bank + n), bits);
+}
+#elif defined(QILIN_FTRV_NEON)
+inline uint32x4_t flush4(uint32x4_t b) {
+    const uint32x4_t zero_exponent = vceqq_u32(vandq_u32(b, vdupq_n_u32(0x7F800000u)), vdupq_n_u32(0));
+    return vbicq_u32(b, vandq_u32(zero_exponent, vdupq_n_u32(0x7FFFFFFFu)));
+}
+inline void ftrv(const uint32_t* matrix, uint32_t* bank, unsigned n) {
+    const auto column = [&](unsigned k, float64x2_t& lo, float64x2_t& hi) {
+        const float32x4_t col = vreinterpretq_f32_u32(flush4(vld1q_u32(matrix + 4 * k)));
+        const float64x2_t v = vdupq_n_f64(static_cast<double>(f32(in(bank[n + k]))));
+        lo = vmulq_f64(vcvt_f64_f32(vget_low_f32(col)), v);
+        hi = vmulq_f64(vcvt_high_f64_f32(col), v);
+    };
+    float64x2_t lo, hi, plo, phi;
+    column(0, lo, hi);
+    column(1, plo, phi);
+    lo = vaddq_f64(lo, plo), hi = vaddq_f64(hi, phi);
+    column(2, plo, phi);
+    lo = vaddq_f64(lo, plo), hi = vaddq_f64(hi, phi);
+    column(3, plo, phi);
+    lo = vaddq_f64(lo, plo), hi = vaddq_f64(hi, phi);
+    const float32x4_t r = vcvt_high_f32_f64(vcvt_f32_f64(lo), hi);
+    const uint32x4_t number = vceqq_f32(r, r);  // all ones but for a NaN
+    vst1q_u32(bank + n, vbslq_u32(number, flush4(vreinterpretq_u32_f32(r)), vdupq_n_u32(kDefaultNan)));
+}
+#else
+inline void ftrv(const uint32_t* matrix, uint32_t* bank, unsigned n) { ftrv_scalar(matrix, bank, n); }
+#endif
 inline uint32_t fsrra(uint32_t n) { return out(1.0f / std::sqrt(f32(in(n)))); }
 // sin(2 pi x) for x = angle / 65536, from polynomials in basic IEEE double
 // operations only, so every host gets the same bits (no libm).

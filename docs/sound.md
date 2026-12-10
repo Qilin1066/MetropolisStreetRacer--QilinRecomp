@@ -64,7 +64,7 @@ The driver is the game's data: like `MSR.BIN`, it is lifted from the player's di
     - INTREQ and INTCLEAR.
   - **Who sees them:** both sides. A hook added to `aica.cpp` (`set_sound_cpu`) routes those offsets to it, and starts the lifted driver instead of the AUDIO64 stand-in when the SH-4 releases the sound CPU's reset.
   - **The driver's thread:** it runs from the reset vector on a thread of its own, so its main loop is the thread's loop. At each loop's head the poll brings the timers up to now and takes FIQ if a source is due: SPSR_fiq is CPSR, FIQ mode is entered with both interrupts masked, the vector runs, and it returns through its exception return.
-  - **Idling:** a driver that only waits (256 polls in a row with nothing due) sleeps until the next timer's wrap, at most a millisecond, so it doesn't hold a host core.
+  - **Idling:** a driver that only waits (256 polls in a row with nothing due) sleeps until the next timer's wrap, at most a millisecond, so it doesn't hold a host core. Manatee never does: every turn of its main loop writes a chip register and a channel's record (a round of the 64 channels), so its thread holds a core (`QILIN_SOUND_STATS`: in a race, some 1.4 million turns and 1,002 FIQs a second). Its sound RAM accesses go straight to the chip's array under the sound lock, which the thread keeps from one access to the next and lets go at register accesses and at accesses and polls that find another thread waiting.
   - **The build:** `msr` needs the lifted driver in `QILIN_GEN_DIR`; CMake stops with the `qilin armlift` command to run if it isn't there.
   - **Open:**
     - which pending source wins when several are due (the lowest-numbered here);

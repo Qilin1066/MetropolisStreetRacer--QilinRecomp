@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -47,6 +48,7 @@ constexpr uint32_t kPhaseUnits = 1u << 18;  // exact pitch fraction at octave -8
 constexpr size_t kMaxPendingFrames = kRate * 150 / 1000;
 
 std::mutex g_mutex;
+std::atomic<unsigned> g_lock_waiters{0};  // threads blocked in lock()
 const uint8_t* g_regs = nullptr;
 const uint8_t* g_ram = nullptr;
 const qilin::GdRom* g_disc = nullptr;
@@ -451,7 +453,17 @@ void write_wav(const std::vector<int16_t>& block) {
 
 }  // namespace
 
-std::unique_lock<std::mutex> lock() { return std::unique_lock<std::mutex>(g_mutex); }
+std::unique_lock<std::mutex> lock() {
+    std::unique_lock<std::mutex> held(g_mutex, std::try_to_lock);
+    if (!held.owns_lock()) {
+        g_lock_waiters.fetch_add(1, std::memory_order_relaxed);
+        held.lock();
+        g_lock_waiters.fetch_sub(1, std::memory_order_relaxed);
+    }
+    return held;
+}
+
+bool lock_wanted() { return g_lock_waiters.load(std::memory_order_relaxed) != 0; }
 
 void attach(const uint8_t* registers, const uint8_t* ram, const qilin::GdRom* disc) {
     g_regs = registers, g_ram = ram, g_disc = disc;

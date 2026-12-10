@@ -1168,6 +1168,46 @@ void test_floating_point() {
         ftrv(m, x, 0);
         for (unsigned r = 0; r < 4; ++r) CHECK(x[r] == bits(float(4321 * (r + 1))));
     }
+    // ftrv four rows at a time (SSE2, NEON) gives ftrv_scalar's bits: random operands of every
+    // size, sign and kind (zeros, denormals, infinities, NaNs, terms that cancel), rounded to
+    // nearest and toward zero (the game's FPSCR.RM = 1).
+    {
+        uint64_t state = 0x9E3779B97F4A7C15ull;
+        const auto next = [&] {
+            state ^= state << 13, state ^= state >> 7, state ^= state << 17;
+            return state;
+        };
+        const auto operand = [&]() -> uint32_t {
+            const uint64_t r = next();
+            const auto high = static_cast<uint32_t>(r >> 32);
+            switch (r % 16) {
+            case 0: return 0;
+            case 1: return 0x80000000u;
+            case 2: return high & 0x807FFFFFu;                       // a denormal (or zero)
+            case 3: return 0x7F800000u | (high & 0x80000000u);       // an infinity
+            case 4: return 0x7F800001u | (high & 0x807FFFFFu);       // a NaN
+            case 5: return bits(static_cast<float>(static_cast<int>(high % 128) - 64));  // small integers
+            case 6: return (high & 0x80000000u) | ((0x70u + static_cast<uint32_t>(r >> 8) % 32u) << 23) | (static_cast<uint32_t>(r >> 16) & 0x7FFFFFu);
+            default: return high;
+            }
+        };
+        unsigned differences = 0;
+        for (const int mode : {FE_TONEAREST, FE_TOWARDZERO}) {
+            std::fesetround(mode);
+            for (int trial = 0; trial < 200000; ++trial) {
+                uint32_t matrix_bits[16], fast[8], slow[8];
+                for (uint32_t& m : matrix_bits) m = operand();
+                for (unsigned k = 0; k < 8; ++k) fast[k] = slow[k] = operand();
+                // Now and then a row whose first and third terms cancel.
+                if (trial % 7 == 0) matrix_bits[8] = matrix_bits[0] ^ 0x80000000u, fast[6] = slow[6] = slow[4];
+                ftrv(matrix_bits, fast, 4);
+                ftrv_scalar(matrix_bits, slow, 4);
+                if (std::memcmp(fast, slow, sizeof fast) != 0) ++differences;
+            }
+        }
+        std::fesetround(FE_TONEAREST);
+        CHECK(differences == 0);
+    }
     CHECK(fsrra(bits(4.0f)) == bits(0.5f));
     fsca(0, bank, 0);
     CHECK(bank[0] == 0 && bank[1] == bits(1.0f));

@@ -24,6 +24,8 @@
 #include <bit>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
+#include <cstring>
 #include <iterator>
 #include <cstdio>
 #include <mutex>
@@ -33,6 +35,7 @@
 #include "arm_guest.hpp"
 #include "clock.hpp"
 #include "pvr.hpp"
+#include "sound.hpp"
 #include "system.hpp"
 
 namespace qilin::armgen {
@@ -63,10 +66,25 @@ struct Timer {
 uint32_t g_scieb = 0, g_scipd = 0, g_scilv[3] = {}, g_mcieb = 0, g_mcipd = 0;
 uint32_t g_level = 0;        // INTREQ: the level of the interrupt being taken
 bool g_in_service = false;   // between taking an interrupt and INTCLEAR
-// An ARM bus access and a reset write must not overlap. Reset goes through
-// the register hook before AICA takes its mixer lock. Recursive for an ARM
-// access to its own reset register.
-std::recursive_mutex g_arm_bus;
+// An ARM access and a reset write must not overlap. Reset goes through the
+// register hook before AICA takes its mixer lock. A register access holds
+// this for the whole bus access; a sound RAM access holds the mixer's lock
+// (sound::lock, below), which a reset write takes too, so it needn't take this
+// as well. An ARM access to its own reset register reaches the reset with this
+// already held (t_bus_held).
+std::mutex g_arm_bus;
+thread_local bool t_bus_held = false;
+struct BusHold {
+    std::unique_lock<std::mutex> held{g_arm_bus, std::defer_lock};
+    BusHold() {
+        if (!t_bus_held) held.lock(), t_bus_held = true;
+    }
+    ~BusHold() {
+        if (held.owns_lock()) t_bus_held = false;
+    }
+    BusHold(const BusHold&) = delete;
+    BusHold& operator=(const BusHold&) = delete;
+};
 uint32_t g_reset = kResetBit;  // protected by g_lock
 bool g_worker_started = false;
 std::atomic<uint64_t> g_generation{0};
@@ -79,6 +97,33 @@ bool reset_pending() {
 
 void check_reset() {
     if (reset_pending()) throw Reset{};
+}
+
+// The ARM's hold on sound::lock for its sound RAM accesses (the ARM's thread's only). Taken at an
+// access and kept until a register access (whose device functions take the lock themselves), a
+// sleep, or an access or poll that finds another thread (the SH-4's, the mixer's) waiting for
+// it, which then gets it before the ARM takes it again: some fifteen accesses a lock instead of
+// one. A reset takes the lock too, so none happens while it is held; it is checked for each time
+// it's taken. Never destroyed: the process can end with the ARM's thread holding it.
+std::unique_lock<std::mutex>& g_ram_hold = *new std::unique_lock<std::mutex>;
+void release_ram();
+void hold_ram() {
+    if (g_ram_hold.owns_lock()) {
+        if (!dreamcast::sound::lock_wanted()) return;
+        release_ram();
+    }
+    g_ram_hold = dreamcast::sound::lock();
+    check_reset();
+}
+void release_ram() {
+    if (!g_ram_hold.owns_lock()) return;
+    g_ram_hold.unlock();
+    // A waiter takes it within a few microseconds; one the system has put aside isn't waited
+    // for longer, so as not to hold up the ARM's timer interrupts.
+    if (!dreamcast::sound::lock_wanted()) return;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
+    while (dreamcast::sound::lock_wanted() && std::chrono::steady_clock::now() < until) {
+    }
 }
 
 uint64_t samples_now() { return dreamcast::samples_at(dreamcast::guest_ns(), kRate); }
@@ -143,7 +188,33 @@ void take_fiq(arm::Context& c) {
 }
 
 unsigned g_idle = 0;  // polls in a row that found nothing to do
+
+// QILIN_SOUND_STATS: the driver's polls, accesses and interrupts every 10 s of guest time (the
+// ARM's thread only: its own counts, no locks).
+struct Stats {
+    uint64_t polls = 0, ram = 0, registers = 0, fiqs = 0, sleeps = 0;
+    uint64_t from = 0;  // the guest time counted from
+};
+Stats g_stats;
+const bool g_stats_on = [] {
+    const char* e = std::getenv("QILIN_SOUND_STATS");
+    return e && *e && *e != '0';
+}();
+void report_stats() {
+    const uint64_t now = dreamcast::guest_ns();
+    if (!g_stats.from) g_stats.from = now;
+    if (now - g_stats.from < 10'000'000'000u) return;
+    const double s = double(now - g_stats.from) / 1e9;
+    rt::log("sound CPU: %.0f polls, %.0f sound RAM and %.0f register accesses, %.0f FIQs and %.0f sleeps a second",
+            double(g_stats.polls) / s, double(g_stats.ram) / s, double(g_stats.registers) / s, double(g_stats.fiqs) / s,
+            double(g_stats.sleeps) / s);
+    g_stats = Stats{};
+    g_stats.from = now;
+}
+
 void poll(arm::Context& c) {
+    if (dreamcast::sound::lock_wanted()) release_ram();
+    if (g_stats_on) ++g_stats.polls, report_stats();
     check_reset();
     if (c.control & arm::kFiqDisable) return;
     unsigned level = 0;
@@ -159,13 +230,16 @@ void poll(arm::Context& c) {
             if (++g_idle >= 256) {
                 g_idle = 0;
                 const uint64_t ns = std::min<uint64_t>(samples_to_next_wrap(now) * 1'000'000'000u / kRate, 1'000'000u);
+                if (g_ram_hold.owns_lock()) g_ram_hold.unlock();
                 // A write can raise an interrupt or bring a timer deadline forward.
                 g_wake.wait_for(held, std::chrono::nanoseconds(ns));
+                if (g_stats_on) ++g_stats.sleeps;
             }
         }
     }
     if (level != 8) {
         g_idle = 0;
+        if (g_stats_on) ++g_stats.fiqs;
         take_fiq(c);
         return;
     }
@@ -174,7 +248,8 @@ void poll(arm::Context& c) {
 void run();
 
 void access_reset(bool write, uint32_t& v, unsigned shift, uint32_t mask) {
-    const std::lock_guard bus(g_arm_bus);
+    const BusHold bus;
+    const auto ram = dreamcast::sound::lock();  // no sound RAM access of the ARM's straddles it
     const std::lock_guard held(g_lock);
     if (!write) {
         v = (g_reset & mask) >> shift;
@@ -255,19 +330,26 @@ bool access(uint32_t off, bool write, uint32_t& v, unsigned size) {
 // Preserve access width so byte writes merge under the same lock as word writes.
 uint32_t reg_read(uint32_t off, unsigned n) {
     if ((n != 1 && n != 2 && n != 4) || (off & (n - 1u))) arm::stop(arm::Stop::Unsupported, arm::g_pc, off);
-    const std::lock_guard held(g_arm_bus);
+    if (g_stats_on) ++g_stats.registers;
+    release_ram();
+    const BusHold held;
     check_reset();
     return rt::bus_read(0x00700000u + off, n);
 }
 void reg_write(uint32_t off, uint32_t v, unsigned n) {
     if ((n != 1 && n != 2 && n != 4) || (off & (n - 1u))) arm::stop(arm::Stop::Unsupported, arm::g_pc, off);
-    const std::lock_guard held(g_arm_bus);
+    if (g_stats_on) ++g_stats.registers;
+    release_ram();
+    const BusHold held;
     check_reset();
     rt::bus_write(0x00700000u + off, v, n);
     g_idle = 0;
 }
 
 void execute() {
+    struct Release {
+        ~Release() { release_ram(); }
+    } const release;
     arm::Context c;
     g_idle = 0;
     arm::g_pc = 0;
@@ -315,17 +397,38 @@ void run() {
 }  // namespace
 
 void install() {
-    arm::g_ram_read = [](uint32_t off, unsigned size) {
-        const std::lock_guard held(g_arm_bus);
-        check_reset();
-        return rt::bus_read(0x00800000u + off, size);
-    };
-    arm::g_ram_write = [](uint32_t off, uint32_t value, unsigned size) {
-        const std::lock_guard held(g_arm_bus);
-        check_reset();
-        rt::bus_write(0x00800000u + off, value, size);
-        g_idle = 0;
-    };
+    // Sound RAM straight from the chip's array, under the lock its device functions take
+    // (aica.cpp's ram_read and ram_write: with this driver, the lock and a copy), held from
+    // access to access (hold_ram). Not through the bus: its lookup, and a lock for each access,
+    // cost the ARM's thread more than its own work. QILIN_TRACE_BUS, which lists the bus's
+    // accesses, keeps the bus.
+    if (!std::getenv("QILIN_TRACE_BUS")) {
+        arm::g_ram_read = [](uint32_t off, unsigned size) {
+            if (g_stats_on) ++g_stats.ram;
+            hold_ram();
+            uint32_t v = 0;
+            std::memcpy(&v, dreamcast::sound_ram() + off, size);
+            return v;
+        };
+        arm::g_ram_write = [](uint32_t off, uint32_t value, unsigned size) {
+            if (g_stats_on) ++g_stats.ram;
+            hold_ram();
+            std::memcpy(dreamcast::sound_ram() + off, &value, size);
+            g_idle = 0;
+        };
+    } else {
+        arm::g_ram_read = [](uint32_t off, unsigned size) {
+            const BusHold held;
+            check_reset();
+            return rt::bus_read(0x00800000u + off, size);
+        };
+        arm::g_ram_write = [](uint32_t off, uint32_t value, unsigned size) {
+            const BusHold held;
+            check_reset();
+            rt::bus_write(0x00800000u + off, value, size);
+            g_idle = 0;
+        };
+    }
     arm::g_reg_read = reg_read;
     arm::g_reg_write = reg_write;
     arm::g_poll = poll;
