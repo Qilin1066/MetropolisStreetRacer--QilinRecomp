@@ -108,6 +108,78 @@ bool write_file_safely(const fs::path& file, const uint8_t* data, size_t n, std:
     return true;
 }
 
+namespace {
+
+std::mutex g_writers_m;
+std::vector<SaveWriter*> g_writers;  // (static writers: never removed)
+
+}  // namespace
+
+void SaveWriter::set_file(const fs::path& file) {
+    const std::lock_guard lock(m_);
+    file_ = file;
+}
+
+void SaveWriter::post(const uint8_t* data, size_t n) {
+    {
+        const std::lock_guard lock(m_);
+        next_.assign(data, data + n);
+        pending_ = true;
+        if (!started_) {
+            started_ = true;
+            {
+                const std::lock_guard all(g_writers_m);
+                g_writers.push_back(this);
+            }
+            std::thread([this] { run(); }).detach();  // (it runs until the process ends)
+        }
+    }
+    wake_.notify_one();
+}
+
+bool SaveWriter::failed() const {
+    const std::lock_guard lock(m_);
+    return failed_;
+}
+
+void SaveWriter::finish() {
+    std::unique_lock lock(m_);
+    idle_.wait(lock, [&] { return !pending_ && !busy_; });
+}
+
+void SaveWriter::run() {
+    std::vector<uint8_t> bytes;
+    std::chrono::steady_clock::time_point last_write{};
+    std::unique_lock lock(m_);
+    for (;;) {
+        wake_.wait(lock, [&] { return pending_; });
+        bytes.swap(next_);
+        pending_ = false, busy_ = true;
+        const fs::path file = file_;
+        lock.unlock();
+        std::string error;
+        const auto now = std::chrono::steady_clock::now();
+        const bool first = last_write == std::chrono::steady_clock::time_point{} || now - last_write > std::chrono::seconds(2);
+        const bool ok = (!first || backup_save(file.parent_path(), qilin::utf8_path(file.filename()), error)) &&
+                        write_file_safely(file, bytes.data(), bytes.size(), error);
+        if (ok) last_write = now;
+        else qilin::rt::log("saves: cannot save %s to %s: %s", what_, qilin::utf8_path(file).c_str(), error.c_str());
+        lock.lock();
+        failed_ = !ok;
+        busy_ = false;
+        if (!pending_) idle_.notify_all();
+    }
+}
+
+void finish_saves() {
+    std::vector<SaveWriter*> writers;
+    {
+        const std::lock_guard all(g_writers_m);
+        writers = g_writers;
+    }
+    for (SaveWriter* w : writers) w->finish();
+}
+
 bool backup_save(const fs::path& folder, const std::string& name, std::string& error) {
     if (!label_of(name)) return fail(error, "not a save this program keeps");
     const fs::path file = folder / name;
@@ -243,6 +315,7 @@ void set_command_line(int argc, char** argv) {
 }
 
 void restart_program() {
+    finish_saves();
     std::fflush(nullptr);
 #if defined(QILIN_IOS)
     // An app can't start itself again: the restore is done when the player

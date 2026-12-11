@@ -149,6 +149,37 @@ int main() {
               read(linked / "memory_card_a1.bin") == image("unchanged"), "linked history refused before making an unusable backup");
     } else std::printf("directory symlink fixture unavailable: %s\n", ec.message().c_str());
 
+    // Saves written off the caller's thread (SaveWriter): a burst of posts
+    // ends with the last one on the disk, the file as it was before the burst
+    // kept in the history; a write that fails is reported, and the next post
+    // tries again.
+    {
+        const fs::path folder = dir / "writer";
+        fs::create_directories(folder);
+        const fs::path file = folder / "memory_card_a1.bin";
+        write(file, image("before"));
+        dreamcast::SaveWriter& w = *new dreamcast::SaveWriter("the test card");
+        w.set_file(file);
+        for (int k = 0; k < 20; ++k) {
+            const std::string bytes = image("burst " + std::to_string(k));
+            w.post(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+        }
+        dreamcast::finish_saves();
+        check(read(file) == image("burst 19") && !w.failed(), "the burst's last post written");
+        std::vector<dreamcast::SaveBackup> kept = dreamcast::save_backups(folder);
+        check(kept.size() == 1 && read(kept[0].file) == image("before"), "the card before the burst kept in the history, once");
+        w.set_file(folder / "missing" / "memory_card_a1.bin");
+        const std::string lost = image("lost");
+        w.post(reinterpret_cast<const uint8_t*>(lost.data()), lost.size());
+        w.finish();
+        check(w.failed(), "a write that can't be done is reported");
+        w.set_file(file);
+        const std::string again = image("again");
+        w.post(reinterpret_cast<const uint8_t*>(again.data()), again.size());
+        w.finish();
+        check(!w.failed() && read(file) == image("again"), "the next post tries again");
+    }
+
     fs::remove_all(dir);
     std::printf("save_history_test: %s\n", g_failures ? "FAILED" : "passed");
     return g_failures ? 1 : 0;

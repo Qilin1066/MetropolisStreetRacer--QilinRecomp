@@ -15,6 +15,7 @@
 #include "guest.hpp"
 #include "path.hpp"
 #include "qilin/host/paths.hpp"
+#include "save_history.hpp"
 #include "system.hpp"
 
 #if defined(_WIN32)
@@ -125,6 +126,7 @@ void crashed(int sig, siginfo_t* info, void*) {
 #ifdef QILIN_PROGRAM_KNOWS_PC
     rt::log(QILIN_APP ": the game was at %08X", rt::g_pc);
 #endif
+    finish_saves();  // (a save the game made before is still written)
     std::fflush(nullptr);
     std::_Exit(70);
 }

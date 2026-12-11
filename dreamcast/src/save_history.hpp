@@ -9,8 +9,10 @@
 // Runtime code: no std::format (macOS 10.15).
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,45 @@ bool apply_save_restore(const std::filesystem::path& folder, std::string& error)
 // Write a whole file safely: into a temporary file beside it, flushed to
 // the disk, then renamed over it, so a failure or a crash leaves the old one.
 bool write_file_safely(const std::filesystem::path& file, const uint8_t* data, size_t n, std::string& error);
+
+// A save file written off the game's thread. Each write replaces the whole
+// file safely (write_file_safely: a temporary file flushed to the disk, then
+// renamed), about 10 ms on an SSD and far more on a slow card, and a save is
+// many writes (the memory card's blocks, the flash's 64-byte writes): done
+// on the game's thread they held its picture for that long each time. Here
+// post() keeps a copy of the new contents and returns at once; a thread of
+// the writer's own writes the latest copy (writes that come while one is
+// being done are taken together), the first of a save (after two seconds
+// without one) after keeping the file as it was in the saves' history.
+class SaveWriter {
+public:
+    // `what`: for the log ("the memory card"). Its thread runs until the
+    // process ends: make it once and never destroy it (`*new SaveWriter`).
+    explicit SaveWriter(const char* what) : what_(what) {}
+    SaveWriter(const SaveWriter&) = delete;
+    SaveWriter& operator=(const SaveWriter&) = delete;
+    // The file; set before the first post.
+    void set_file(const std::filesystem::path& file);
+    // The file's new contents, written soon.
+    void post(const uint8_t* data, size_t n);
+    // Whether the last write failed (logged; the next post tries again with
+    // its contents): the caller tells the game its save didn't go through.
+    bool failed() const;
+    // Waits until everything posted is on the disk (or has failed).
+    void finish();
+
+private:
+    void run();
+    const char* what_;
+    std::filesystem::path file_;
+    mutable std::mutex m_;
+    std::condition_variable wake_, idle_;
+    std::vector<uint8_t> next_;
+    bool pending_ = false, busy_ = false, failed_ = false, started_ = false;
+};
+// Every SaveWriter's posts on the disk: before the program ends or restarts
+// (the menu's quit, the window closed, a restart, an exception nothing caught).
+void finish_saves();
 
 // Start this program again with its command line (the menu's "Restore and
 // restart"); main records the command line first.

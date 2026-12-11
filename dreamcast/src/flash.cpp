@@ -1,7 +1,6 @@
 #include "flash.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <iterator>
 #include <filesystem>
@@ -32,10 +31,12 @@ constexpr struct {
 
 std::vector<uint8_t> g_flash;
 std::filesystem::path g_file;
+SaveWriter& g_writer = *new SaveWriter("the console's flash memory");  // (commit below; never destroyed: its thread runs to the end)
 
 void load() {
     if (!g_flash.empty()) return;
     g_file = qilin::host::user_folder() / "flash.bin";
+    g_writer.set_file(g_file);
     g_flash.assign(kBytes, 0xFF);
     std::string bytes;
     bool missing = false;
@@ -49,26 +50,24 @@ void load() {
     }
 }
 
-// The whole file, through a temporary one (a crash leaves the old). A save
-// is several writes (Shinobi writes 64-byte blocks, after an erase): the
-// file as it was before the first of them (the first after two seconds
-// without one) is kept in the saves' history (save_history.hpp), as the
-// memory card's is, so the history's few copies are whole saves, not one
-// save's steps.
-std::chrono::steady_clock::time_point g_last_save{};
+// The whole file, through a temporary one (a crash leaves the old), off the
+// game's thread (SaveWriter). A save is several writes (Shinobi writes
+// 64-byte blocks, after an erase): the file as it was before the first of
+// them (the first after two seconds without one) is kept in the saves'
+// history (save_history.hpp), as the memory card's is, so the history's few
+// copies are whole saves, not one save's steps.
 
 bool commit(std::vector<uint8_t>& image) {
     if (image == g_flash) return true;
-    std::string error;
-    const auto now = std::chrono::steady_clock::now();
-    const bool snapshot = g_last_save == std::chrono::steady_clock::time_point{} || now - g_last_save > std::chrono::seconds(2);
-    if ((snapshot && !backup_save(g_file.parent_path(), qilin::utf8_path(g_file.filename()), error))
-        || !write_file_safely(g_file, image.data(), image.size(), error)) {
-        rt::log("flash: cannot commit %s: %s", qilin::utf8_path(g_file).c_str(), error.c_str());
+    // The last write failed (logged by the writer): this one is refused, and
+    // the flash as the game last had it accepted is tried again.
+    if (g_writer.failed()) {
+        g_writer.post(g_flash.data(), g_flash.size());
+        rt::log("flash: a write refused: the last save to %s failed", qilin::utf8_path(g_file).c_str());
         return false;
     }
     g_flash.swap(image);
-    g_last_save = now;
+    g_writer.post(g_flash.data(), g_flash.size());
     return true;
 }
 

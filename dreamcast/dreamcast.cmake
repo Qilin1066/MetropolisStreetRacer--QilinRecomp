@@ -69,7 +69,7 @@ function(qilin_dreamcast_tests game title)
     # The saves' history (from Punch-Out's).
     add_executable(dreamcast_save_history_test dreamcast/tests/save_history_test.cpp dreamcast/src/save_history.cpp)
     target_include_directories(dreamcast_save_history_test PRIVATE dreamcast/src recomp/runtime)
-    target_link_libraries(dreamcast_save_history_test PRIVATE qilin_warnings qilin_file_store)
+    target_link_libraries(dreamcast_save_history_test PRIVATE qilin_warnings qilin_file_store Threads::Threads)
     add_test(NAME dreamcast_save_history_test COMMAND dreamcast_save_history_test)
 
     # The tile accelerator, the PowerVR2's DMA, the texture decoder and the

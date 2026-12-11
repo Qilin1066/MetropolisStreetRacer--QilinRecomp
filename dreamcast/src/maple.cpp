@@ -118,34 +118,30 @@ struct PendingWrite {
     uint32_t phases = 0;
 } g_pending_write;
 
-// A save is many block writes: the card as it was before the first of them
-// (the first after two seconds without one) is kept in the saves' history
-// (save_history.hpp), so a save cut short can be undone from the menu.
-std::chrono::steady_clock::time_point g_last_write{};
-
-bool save_card(std::string& error) {
-    const auto now = std::chrono::steady_clock::now();
-    if (g_last_write == std::chrono::steady_clock::time_point{} || now - g_last_write > std::chrono::seconds(2)) {
-        if (!backup_save(g_card_file.parent_path(), qilin::utf8_path(g_card_file.filename()), error)) return false;
-    }
-    if (!write_file_safely(g_card_file, g_card.data(), g_card.size(), error)) return false;
-    g_last_write = now;
-    return true;
-}
+// A block written is saved off the game's thread (SaveWriter: the whole
+// card, written safely, about 10 ms a block on an SSD, which a save of many
+// blocks held the game's picture for). A save is many block writes: the card
+// as it was before the first of them (the first after two seconds without
+// one) is kept in the saves' history (save_history.hpp), so a save cut short
+// can be undone from the menu.
+SaveWriter& g_card_writer = *new SaveWriter("the memory card");  // (never destroyed: its thread runs to the end)
 
 bool commit_block() {
     auto* destination = g_card.data() + g_pending_write.block * kBlockBytes;
     const auto& data = g_pending_write.data;
     if (std::equal(data.begin(), data.end(), destination)) return true;
-    std::array<uint8_t, kBlockBytes> previous;
-    std::memcpy(previous.data(), destination, previous.size());
+    // The last write failed (logged by the writer): this block is refused, as
+    // a card that can't be written refuses it, and the card as the game last
+    // had it accepted is tried again.
+    if (g_card_writer.failed()) {
+        g_card_writer.post(g_card.data(), g_card.size());
+        rt::log("maple: VMU block %u refused: the memory card's last save to %s failed", g_pending_write.block,
+                qilin::utf8_path(g_card_file).c_str());
+        return false;
+    }
     std::memcpy(destination, data.data(), data.size());
-    std::string error;
-    if (save_card(error)) return true;
-    std::memcpy(destination, previous.data(), previous.size());
-    rt::log("maple: cannot save VMU block %u to %s: %s", g_pending_write.block,
-            qilin::utf8_path(g_card_file).c_str(), error.c_str());
-    return false;
+    g_card_writer.post(g_card.data(), g_card.size());
+    return true;
 }
 
 // The file system's layout, which the media information reports too: the
@@ -189,6 +185,7 @@ void format_card() {
 void load_card() {
     if (!g_card.empty()) return;
     g_card_file = qilin::host::user_folder() / "memory_card_a1.bin";
+    g_card_writer.set_file(g_card_file);
     g_card.assign(kBlocks * kBlockBytes, 0);
     std::string bytes;
     bool missing = false;
@@ -200,7 +197,7 @@ void load_card() {
     } else if (missing) {
         format_card();
         std::string error;
-        if (!save_card(error)) rt::fatal("cannot create the memory card %s: %s", qilin::utf8_path(g_card_file).c_str(), error.c_str());
+        if (!write_file_safely(g_card_file, g_card.data(), g_card.size(), error)) rt::fatal("cannot create the memory card %s: %s", qilin::utf8_path(g_card_file).c_str(), error.c_str());
     } else {
         rt::fatal("cannot read the existing memory card %s; it has been left unchanged", qilin::utf8_path(g_card_file).c_str());
     }

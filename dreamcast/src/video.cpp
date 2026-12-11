@@ -219,6 +219,7 @@ void prepare_capture_folder(const frame_tools::Captures& captures, const char* o
 }
 
 [[noreturn]] void quit() {
+    finish_saves();  // (the memory card's and the flash's last writes)
     if (g_renderer) g_renderer->save_pipelines();
     sound::finish_capture();
     std::fflush(nullptr);
