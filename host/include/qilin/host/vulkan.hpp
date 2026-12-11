@@ -21,7 +21,7 @@ namespace qilin::host {
 void check(VkResult r, const char* what);  // dies with the call's name and the error, by name
 const char* result_name(VkResult r);       // "VK_ERROR_DEVICE_LOST", or "an unknown result"
 // Where die's message goes instead of only stderr: the program's own fatal
-// path, which doesn't return. Unset, die writes to stderr and exits.
+// path (its log), which doesn't return. Unset, die writes to stderr and exits.
 void set_fatal_handler(void (*handler)(const char* message));
 
 struct Gpu {
@@ -38,6 +38,15 @@ struct Gpu {
     // widths and its point sizes.
     bool logic_op = false, wide_lines = false, large_points = false;
     float max_line_width = 1.0f, max_point_size = 1.0f;
+    // The depth bounds test (a game that uses it stops without it: it can't be
+    // approximated, since it reads the depth already stored).
+    bool depth_bounds = false;
+    // Polygons drawn as lines or points (fillModeNonSolid): a game that draws them stops without it.
+    bool fill_non_solid = false;
+    // Clip distances written by shaders (shaderClipDistance), for user clip planes: likewise.
+    bool clip_distance = false;
+    // dualSrcBlend: blend factors from a second fragment output (SRC1_*); on where the device has it.
+    bool dual_source_blend = false;
     // VK_KHR_present_id + VK_KHR_present_wait: the display can wait until a
     // frame is on screen, to keep at most one queued behind it (latency).
     bool present_wait = false;
@@ -89,10 +98,24 @@ struct Buffer {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void* mapped = nullptr;
     VkDeviceSize size = 0;
+    VkDeviceSize allocated = 0;  // the memory's size (at least `size`)
+    // The memory's: writes and reads seen by both sides without flushes (false: invalidate before reading), and
+    // cached for the CPU (reads at memory speed; uncached memory reads slowly, a load at a time).
+    bool coherent = true, cached = false;
+    // Mapped, coherent; of the types with `preferred` too where the device has one (HOST_CACHED_BIT: for the CPU
+    // to read).
     static Buffer host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
                                VkMemoryPropertyFlags preferred = 0);
-    // In the GPU's own memory, not mapped (written by the GPU, or by copies).
-    static Buffer device_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
+    // In the GPU's own memory (written by the GPU, or by copies), preferring `preferred` likewise. Mapped only if
+    // the memory happens to be host visible (a device whose memory is all one, as integrated GPUs' often is).
+    static Buffer device_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
+                               VkMemoryPropertyFlags preferred = 0);
+    // For the GPU to write and the CPU to read back: mapped, host-cached where the device has it (coherent if it can
+    // be, else not: invalidate), else plain coherent memory.
+    static Buffer readback(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
+    // [offset, offset + bytes) made visible to the CPU after the GPU wrote it and the CPU waited for that (with a
+    // HOST_READ barrier): nothing for coherent memory; whole nonCoherentAtomSize atoms otherwise.
+    void invalidate(const Gpu& gpu, VkDeviceSize offset, VkDeviceSize bytes) const;
     void destroy(const Gpu& gpu);
 };
 struct Image {

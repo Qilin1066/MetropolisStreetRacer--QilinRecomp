@@ -1,21 +1,33 @@
 // Where this port keeps what it writes (paths.hpp).
 #include "qilin/host/paths.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 
 #include "qilin/host/vulkan.hpp"
 #if defined(_WIN32)
 #include <fstream>
 #include <optional>
 #include <sstream>
+#include <utility>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #endif
 #if defined(QILIN_IOS)
 #include "qilin/host/ios.hpp"
@@ -24,20 +36,36 @@
 namespace qilin::host {
 
 namespace {
+std::string g_app = QILIN_APP;  // set_app_name's (before user_folder() is first asked)
+
+// An environment variable as a path, empty if unset or empty. Read as UTF-16
+// on Windows (a narrow getenv gives the ANSI code page, with '?' for what it
+// lacks): a user name in any letters.
+std::filesystem::path env_path(const char* name) {
+#if defined(_WIN32)
+    const std::wstring wide(name, name + std::strlen(name));  // (the names are ASCII)
+    const wchar_t* value = _wgetenv(wide.c_str());
+#else
+    const char* value = std::getenv(name);
+#endif
+    return value && *value ? std::filesystem::path(value) : std::filesystem::path();
+}
+
 std::filesystem::path user_data_base() {
 #if defined(_WIN32)
-    if (const wchar_t* p = _wgetenv(L"LOCALAPPDATA"); p && *p) return p;
+    return env_path("LOCALAPPDATA");
 #elif defined(QILIN_IOS)
     // The app's Documents, which the Files app shows (UIFileSharingEnabled):
     // the player can copy saves and texture packs in and out.
     return ios::documents();
 #elif defined(__APPLE__)
-    if (const char* p = std::getenv("HOME"); p && *p) return std::filesystem::path(p) / "Library" / "Application Support";
-#else
-    if (const char* p = std::getenv("XDG_DATA_HOME"); p && *p) return p;
-    if (const char* p = std::getenv("HOME"); p && *p) return std::filesystem::path(p) / ".local" / "share";
-#endif
+    if (const auto home = env_path("HOME"); !home.empty()) return home / "Library" / "Application Support";
     return {};
+#else
+    if (auto data = env_path("XDG_DATA_HOME"); !data.empty()) return data;
+    if (const auto home = env_path("HOME"); !home.empty()) return home / ".local" / "share";
+    return {};
+#endif
 }
 
 // For messages: UTF-8 everywhere (path::string() is the ANSI code page on
@@ -59,8 +87,8 @@ std::filesystem::path per_user_folder() {
 #else
     constexpr const char* looked_at = "no XDG_DATA_HOME or HOME";
 #endif
-    if (base.empty()) die("can't find a folder for saves: %s (or set QILIN_SAVE_DIR)", looked_at);
-    return base / "qilin" / QILIN_APP;
+    if (base.empty()) die("can't find a folder for saves: %s (or set %s or QILIN_SAVE_DIR)", looked_at, save_dir_variable().c_str());
+    return base / "qilin" / g_app;
 }
 
 #if defined(_WIN32)
@@ -106,27 +134,27 @@ std::optional<std::string> kit_value(const std::filesystem::path& file, std::str
     return value;
 }
 
-// Windows: the per-user folder (%LOCALAPPDATA%\qilin\<game>), or data\<game>
+// Windows: the per-user folder (%LOCALAPPDATA%\qilin\<app>), or data\<app>
 // beside the download, as the launcher's kit says (game.txt's data_folder,
-// which games\<game>.txt can override). The launcher passes the folder in
-// QILIN_SAVE_DIR; this is for the game's program started by itself, from
-// the kit's work\ (or work\<game>\, a download of several games). Outside
-// a kit (a development build), data\<game> beside the program where the
-// build asks for it (QILIN_DATA_BESIDE), the per-user folder otherwise.
+// which games\<app>.txt can override). The launcher passes the folder in
+// QILIN_SAVE_DIR; this is for the game's program started by itself, from the
+// kit's work\ (one game) or work\<app>\ (a download of several games).
+// Outside a kit (a development build), data\<app> beside the program where
+// the build asks for it (QILIN_DATA_BESIDE), the per-user folder otherwise.
 std::filesystem::path windows_data_folder() {
     const std::filesystem::path folder = executable_folder();
-    const std::filesystem::path work = folder.filename() == QILIN_APP ? folder.parent_path() : folder;
+    const std::filesystem::path work = folder.filename() == g_app ? folder.parent_path() : folder;
     const std::filesystem::path top = work.parent_path(), kit = top / "kit";
     std::error_code ec;
     if (work.filename() == "work" && std::filesystem::is_regular_file(kit / "game.txt", ec)) {
         auto where = kit_value(kit / "game.txt", "data_folder");
-        if (auto own = kit_value(kit / "games" / (std::string(QILIN_APP) + ".txt"), "data_folder")) where = std::move(own);
+        if (auto own = kit_value(kit / "games" / (g_app + ".txt"), "data_folder")) where = std::move(own);
         if (!where || *where == "user") return per_user_folder();
-        if (*where == "beside") return top / "data" / QILIN_APP;
+        if (*where == "beside") return top / "data" / g_app;
         die("%s says data_folder = %s (user or beside)", utf8(kit / "game.txt").c_str(), where->c_str());
     }
 #if defined(QILIN_DATA_BESIDE)
-    return folder / "data" / QILIN_APP;
+    return folder / "data" / g_app;
 #else
     return per_user_folder();
 #endif
@@ -135,22 +163,91 @@ std::filesystem::path windows_data_folder() {
 
 }  // namespace
 
+void set_app_name(const char* name) {
+    if (name && *name) g_app = name;
+}
+
+std::string save_dir_variable() {
+    std::string name = QILIN_APP;
+    for (char& c : name) c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+    return name + "_SAVE_DIR";
+}
+
 std::filesystem::path user_folder() {
     static const std::filesystem::path folder = [] {
         std::filesystem::path p;
         std::error_code ec;
+        if (auto own = env_path(save_dir_variable().c_str()); !own.empty()) p = std::move(own);
+        else if (auto launcher = env_path("QILIN_SAVE_DIR"); !launcher.empty()) p = std::move(launcher);
+        else {
 #if defined(_WIN32)
-        if (const wchar_t* env = _wgetenv(L"QILIN_SAVE_DIR"); env && *env) p = env;
-        else p = windows_data_folder();
+            p = windows_data_folder();
 #else
-        if (const char* env = std::getenv("QILIN_SAVE_DIR"); env && *env) p = env;
-        else p = per_user_folder();
+            p = per_user_folder();
 #endif
+        }
         std::filesystem::create_directories(p, ec);
         if (ec) die("can't create %s: %s", utf8(p).c_str(), ec.message().c_str());
         return p;
     }();
     return folder;
+}
+
+namespace {
+#if defined(_WIN32)
+HANDLE g_lock = INVALID_HANDLE_VALUE;  // <QILIN_APP>.lock, opened unshared
+#else
+int g_lock = -1;  // <QILIN_APP>.lock, under flock
+#endif
+}  // namespace
+
+bool lock_user_folder(unsigned wait_ms) {
+    const std::filesystem::path path = user_folder() / (QILIN_APP ".lock");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+    for (;;) {
+#if defined(_WIN32)
+        // No sharing: a second open fails with a sharing violation while this handle lives.
+        const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            g_lock = h;
+            return true;
+        }
+        const DWORD error = GetLastError();
+        if (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) {
+            std::fprintf(stderr, QILIN_APP ": %s can't be opened (error %lu): another copy of the game on this folder won't be noticed\n",
+                         utf8(path).c_str(), static_cast<unsigned long>(error));
+            return true;
+        }
+#else
+        const int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0) {
+            std::fprintf(stderr, QILIN_APP ": %s can't be opened (%s): another copy of the game on this folder won't be noticed\n",
+                         path.c_str(), std::strerror(errno));
+            return true;
+        }
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            g_lock = fd;
+            return true;
+        }
+        const int error = errno;
+        close(fd);
+        if (error != EWOULDBLOCK) {
+            std::fprintf(stderr, QILIN_APP ": %s can't be locked (%s): another copy of the game on this folder won't be noticed\n",
+                         path.c_str(), std::strerror(error));
+            return true;
+        }
+#endif
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
+void unlock_user_folder() {
+#if defined(_WIN32)
+    if (g_lock != INVALID_HANDLE_VALUE) CloseHandle(g_lock), g_lock = INVALID_HANDLE_VALUE;
+#else
+    if (g_lock >= 0) close(g_lock), g_lock = -1;
+#endif
 }
 
 }  // namespace qilin::host

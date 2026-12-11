@@ -1,7 +1,12 @@
 // A controller reaches the game: a virtual Xbox-layout gamepad (SDL's own
 // virtual joystick), connected before the window opens as a player's usually
-// is, and one connected later. Each press must show in Display::buttons().
-// Needs a window: skips (exit 77) where there's no display or no Vulkan 1.3.
+// is, others beside it, and ones connected later. Each press must show in
+// Display::buttons(), the left stick pushed furthest must be the one read, and
+// rumble must be renewed while it is on and stop by itself when it is no
+// longer asked for, or at once when turned off.
+// Needs a window: skips (exit 77) where there's no display or no Vulkan 1.3
+// (with QILIN_REQUIRE_GRAPHICS set, as in CI under Xvfb and Mesa, that is a
+// failure instead).
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
@@ -125,6 +130,21 @@ int main() {
         check((d.pad_state(1).buttons & h::kPadY) && !(d.pad_state(0).buttons & h::kPadY), "the second controller to press is port B's");
         SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_NORTH, false);
         check(reaches(d, 0), "let go of the second");
+        // Port A's stick idle inside its dead zone, port B's all the way: the stick read is the one pushed furthest.
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 8000);
+        SDL_SetJoystickVirtualAxis(jo, SDL_GAMEPAD_AXIS_LEFTX, 32767);
+        bool pushed = false;
+        for (int i = 0; i < 50 && !pushed; ++i) {
+            d.poll();
+            float x = 0, y = 0;
+            d.left_stick(x, y);
+            pushed = x > 0.99f;
+            if (!pushed) SDL_Delay(5);
+        }
+        check(pushed, "the left stick pushed furthest is the one read");
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 0);
+        SDL_SetJoystickVirtualAxis(jo, SDL_GAMEPAD_AXIS_LEFTX, 0);
+        check(reaches(d, 0), "let go of both sticks");
 
         // Port A's unplugged, then another plugged in and pressed: it takes port A, port B's staying.
         SDL_CloseJoystick(j);
@@ -144,6 +164,13 @@ int main() {
         check(rumble.level.load() > 0, "constant strength renews the short lease");
         for (int i = 0; i < 100 && rumble.level.load(); ++i) { SDL_Delay(5); d.poll(); }
         check(rumble.level.load() == 0, "rumble stops after a stalled producer's lease expires");
+        // On or off (the first pad's): off stops at once, without waiting for the lease.
+        d.rumble(true);
+        d.poll();
+        check(rumble.level.load() > 0, "rumble turned on");
+        d.rumble(false);
+        d.poll();
+        check(rumble.level.load() == 0, "rumble turned off stops at once");
 
         const SDL_JoystickID third = attach_pad("Third virtual controller"), fourth = attach_pad("Fourth virtual controller");
         SDL_Joystick* j3 = SDL_OpenJoystick(third);

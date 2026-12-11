@@ -1,5 +1,5 @@
 #version 450
-// SMAA 1x (MIT; SMAA.hlsl fetched at configure time, THIRD_PARTY.md) for the present pass, at the HIGH
+// SMAA 1x (MIT; SMAA.hlsl fetched at configure time, host/THIRD_PARTY.md) for the present pass, at the HIGH
 // preset: luma edge detection, blending-weight calculation and neighbourhood
 // blending, each a full-screen triangle (PASS 1, 2, 3; VERTEX or FRAGMENT).
 // Built into smaa_spirv.inc by tools/smaa_spirv.sh; nothing compiles at

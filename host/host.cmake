@@ -1,7 +1,8 @@
-# The host layer's build (host/): the same file in every Dreamcast port
-# (docs/shared-code.md; tools/shared/sync.py keeps the copies identical).
-# Included by the top CMakeLists.txt after qilin_warnings, qilin_tool and
-# QILIN_IOS exist. It defines:
+# The host layer's build (host/): the same file in every port that carries the
+# host group, the Dreamcast ports and Tokyo Bus Guide (docs/shared-code.md;
+# tools/shared/sync.py keeps the copies identical). Included after
+# qilin_warnings and QILIN_IOS exist, from the top CMakeLists.txt or a file it
+# includes (paths here are this folder's, so either works). It defines:
 #   qilin_file_store                 checked file storage (no SDL or Vulkan), and its test;
 #   option QILIN_HOST                and with it: SDL3, the Vulkan headers, volk (qilin_volk),
 #                                    Dear ImGui (qilin_imgui), FSR 1 and SMAA's files
@@ -11,17 +12,22 @@
 #                                    the game's short name (QILIN_APP: messages, the data folder)
 #                                    and title (QILIN_APP_TITLE). DATA_BESIDE: a build of the game
 #                                    outside a launcher's kit keeps its data in data/ beside it
-#                                    on Windows (paths.cpp);
-#   qilin_host_tests(<game> [DATA_BESIDE])
+#                                    on Windows (paths.cpp). Its own variable for the data
+#                                    folder is <GAME>_SAVE_DIR (the short name in capitals);
+#   qilin_host_tests(<game> [DATA_BESIDE] [KIT_GAME <name>] [EXE <name>])
 #                                    the host layer's tests, built with qilin_host_<game>.
+#                                    KIT_GAME: the launcher's name for the game, where a program
+#                                    carrying several games gives it set_app_name (the data
+#                                    folder's name); EXE: the game program's name (both <game>
+#                                    if not given), for the portable data folder's test.
+set(QILIN_HOST_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 # ---- Checked file storage: whole files through a temporary, read with their size checked ----
 # Independent of SDL and Vulkan: the settings, the saves' history, flash memory.
-add_library(qilin_file_store STATIC host/src/file_store.cpp)
-target_include_directories(qilin_file_store PUBLIC host/include)
+add_library(qilin_file_store STATIC ${QILIN_HOST_DIR}/src/file_store.cpp)
+target_include_directories(qilin_file_store PUBLIC ${QILIN_HOST_DIR}/include)
 target_link_libraries(qilin_file_store PRIVATE qilin_warnings)
-add_executable(qilin_file_store_test host/tests/file_store_test.cpp)
-target_include_directories(qilin_file_store_test PRIVATE recomp/runtime)
+add_executable(qilin_file_store_test ${QILIN_HOST_DIR}/tests/file_store_test.cpp)
 target_link_libraries(qilin_file_store_test PRIVATE qilin_file_store qilin_warnings)
 add_test(NAME qilin_file_store_test COMMAND qilin_file_store_test)
 
@@ -104,10 +110,11 @@ else()
     target_compile_options(qilin_imgui PRIVATE -w)
 endif()
 
-# SMAA 1x and AMD FidelityFX FSR 1 for the picture (host/src/smaa, host/src/fsr): the upstream
-# files the port builds with, downloaded once at their pinned commits and checked by hash (both
-# MIT). Their shaders are compiled once to SPIR-V and committed (tools/fsr_spirv.sh,
-# tools/smaa_spirv.sh).
+# SMAA 1x and AMD FidelityFX FSR 1 for the picture (host/src/post.cpp, host/src/smaa,
+# host/src/fsr): the upstream files the port builds with, downloaded once at their pinned
+# commits and checked by hash (both MIT: host/THIRD_PARTY.md). Their shaders are compiled once
+# to SPIR-V and committed (tools/fsr_spirv.sh, tools/smaa_spirv.sh); the player kit carries
+# their licences from ${QILIN_THIRD_PARTY}/smaa/LICENSE.txt and fsr1/LICENSE.txt.
 set(QILIN_THIRD_PARTY ${CMAKE_BINARY_DIR}/third_party)
 function(qilin_fetch_file url file sha256)
     if(NOT EXISTS ${QILIN_THIRD_PARTY}/${file})
@@ -133,77 +140,119 @@ qilin_fetch_file(${smaa}/SMAA.hlsl smaa/SMAA.hlsl 4db53d92ef0b45661f8450303589ff
 qilin_fetch_file(${smaa}/LICENSE.txt smaa/LICENSE.txt 2b848b67ba50ac40b53e11cf1ccdaee2a190ca83b4652cba695a5f1ce81f52ae)
 
 # Vulkan structures are written {sType} with the rest zeroed: that's the idiom, not a mistake.
-# (On the sources, so it comes after -Wextra on the command line.)
-if(NOT MSVC)
-    set_source_files_properties(host/src/vulkan.cpp host/src/display.cpp host/src/audio.cpp host/src/paths.cpp host/src/ios.cpp host/tests/vktest.cpp
-                                PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
+# (On the sources, so it comes after -Wextra on the command line. Not for MSVC's own compiler;
+# clang-cl takes it.)
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set_source_files_properties(
+        ${QILIN_HOST_DIR}/src/vulkan.cpp ${QILIN_HOST_DIR}/src/display.cpp ${QILIN_HOST_DIR}/src/post.cpp
+        ${QILIN_HOST_DIR}/src/pipeline_cache.cpp ${QILIN_HOST_DIR}/src/audio.cpp ${QILIN_HOST_DIR}/src/paths.cpp
+        ${QILIN_HOST_DIR}/src/ios.cpp ${QILIN_HOST_DIR}/tests/vktest.cpp ${QILIN_HOST_DIR}/tests/pipeline_cache_test.cpp
+        PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
 endif()
 
 function(qilin_host_library game title)
     cmake_parse_arguments(PARSE_ARGV 2 arg "DATA_BESIDE" "" "")
-    add_library(qilin_host_${game} STATIC host/src/vulkan.cpp host/src/display.cpp host/src/audio.cpp host/src/paths.cpp host/src/image.cpp
-        host/src/capture.cpp host/src/fsr/fsr_constants.cpp)
-    target_include_directories(qilin_host_${game} PUBLIC host/include PRIVATE host/src ${QILIN_THIRD_PARTY}/fsr1 ${QILIN_THIRD_PARTY}/smaa)
+    set(dir ${QILIN_HOST_DIR})
+    add_library(qilin_host_${game} STATIC ${dir}/src/vulkan.cpp ${dir}/src/display.cpp ${dir}/src/post.cpp ${dir}/src/audio.cpp
+        ${dir}/src/paths.cpp ${dir}/src/image.cpp ${dir}/src/capture.cpp ${dir}/src/cache_file.cpp ${dir}/src/pipeline_cache.cpp
+        ${dir}/src/fsr/fsr_constants.cpp)
+    target_include_directories(qilin_host_${game} PUBLIC ${dir}/include PRIVATE ${dir}/src ${QILIN_THIRD_PARTY}/fsr1 ${QILIN_THIRD_PARTY}/smaa)
     target_compile_definitions(qilin_host_${game} PUBLIC QILIN_APP="${game}" QILIN_APP_TITLE="${title}")
     if(arg_DATA_BESIDE)
         target_compile_definitions(qilin_host_${game} PRIVATE QILIN_DATA_BESIDE)
     endif()
     target_link_libraries(qilin_host_${game} PUBLIC qilin_volk PRIVATE SDL3::SDL3-static qilin_warnings)
     if(QILIN_IOS)
-        target_sources(qilin_host_${game} PRIVATE host/src/ios.cpp host/src/moltenvk.cpp)
+        target_sources(qilin_host_${game} PRIVATE ${dir}/src/ios.cpp ${dir}/src/moltenvk.cpp)
     endif()
 endfunction()
 
 function(qilin_host_tests game)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "DATA_BESIDE" "" "")
+    cmake_parse_arguments(PARSE_ARGV 1 arg "DATA_BESIDE" "KIT_GAME;EXE" "")
+    set(dir ${QILIN_HOST_DIR})
     # The Vulkan layer's own test: a device, an offscreen frame, read back. Skips
     # (exit 77) where there's no Vulkan 1.3 device; Linux CI runs it under Xvfb and
     # Mesa with QILIN_REQUIRE_GRAPHICS=1, which makes a skip a failure.
-    add_executable(qilin_vktest host/tests/vktest.cpp)
+    add_executable(qilin_vktest ${dir}/tests/vktest.cpp)
     target_link_libraries(qilin_vktest PRIVATE qilin_host_${game} qilin_warnings)
     add_test(NAME qilin_vktest COMMAND qilin_vktest)
     set_tests_properties(qilin_vktest PROPERTIES SKIP_RETURN_CODE 77)
+    # The pipeline cache's file: its header checks, then on a device the saver
+    # thread, a failed write kept pending, the end's write. Skips (77) after the
+    # header checks where there's no Vulkan 1.3 device (a failure with
+    # QILIN_REQUIRE_GRAPHICS).
+    add_executable(qilin_pipeline_cache_test ${dir}/tests/pipeline_cache_test.cpp)
+    target_link_libraries(qilin_pipeline_cache_test PRIVATE qilin_host_${game} qilin_warnings)
+    add_test(NAME qilin_pipeline_cache_test COMMAND qilin_pipeline_cache_test)
+    set_tests_properties(qilin_pipeline_cache_test PROPERTIES SKIP_RETURN_CODE 77)
     # Controllers reach the game (SDL's virtual joysticks): opened at start-up
     # and later, each taking its port by its first press.
-    add_executable(qilin_padtest host/tests/padtest.cpp)
+    add_executable(qilin_padtest ${dir}/tests/padtest.cpp)
     target_link_libraries(qilin_padtest PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
     add_test(NAME qilin_padtest COMMAND qilin_padtest)
     set_tests_properties(qilin_padtest PROPERTIES SKIP_RETURN_CODE 77)
-    # The data folder under a name outside the ANSI code page (QILIN_SAVE_DIR
-    # read as Unicode on Windows), with a save and a settings file in it.
-    add_executable(qilin_paths_test host/tests/paths_test.cpp)
-    target_include_directories(qilin_paths_test PRIVATE recomp/runtime)
+    # The data folder under a name outside the ANSI code page (read as Unicode on
+    # Windows), with a save and a settings file in it: named by QILIN_SAVE_DIR, and
+    # by the game's own variable, which comes first.
+    add_executable(qilin_paths_test ${dir}/tests/paths_test.cpp)
+    if(EXISTS ${dir}/../recomp/runtime/path.hpp)
+        target_include_directories(qilin_paths_test PRIVATE ${dir}/../recomp/runtime)  # (the runtime's path helpers, checked too)
+    endif()
     target_link_libraries(qilin_paths_test PRIVATE qilin_host_${game} qilin_file_store qilin_warnings)
     add_test(NAME qilin_paths_test COMMAND qilin_paths_test)
+    add_test(NAME qilin_paths_game_variable_test COMMAND qilin_paths_test --game-variable)
     if(WIN32)
-        # The data folder without QILIN_SAVE_DIR, from each layout of a download or a build.
+        # The data folder without either variable, from each layout of a download or a build.
         if(arg_DATA_BESIDE)
             set(beside ON)
         else()
             set(beside OFF)
         endif()
+        if(NOT arg_KIT_GAME)
+            set(arg_KIT_GAME ${game})
+        endif()
+        if(NOT arg_EXE)
+            set(arg_EXE ${arg_KIT_GAME})
+        endif()
         add_test(NAME qilin_portable_paths_test COMMAND ${CMAKE_COMMAND}
-                 "-DPROGRAM=$<TARGET_FILE:qilin_paths_test>" "-DGAME=${game}" -DBESIDE=${beside}
+                 "-DPROGRAM=$<TARGET_FILE:qilin_paths_test>" "-DGAME=${arg_KIT_GAME}" "-DEXE=${arg_EXE}" -DBESIDE=${beside}
                  "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/portable-paths-check/$<CONFIG>"
-                 -P "${CMAKE_CURRENT_SOURCE_DIR}/host/tests/portable_paths_test.cmake")
+                 -P "${dir}/tests/portable_paths_test.cmake")
     endif()
+    # One copy of the game to a data folder (paths.hpp's lock).
+    add_executable(qilin_folder_lock_test ${dir}/tests/folder_lock_test.cpp)
+    target_link_libraries(qilin_folder_lock_test PRIVATE qilin_host_${game} qilin_warnings)
+    add_test(NAME qilin_folder_lock_test COMMAND qilin_folder_lock_test)
+    # Checked cache files (the pipeline cache's).
+    add_executable(qilin_cache_file_test ${dir}/tests/cache_file_test.cpp)
+    target_link_libraries(qilin_cache_file_test PRIVATE qilin_host_${game} qilin_warnings)
+    add_test(NAME qilin_cache_file_test COMMAND qilin_cache_file_test)
 
     # A capture's files, the PNG and tar writers (capture.cpp), read back by an
     # independent reading of each format (from Ridge Racer 7's and Mario Kart: Double Dash!!'s).
-    add_executable(qilin_capture_test host/tests/capture_test.cpp host/src/capture.cpp)
-    target_include_directories(qilin_capture_test PRIVATE host/include)
+    add_executable(qilin_capture_test ${dir}/tests/capture_test.cpp ${dir}/src/capture.cpp)
+    target_include_directories(qilin_capture_test PRIVATE ${dir}/include)
     target_link_libraries(qilin_capture_test PRIVATE qilin_warnings)
     add_test(NAME qilin_capture_test COMMAND qilin_capture_test)
 
-    add_executable(qilin_frame_times_test host/tests/frame_times_test.cpp)
-    target_include_directories(qilin_frame_times_test PRIVATE host/include)
-    target_link_libraries(qilin_frame_times_test PRIVATE qilin_warnings)
-    add_test(NAME qilin_frame_times_test COMMAND qilin_frame_times_test)
+    # No window, no GPU: the frame times, the picture's layout, the sticks' dead zone.
+    foreach(name frame_times layout analog)
+        add_executable(qilin_${name}_test ${dir}/tests/${name}_test.cpp)
+        target_include_directories(qilin_${name}_test PRIVATE ${dir}/include)
+        target_link_libraries(qilin_${name}_test PRIVATE qilin_warnings)
+        add_test(NAME qilin_${name}_test COMMAND qilin_${name}_test)
+    endforeach()
 
     # The sound queue under SDL's real callbacks (its dummy device), with
     # pushes, rate changes and volume from other threads (from Punch-Out's).
-    add_executable(qilin_audio_callback_test host/tests/audio_callback_test.cpp)
+    add_executable(qilin_audio_callback_test ${dir}/tests/audio_callback_test.cpp)
     target_link_libraries(qilin_audio_callback_test PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
     add_test(NAME qilin_audio_callback_test COMMAND qilin_audio_callback_test)
     set_tests_properties(qilin_audio_callback_test PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_AUDIO_DEVICE_SAMPLE_FRAMES=128" TIMEOUT 40)
+    # The sound output with no sound system, then one, and a device that stops
+    # taking sound: none of it stops the program (it picks SDL's drivers itself).
+    add_executable(qilin_audio_out_test ${dir}/tests/audio_out_test.cpp)
+    target_link_libraries(qilin_audio_out_test PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
+    add_test(NAME qilin_audio_out_test COMMAND qilin_audio_out_test)
+    set_tests_properties(qilin_audio_out_test PROPERTIES TIMEOUT 60)
 endfunction()

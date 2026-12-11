@@ -260,6 +260,14 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     f2.features.samplerAnisotropy = have.samplerAnisotropy;
     f2.features.fragmentStoresAndAtomics = have.fragmentStoresAndAtomics;
     g.fragment_atomics = have.fragmentStoresAndAtomics;
+    f2.features.depthBounds = have.depthBounds;
+    g.depth_bounds = have.depthBounds;
+    f2.features.fillModeNonSolid = have.fillModeNonSolid;
+    g.fill_non_solid = have.fillModeNonSolid;
+    f2.features.shaderClipDistance = have.shaderClipDistance;
+    g.clip_distance = have.shaderClipDistance;
+    f2.features.dualSrcBlend = have.dualSrcBlend;
+    g.dual_source_blend = have.dualSrcBlend && g.properties.limits.maxFragmentDualSrcAttachments >= 1;
     if (have.samplerAnisotropy) g.max_anisotropy = g.properties.limits.maxSamplerAnisotropy;
     {
         const VkPhysicalDeviceLimits& limits = g.properties.limits;
@@ -361,7 +369,11 @@ uint32_t Gpu::memory_type(uint32_t bits, VkMemoryPropertyFlags want) const {
     die("Vulkan: no memory type with properties %#x among the allowed types (mask %#x)", static_cast<unsigned>(want), bits);
 }
 
-Buffer Buffer::host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags preferred) {
+namespace {
+
+// A buffer of `size` with its memory of the type `pick` chooses, bound and (if host visible) mapped whole.
+Buffer make_buffer(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
+                   uint32_t (*pick)(const Gpu&, uint32_t allowed, const void* arg), const void* arg) {
     Buffer b;
     b.size = size;
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -372,33 +384,65 @@ Buffer Buffer::host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlag
     vkGetBufferMemoryRequirements(gpu.device, b.buffer, &req);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
-    constexpr VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    uint32_t preferred_types = 0;
-    for (uint32_t i = 0; preferred && i < gpu.memory.memoryTypeCount; ++i)
-        if ((gpu.memory.memoryTypes[i].propertyFlags & (required | preferred)) == (required | preferred)) preferred_types |= 1u << i;
-    const uint32_t candidates = req.memoryTypeBits & preferred_types;
-    mai.memoryTypeIndex = gpu.memory_type(candidates ? candidates : req.memoryTypeBits, required);
+    mai.memoryTypeIndex = pick(gpu, req.memoryTypeBits, arg);
+    const VkMemoryPropertyFlags flags = gpu.memory.memoryTypes[mai.memoryTypeIndex].propertyFlags;
+    b.allocated = req.size;
+    b.coherent = (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+    b.cached = (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
     check(vkAllocateMemory(gpu.device, &mai, nullptr, &b.memory), "vkAllocateMemory");
     check(vkBindBufferMemory(gpu.device, b.buffer, b.memory, 0), "vkBindBufferMemory");
-    check(vkMapMemory(gpu.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped), "vkMapMemory");
+    if (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+        check(vkMapMemory(gpu.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped), "vkMapMemory");
     return b;
 }
 
-Buffer Buffer::device_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) {
-    Buffer b;
-    b.size = size;
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bci.size = size;
-    bci.usage = usage;
-    check(vkCreateBuffer(gpu.device, &bci, nullptr, &b.buffer), "vkCreateBuffer");
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(gpu.device, b.buffer, &req);
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    check(vkAllocateMemory(gpu.device, &mai, nullptr, &b.memory), "vkAllocateMemory");
-    check(vkBindBufferMemory(gpu.device, b.buffer, b.memory, 0), "vkBindBufferMemory");
-    return b;
+// The first allowed type with all of `required` and `preferred`, else the first with `required`.
+uint32_t preferring(const Gpu& gpu, uint32_t allowed, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred) {
+    uint32_t preferred_types = 0;
+    for (uint32_t i = 0; preferred && i < gpu.memory.memoryTypeCount; ++i)
+        if ((gpu.memory.memoryTypes[i].propertyFlags & (required | preferred)) == (required | preferred)) preferred_types |= 1u << i;
+    const uint32_t candidates = allowed & preferred_types;
+    return gpu.memory_type(candidates ? candidates : allowed, required);
+}
+
+}  // namespace
+
+Buffer Buffer::host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags preferred) {
+    return make_buffer(gpu, size, usage, [](const Gpu& g, uint32_t allowed, const void* arg) {
+        return preferring(g, allowed, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          *static_cast<const VkMemoryPropertyFlags*>(arg));
+    }, &preferred);
+}
+
+Buffer Buffer::device_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags preferred) {
+    return make_buffer(gpu, size, usage, [](const Gpu& g, uint32_t allowed, const void* arg) {
+        return preferring(g, allowed, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *static_cast<const VkMemoryPropertyFlags*>(arg));
+    }, &preferred);
+}
+
+Buffer Buffer::readback(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) {
+    return make_buffer(gpu, size, usage, [](const Gpu& g, uint32_t allowed, const void*) {
+        // Cached and coherent, else cached (invalidated by hand), else what any device has: coherent.
+        constexpr VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                                        cached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                        coherent = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        for (const VkMemoryPropertyFlags want : {visible | cached | coherent, visible | cached})
+            for (uint32_t i = 0; i < g.memory.memoryTypeCount; ++i)
+                if ((allowed & (1u << i)) && (g.memory.memoryTypes[i].propertyFlags & want) == want) return i;
+        return g.memory_type(allowed, visible | coherent);
+    }, nullptr);
+}
+
+void Buffer::invalidate(const Gpu& gpu, VkDeviceSize offset, VkDeviceSize bytes) const {
+    if (coherent || !mapped || bytes == 0) return;
+    // Whole atoms (nonCoherentAtomSize), or to the end of the memory.
+    const VkDeviceSize atom = std::max<VkDeviceSize>(gpu.properties.limits.nonCoherentAtomSize, 1);
+    VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+    r.memory = memory;
+    r.offset = offset / atom * atom;
+    const VkDeviceSize end = (offset + bytes + atom - 1) / atom * atom;
+    r.size = end >= allocated ? VK_WHOLE_SIZE : end - r.offset;
+    check(vkInvalidateMappedMemoryRanges(gpu.device, 1, &r), "vkInvalidateMappedMemoryRanges");
 }
 
 void Buffer::destroy(const Gpu& gpu) {

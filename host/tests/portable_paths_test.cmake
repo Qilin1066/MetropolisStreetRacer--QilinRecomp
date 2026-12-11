@@ -1,12 +1,19 @@
-# The data folder the game's program finds without QILIN_SAVE_DIR (Windows,
-# paths.cpp), from each layout a download or a build puts it in: a kit's
-# work\ (one game) and work\<game>\ (several), with game.txt's data_folder
-# and games\<game>.txt's over it, and a program outside a kit. An unrelated
-# working directory and a Unicode path throughout. No game data.
-#   PROGRAM: qilin_paths_test   GAME: QILIN_APP   WORK: an absolute scratch folder
+# The data folder the game's program finds without the game's own variable
+# or QILIN_SAVE_DIR (Windows, paths.cpp), from each layout a download or a
+# build puts it in: a kit's work\ (one game) and work\<game>\ (several), with
+# game.txt's data_folder and games\<game>.txt's over it, and a program outside
+# a kit. An unrelated working directory and a Unicode path throughout. No game
+# data.
+#   PROGRAM: qilin_paths_test   WORK: an absolute scratch folder
+#   GAME: the data folder's name (QILIN_APP, or the launcher's game name that
+#         a program carrying several games gives set_app_name)
+#   EXE: the game's program name (GAME if not given)
 #   BESIDE: ON if the build keeps data beside a program outside a kit (QILIN_DATA_BESIDE)
 if(NOT DEFINED PROGRAM OR NOT DEFINED GAME OR NOT DEFINED WORK OR NOT IS_ABSOLUTE "${WORK}")
     message(FATAL_ERROR "PROGRAM, GAME and an absolute WORK folder are required")
+endif()
+if(NOT DEFINED EXE OR EXE STREQUAL "")
+    set(EXE "${GAME}")
 endif()
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}/cwd")
@@ -16,7 +23,7 @@ set(per_user "${appdata}/qilin/${GAME}")
 function(run_paths executable expected out)
     execute_process(COMMAND "${CMAKE_COMMAND}" -E env
         "QILIN_EXPECT_DATA_DIR=${expected}" "LOCALAPPDATA=${appdata}"
-        "${executable}" --portable
+        "${executable}" --portable "${GAME}"
         WORKING_DIRECTORY "${WORK}/cwd" RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
     set(${out} "${result}" PARENT_SCOPE)
 endfunction()
@@ -55,9 +62,9 @@ function(check_layout name layout game_txt own_txt expected_kind)
         endif()
     endif()
     file(MAKE_DIRECTORY "${bin}")
-    file(COPY_FILE "${PROGRAM}" "${bin}/${GAME}.exe")
+    file(COPY_FILE "${PROGRAM}" "${bin}/${EXE}.exe")
     if(expected_kind STREQUAL "refused")
-        run_paths("${bin}/${GAME}.exe" "${top}/unused" result)
+        run_paths("${bin}/${EXE}.exe" "${top}/unused" result)
         if(result EQUAL 0)
             message(FATAL_ERROR "${name}: a data_folder that is neither user nor beside was accepted")
         endif()
@@ -71,13 +78,13 @@ function(check_layout name layout game_txt own_txt expected_kind)
     else()
         set(expected "${per_user}")
     endif()
-    check_paths("${bin}/${GAME}.exe" "${expected}")
+    check_paths("${bin}/${EXE}.exe" "${expected}")
     if(expected_kind STREQUAL "beside")
         # Moving the whole download moves its data with it.
         file(RENAME "${top}" "${top} moved")
         string(REPLACE "${top}" "${top} moved" bin "${bin}")
         string(REPLACE "${top}" "${top} moved" expected "${expected}")
-        check_paths("${bin}/${GAME}.exe" "${expected}")
+        check_paths("${bin}/${EXE}.exe" "${expected}")
     endif()
 endfunction()
 

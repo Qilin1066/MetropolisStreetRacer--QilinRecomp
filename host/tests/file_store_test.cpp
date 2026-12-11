@@ -1,5 +1,4 @@
 #include "qilin/host/file_store.hpp"
-#include "path.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -65,7 +64,7 @@ int main() {
           io::read_file(card, bytes) && bytes == "short", "a malformed existing card is not overwritten");
     check(!io::write_range(blocked, image.data(), image.size(), 0, 128) && fs::is_directory(blocked), "an unopenable existing card is not truncated");
     check(io::atomic_write(copy, "") && io::read_file(copy, bytes) && bytes.empty(), "empty files");
-    for (const auto& entry : fs::directory_iterator(dir)) check(entry.path() == legacy || qilin::utf8_path(entry.path().filename()).find(".tmp.") == std::string::npos, "temporary files cleaned up");
+    for (const auto& entry : fs::directory_iterator(dir)) check(entry.path() == legacy || entry.path().filename().u8string().find(u8".tmp.") == std::u8string::npos, "temporary files cleaned up");
     fs::remove_all(dir);
     std::printf("file_store_test: %s\n", failures ? "FAILED" : "passed");
     return failures != 0;

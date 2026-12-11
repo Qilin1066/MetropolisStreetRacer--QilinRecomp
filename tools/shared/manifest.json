@@ -1,19 +1,32 @@
 {
-  "about": "The files the Dreamcast ports share, identical in every repository that carries them (docs/shared-code.md). A path ending in / is a folder (every file git knows there, tracked or new); the most specific entry decides a file's group. Edit this file in the master copy, Toy Commander's, and copy it out with tools/shared/sync.py.",
+  "about": "The files the Qilin ports share, identical in every repository that carries them (docs/shared-code.md). A path ending in / is a folder (every file git knows there, tracked or new); the most specific entry decides a file's group. Edit this file in the master copy, Toy Commander's, and copy it out with tools/shared/sync.py.",
   "repos": {
     "toycommander": {"name": "ToyCommander--QilinRecomp", "marker": "toycommander/src/build.hpp"},
     "18wheeler": {"name": "18Wheeler--QilinRecomp", "marker": "wheeler/src"},
-    "msr": {"name": "MetropolisStreetRacer--QilinRecomp", "marker": "msr/src"}
+    "msr": {"name": "MetropolisStreetRacer--QilinRecomp", "marker": "msr/src"},
+    "tokyobus": {"name": "TokyoBusGuide--QilinRecomp", "marker": "tokyobus/src"}
   },
   "groups": {
+    "host": {
+      "about": "The platform layer every port builds on (the window, Vulkan, presentation and post-processing, sound, input, the data folder), its build (host/host.cmake), its shader scripts, and this tool.",
+      "master": "toycommander",
+      "members": ["toycommander", "18wheeler", "msr", "tokyobus"],
+      "status": "active",
+      "paths": [
+        "host/",
+        "tools/fsr_spirv.sh",
+        "tools/smaa_spirv.sh",
+        "tools/shared/",
+        "docs/shared-code.md"
+      ]
+    },
     "dreamcast": {
-      "about": "Every Dreamcast port: the host layer, the Dreamcast hardware layer, the runtime files both recompilers share, the launcher, the player kit's scripts and the CI workflows (each project's differences in its own tools/game.conf), and this tool.",
+      "about": "Every Dreamcast port: the Dreamcast hardware layer, the runtime files both recompilers share, the launcher, the player kit's scripts, the game shaders' script and the CI workflows (each project's differences in its own tools/game.conf).",
       "master": "toycommander",
       "members": ["toycommander", "18wheeler", "msr"],
       "status": "active",
       "paths": [
         ".gitattributes",
-        "host/",
         "dreamcast/",
         "recomp/runtime/command_line.hpp",
         "recomp/runtime/path.hpp",
@@ -52,17 +65,13 @@
         "tools/player-kit/ios/app.c",
         "tools/player-kit/ios/make_ios_icon.py",
         "tools/build_shaders.py",
-        "tools/fsr_spirv.sh",
-        "tools/smaa_spirv.sh",
         "tools/check/lsan.supp",
         ".github/workflows/ci.yml",
         ".github/workflows/player-kit.yml",
         ".github/workflows/player-kit-linux.yml",
         ".github/workflows/player-kit-macos.yml",
         ".github/workflows/assign-new-issues.yml",
-        ".github/matchers/compilers.json",
-        "tools/shared/",
-        "docs/shared-code.md"
+        ".github/matchers/compilers.json"
       ]
     },
     "lifted-shinobi": {

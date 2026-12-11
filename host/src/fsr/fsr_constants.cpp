@@ -1,5 +1,5 @@
 // FSR 1's shader constants, computed by AMD's own code (MIT, its headers
-// fetched at configure time: THIRD_PARTY.md) built for the CPU, as its sample does.
+// fetched at configure time: host/THIRD_PARTY.md) built for the CPU, as its sample does.
 #include "fsr_constants.hpp"
 
 #if defined(__clang__)

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Keeps the files the Dreamcast ports share identical (docs/shared-code.md).
+"""Keeps the files the Qilin ports share identical (docs/shared-code.md).
 
 The shared files are listed in tools/shared/manifest.json, in groups: each
 group has a master repository (where its files are changed) and the
-repositories that carry a copy. Each group's files are recorded with their
-SHA-256 in tools/shared/<group>.sha256, which every member carries too.
+repositories that carry a copy (a repository carries only its groups: the
+PlayStation 2 port has the host layer and not the Dreamcast ones). Each
+group's files are recorded with their SHA-256 in tools/shared/<group>.sha256,
+which every member carries too.
 
   sync.py --check                    this repository's shared files against their record (CI)
   sync.py --check <repo> ...         those repositories', and their records against each
@@ -43,7 +45,7 @@ def read_manifest(root: Path) -> dict:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise Error(f"{root}: no {MANIFEST}: not a repository that shares the Dreamcast files")
+        raise Error(f"{root}: no {MANIFEST}: not a repository that shares the Qilin ports' files")
     except json.JSONDecodeError as e:
         raise Error(f"{path}: {e}")
 
@@ -204,6 +206,7 @@ def copy(source: Path, target: Path, dry_run: bool, include_planned: bool) -> in
         print(f"{manifest['repos'][src]['name']} masters no active group {manifest['repos'][dst]['name']} carries")
         return 0
     changed = 0
+    done: set[str] = set()  # (the manifest is one group's file and every group's extra: said once)
     for name in groups:
         record_ = read_record(source, name)
         files = group_files(source, manifest, name)
@@ -221,16 +224,18 @@ def copy(source: Path, target: Path, dry_run: bool, include_planned: bool) -> in
             if theirs.get(rel) == files[rel]:
                 continue
             print(f"{'update' if rel in theirs else 'add'} {rel}")
+            done.add(rel)
             if not dry_run:
                 (target / rel).parent.mkdir(parents=True, exist_ok=True)
                 (target / rel).write_bytes(normalised((source / rel).read_bytes()))
             changed += 1
         for extra in (record_path(name), MANIFEST):
-            if extra in files:
+            if extra in files or extra in done:
                 continue  # (copied above, as one of the group's files)
             a, b = normalised((source / extra).read_bytes()), (target / extra)
             if not b.is_file() or normalised(b.read_bytes()) != a:
                 print(f"{'update' if b.is_file() else 'add'} {extra}")
+                done.add(extra)
                 if not dry_run:
                     b.parent.mkdir(parents=True, exist_ok=True)
                     b.write_bytes(a)

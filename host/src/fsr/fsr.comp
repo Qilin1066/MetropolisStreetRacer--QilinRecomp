@@ -1,5 +1,5 @@
 #version 450
-// AMD FidelityFX Super Resolution 1 (MIT; its headers fetched at configure time, THIRD_PARTY.md) for the present
+// AMD FidelityFX Super Resolution 1 (MIT; its headers fetched at configure time, host/THIRD_PARTY.md) for the present
 // pass: EASU scales the frame up to the size it's shown at, RCAS sharpens
 // the result. 32-bit floats throughout (16-bit ones aren't everywhere, the
 // Raspberry Pi's V3D among them). Built with -DEASU or -DRCAS into

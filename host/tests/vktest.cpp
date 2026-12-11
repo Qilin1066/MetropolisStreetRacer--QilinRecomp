@@ -1,6 +1,8 @@
 // The host Vulkan layer, headless: a frame presented into a 64x36 target at a
 // 2:1 aspect must land letterboxed, with black bars above and below.
-// Exit 77 (skipped) where there's no Vulkan 1.3 device.
+// Then the look, the scaling, the second picture, SMAA and FSR 1, and what a
+// paused picture keeps. Exit 77 (skipped) where there's no Vulkan 1.3 device;
+// with QILIN_REQUIRE_GRAPHICS set (CI under Xvfb and Mesa) that is a failure.
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -125,6 +127,37 @@ int main() {
         // crt.frag's beams worked out by hand for grey 128: 148 at a centre, 103 in the gap.
         if (std::abs(g(4) - 148) > 3 || std::abs(g(13) - 148) > 3 || std::abs(g(9) - 103) > 3) {
             std::printf("vktest: CRT: line centre %d, gap %d, next centre %d\n", g(4), g(9), g(13));
+            ++failures;
+        }
+    }
+    // Two pictures: red stretched over the window, green (the second,
+    // 854:480) half its width in the bottom-right corner: 32x18 at (31,17),
+    // the margin rounded away. Not drawn while the inset is 0.
+    pic = {};
+    pic.scaling = qilin::host::Scaling::stretch;
+    d.set_picture(pic);
+    {
+        std::vector<uint8_t> green(4 * 4 * 4);
+        for (size_t i = 0; i < green.size(); i += 4) green[i] = 0, green[i + 1] = 255, green[i + 2] = 0, green[i + 3] = 255;
+        const qilin::host::Display::Frame tv{8, 4, frame.data(), 2.0f, 4}, pad{4, 4, green.data(), 854.0f / 480.0f, 480};
+        d.set_inset(0.5f);
+        d.present_pair(tv, pad);
+        for (int pass = 0; pass < 2; ++pass) {  // presented, then shown again (present_again)
+            const std::vector<uint8_t> s = d.read_back();
+            auto px2 = [&](int x, int y) { return &s[static_cast<size_t>(y * 64 + x) * 4]; };
+            auto is = [&](int x, int y, uint8_t r, uint8_t g) { return px2(x, y)[0] == r && px2(x, y)[1] == g; };
+            if (!is(10, 10, 255, 0) || !is(30, 30, 255, 0) || !is(31, 16, 255, 0) || !is(32, 18, 0, 255) || !is(62, 34, 0, 255)) {
+                std::printf("vktest: the inset (pass %d): (10,10) %u,%u (30,30) %u,%u (31,16) %u,%u (32,18) %u,%u (62,34) %u,%u\n",
+                            pass, px2(10, 10)[0], px2(10, 10)[1], px2(30, 30)[0], px2(30, 30)[1], px2(31, 16)[0], px2(31, 16)[1],
+                            px2(32, 18)[0], px2(32, 18)[1], px2(62, 34)[0], px2(62, 34)[1]);
+                ++failures;
+            }
+            d.present_again();
+        }
+        d.set_inset(0);
+        d.present_pair(tv, pad);
+        if (d.read_back()[(30 * 64 + 50) * 4 + 1] != 0) {
+            std::puts("vktest: the inset is drawn while it's set to 0");
             ++failures;
         }
     }
