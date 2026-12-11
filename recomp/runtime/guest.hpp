@@ -264,25 +264,31 @@ inline uint32_t g_pc = 0;
 inline uint32_t view(uint32_t a) { return a; }
 #endif
 
-inline uint32_t ld8(uint32_t a) {
+// Every accessor takes RAM's host base as its first argument: lifted code
+// passes its function's copy, `mem` (QILIN_MEM, loaded from g_mem once at its
+// start), so the compiler keeps it in a register. Read from the global, it
+// would be loaded again after every store (a store through a byte pointer may
+// change any memory, g_mem too) and every call: a four-push prologue loaded
+// it four times. The forms without it are for the runtime's own code.
+inline uint32_t ld8(uint8_t* mem, uint32_t a) {
     QILIN_HW_LOAD(a, 1);
     check(a, 1);
-    QILIN_TRACE_LOAD(a, g_mem[view(a)], 1);
-    return g_mem[view(a)];
+    QILIN_TRACE_LOAD(a, mem[view(a)], 1);
+    return mem[view(a)];
 }
-inline uint32_t ld16(uint32_t a) {
+inline uint32_t ld16(uint8_t* mem, uint32_t a) {
     QILIN_HW_LOAD(a, 2);
     check(a, 2);
     uint16_t v;
-    std::memcpy(&v, g_mem + view(a), 2);
+    std::memcpy(&v, mem + view(a), 2);
     QILIN_TRACE_LOAD(a, v, 2);
     return v;
 }
-inline uint32_t ld32(uint32_t a) {
+inline uint32_t ld32(uint8_t* mem, uint32_t a) {
     QILIN_HW_LOAD(a, 4);
     check(a, 4);
     uint32_t v;
-    std::memcpy(&v, g_mem + view(a), 4);
+    std::memcpy(&v, mem + view(a), 4);
     QILIN_TRACE_LOAD(a, v, 4);
     return v;
 }
@@ -300,24 +306,34 @@ inline uint8_t* ram_range(uint32_t a, uint32_t n) {
 }
 
 // Sign-extending loads: what mov.b and mov.w do.
-inline uint32_t ld8s(uint32_t a) { return static_cast<uint32_t>(static_cast<int8_t>(ld8(a))); }
-inline uint32_t ld16s(uint32_t a) { return static_cast<uint32_t>(static_cast<int16_t>(ld16(a))); }
-inline void st8(uint32_t a, uint32_t v) {
+inline uint32_t ld8s(uint8_t* mem, uint32_t a) { return static_cast<uint32_t>(static_cast<int8_t>(ld8(mem, a))); }
+inline uint32_t ld16s(uint8_t* mem, uint32_t a) { return static_cast<uint32_t>(static_cast<int16_t>(ld16(mem, a))); }
+inline void st8(uint8_t* mem, uint32_t a, uint32_t v) {
     QILIN_HW_STORE(a, 1, v);
     check_store(a, 1);
-    g_mem[view(a)] = static_cast<uint8_t>(v);
+    mem[view(a)] = static_cast<uint8_t>(v);
 }
-inline void st16(uint32_t a, uint32_t v) {
+inline void st16(uint8_t* mem, uint32_t a, uint32_t v) {
     QILIN_HW_STORE(a, 2, v);
     check_store(a, 2);
     const auto b = static_cast<uint16_t>(v);
-    std::memcpy(g_mem + view(a), &b, 2);
+    std::memcpy(mem + view(a), &b, 2);
 }
-inline void st32(uint32_t a, uint32_t v) {
+inline void st32(uint8_t* mem, uint32_t a, uint32_t v) {
     QILIN_HW_STORE(a, 4, v);
     check_store(a, 4);
-    std::memcpy(g_mem + view(a), &v, 4);
+    std::memcpy(mem + view(a), &v, 4);
 }
+inline uint32_t ld8(uint32_t a) { return ld8(g_mem, a); }
+inline uint32_t ld16(uint32_t a) { return ld16(g_mem, a); }
+inline uint32_t ld32(uint32_t a) { return ld32(g_mem, a); }
+inline uint32_t ld8s(uint32_t a) { return ld8s(g_mem, a); }
+inline uint32_t ld16s(uint32_t a) { return ld16s(g_mem, a); }
+inline void st8(uint32_t a, uint32_t v) { st8(g_mem, a, v); }
+inline void st16(uint32_t a, uint32_t v) { st16(g_mem, a, v); }
+inline void st32(uint32_t a, uint32_t v) { st32(g_mem, a, v); }
+// A lifted function's copy of RAM's base, for the accessors above.
+#define QILIN_MEM [[maybe_unused]] uint8_t* const mem = ::qilin::rt::g_mem
 
 // ---- floating point ----
 //

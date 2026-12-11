@@ -740,7 +740,7 @@ void test_lifter() {
         const std::string& code = r.code;
         CHECK(code.contains("void fn_8c010000(rt::Context& c) {"));
         // A push: the value stored, then the decrement.
-        CHECK(code.contains("rt::st32(r15 - 4, c.pr); r15 -= 4;"));
+        CHECK(code.contains("rt::st32(mem, r15 - 4, c.pr); r15 -= 4;"));
         // The literal is a constant; the call is direct, sets PR, runs the slot, and checks the return.
         CHECK(code.contains("r1 = 0x8c01001cu;"));
         CHECK(code.contains("{ c.pr = 0x8c010008u; r1 = r4; QILIN_OUT fn_8c01001c(c); "
@@ -749,7 +749,7 @@ void test_lifter() {
         CHECK(code.contains("{ const bool take = t; t = 0; if (take) goto L_8c010012; }"));
         CHECK(code.contains("goto L_8c010012;\nL_8c010012:\n"));
         // rts: PR from before the slot, which here pops into r15.
-        CHECK(code.contains("{ const uint32_t ret = c.pr; QILIN_PC(0x8c010016u); r15 = rt::ld32(r5); r5 += 4; "
+        CHECK(code.contains("{ const uint32_t ret = c.pr; QILIN_PC(0x8c010016u); r15 = rt::ld32(mem, r5); r5 += 4; "
                             "QILIN_OUT c.ret = ret; return; }"));
         // Registers written go back to the context; registers used are read again after a call.
         CHECK(code.contains("#define QILIN_OUT c.r[0] = r0; c.r[1] = r1; c.r[5] = r5; c.r[15] = r15; c.t = t;\n"));
@@ -845,7 +845,7 @@ void test_lifter() {
         Cfg c8(pool);
         c8.run();
         const LiftResult r = Lifter(c8).lift(c8.functions().at(B));
-        CHECK(r.ok && r.code.contains("QILIN_PC(0x8c010004u); r2 = rt::ld32(0x8c01000cu);") && r.folded.empty());
+        CHECK(r.ok && r.code.contains("QILIN_PC(0x8c010004u); r2 = rt::ld32(mem, 0x8c01000cu);") && r.folded.empty());
         const BootFile plain = program({0xD201, 0x000B, 0x0009, 0x0009, 0x1234, 0x5678});  // mov.l L,r2 ; rts ; nop
         Cfg c9(plain);
         c9.run();

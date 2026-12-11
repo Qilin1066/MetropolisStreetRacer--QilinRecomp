@@ -89,6 +89,7 @@ public:
         for (unsigned r = 0; r < 16; ++r)
             if (used_ >> r & 1) code += std::format("    QILIN_REG r{} = c.r[{}];\n", r, r);
         code += "    QILIN_REG t = c.t;\n";
+        code += "    QILIN_MEM;\n";  // RAM's base, in a register (guest.hpp)
         if (sites_.empty()) return code + body + "}\n";
 
         // Resumable at its setjmp sites: a longjmp to one of them unwinds to this frame (rt::Unwind,
@@ -218,11 +219,11 @@ private:
     }
     std::string pair_bank(uint32_t pc, unsigned n) const { return (n & 1) ? other_bank(pc) : bank(pc); }
     std::string fload(uint32_t pc, unsigned n, const std::string& addr) const {
-        if (!pair_mode(pc)) return std::format("{} = rt::ld32({});", fr(pc, n), addr);
+        if (!pair_mode(pc)) return std::format("{} = rt::ld32(mem, {});", fr(pc, n), addr);
         return std::format("rt::ld_pair({}, {}, {});", addr, pair_bank(pc, n), n & ~1u);
     }
     std::string fstore(uint32_t pc, unsigned m, const std::string& addr) const {
-        if (!pair_mode(pc)) return std::format("rt::st32({}, {});", addr, fr(pc, m));
+        if (!pair_mode(pc)) return std::format("rt::st32(mem, {}, {});", addr, fr(pc, m));
         return std::format("rt::st_pair({}, {}, {});", addr, pair_bank(pc, m), m & ~1u);
     }
 
@@ -282,21 +283,21 @@ private:
             const uint32_t a = in.pc_address(pc);
             if (!cfg_.boot().mapped(a, size)) throw Fail{pc, "a literal outside the image"};
             if (mova_words_.contains(a & ~3u))  // a pool word code may write through a pointer
-                return std::format("rt::{}({})", size == 2 ? "ld16s" : "ld32", hex(a));
+                return std::format("rt::{}(mem, {})", size == 2 ? "ld16s" : "ld32", hex(a));
             folded_.emplace_back(a, size);
             return hex(size == 2 ? static_cast<uint32_t>(static_cast<int16_t>(cfg_.boot().u16(a))) : cfg_.boot().u32(a));
         };
         // Loads that post-increment the address register, unless it is also the destination.
         const auto pop = [&](std::string_view load, unsigned size) {
-            return at + (in.n() == in.m() ? std::format("{} = rt::{}({});", rn, load, rm)
-                                          : std::format("{} = rt::{}({}); {} += {};", rn, load, rm, rm, size));
+            return at + (in.n() == in.m() ? std::format("{} = rt::{}(mem, {});", rn, load, rm)
+                                          : std::format("{} = rt::{}(mem, {}); {} += {};", rn, load, rm, rm, size));
         };
         // Pushes and pops of a system register through rN.
         const auto push_sys = [&](std::string_view reg) {
-            return at + std::format("rt::st32({} - 4, {}); {} -= 4;", rn, reg, rn);
+            return at + std::format("rt::st32(mem, {} - 4, {}); {} -= 4;", rn, reg, rn);
         };
         const auto pop_sys = [&](std::string_view reg) {
-            return at + std::format("{} = rt::ld32({}); {} += 4;", reg, rn, rn);
+            return at + std::format("{} = rt::ld32(mem, {}); {} += 4;", reg, rn, rn);
         };
         const std::string gbr0 = "c.gbr + r0";
         switch (in.op) {
@@ -310,38 +311,38 @@ private:
             return (value.starts_with("rt::") ? at : std::string{}) + std::format("{} = {};", rn, value);
         }
         case Op::mova: return std::format("r0 = {};", hex(in.pc_address(pc)));
-        case Op::mov_b_store: return at + std::format("rt::st8({}, {});", rn, rm);
-        case Op::mov_w_store: return at + std::format("rt::st16({}, {});", rn, rm);
-        case Op::mov_l_store: return at + std::format("rt::st32({}, {});", rn, rm);
-        case Op::mov_b_load: return at + std::format("{} = rt::ld8s({});", rn, rm);
-        case Op::mov_w_load: return at + std::format("{} = rt::ld16s({});", rn, rm);
-        case Op::mov_l_load: return at + std::format("{} = rt::ld32({});", rn, rm);
+        case Op::mov_b_store: return at + std::format("rt::st8(mem, {}, {});", rn, rm);
+        case Op::mov_w_store: return at + std::format("rt::st16(mem, {}, {});", rn, rm);
+        case Op::mov_l_store: return at + std::format("rt::st32(mem, {}, {});", rn, rm);
+        case Op::mov_b_load: return at + std::format("{} = rt::ld8s(mem, {});", rn, rm);
+        case Op::mov_w_load: return at + std::format("{} = rt::ld16s(mem, {});", rn, rm);
+        case Op::mov_l_load: return at + std::format("{} = rt::ld32(mem, {});", rn, rm);
         // The value stored is the register's before the decrement, also when rM is rN.
-        case Op::mov_b_store_dec: return at + std::format("rt::st8({} - 1, {}); {} -= 1;", rn, rm, rn);
-        case Op::mov_w_store_dec: return at + std::format("rt::st16({} - 2, {}); {} -= 2;", rn, rm, rn);
-        case Op::mov_l_store_dec: return at + std::format("rt::st32({} - 4, {}); {} -= 4;", rn, rm, rn);
+        case Op::mov_b_store_dec: return at + std::format("rt::st8(mem, {} - 1, {}); {} -= 1;", rn, rm, rn);
+        case Op::mov_w_store_dec: return at + std::format("rt::st16(mem, {} - 2, {}); {} -= 2;", rn, rm, rn);
+        case Op::mov_l_store_dec: return at + std::format("rt::st32(mem, {} - 4, {}); {} -= 4;", rn, rm, rn);
         case Op::mov_b_load_inc: return pop("ld8s", 1);
         case Op::mov_w_load_inc: return pop("ld16s", 2);
         case Op::mov_l_load_inc: return pop("ld32", 4);
-        case Op::mov_b_store_disp: return at + std::format("rt::st8({} + {}, r0);", rm, in.disp4());
-        case Op::mov_w_store_disp: return at + std::format("rt::st16({} + {}, r0);", rm, in.disp4() * 2);
-        case Op::mov_l_store_disp: return at + std::format("rt::st32({} + {}, {});", rn, in.disp4() * 4, rm);
-        case Op::mov_b_load_disp: return at + std::format("r0 = rt::ld8s({} + {});", rm, in.disp4());
-        case Op::mov_w_load_disp: return at + std::format("r0 = rt::ld16s({} + {});", rm, in.disp4() * 2);
-        case Op::mov_l_load_disp: return at + std::format("{} = rt::ld32({} + {});", rn, rm, in.disp4() * 4);
-        case Op::mov_b_store_r0: return at + std::format("rt::st8({} + r0, {});", rn, rm);
-        case Op::mov_w_store_r0: return at + std::format("rt::st16({} + r0, {});", rn, rm);
-        case Op::mov_l_store_r0: return at + std::format("rt::st32({} + r0, {});", rn, rm);
-        case Op::mov_b_load_r0: return at + std::format("{} = rt::ld8s({} + r0);", rn, rm);
-        case Op::mov_w_load_r0: return at + std::format("{} = rt::ld16s({} + r0);", rn, rm);
-        case Op::mov_l_load_r0: return at + std::format("{} = rt::ld32({} + r0);", rn, rm);
-        case Op::mov_b_store_gbr: return at + std::format("rt::st8(c.gbr + {}, r0);", in.imm8());
-        case Op::mov_w_store_gbr: return at + std::format("rt::st16(c.gbr + {}, r0);", in.imm8() * 2);
-        case Op::mov_l_store_gbr: return at + std::format("rt::st32(c.gbr + {}, r0);", in.imm8() * 4);
-        case Op::mov_b_load_gbr: return at + std::format("r0 = rt::ld8s(c.gbr + {});", in.imm8());
-        case Op::mov_w_load_gbr: return at + std::format("r0 = rt::ld16s(c.gbr + {});", in.imm8() * 2);
-        case Op::mov_l_load_gbr: return at + std::format("r0 = rt::ld32(c.gbr + {});", in.imm8() * 4);
-        case Op::movca_l: return at + std::format("rt::st32({}, r0);", rn);
+        case Op::mov_b_store_disp: return at + std::format("rt::st8(mem, {} + {}, r0);", rm, in.disp4());
+        case Op::mov_w_store_disp: return at + std::format("rt::st16(mem, {} + {}, r0);", rm, in.disp4() * 2);
+        case Op::mov_l_store_disp: return at + std::format("rt::st32(mem, {} + {}, {});", rn, in.disp4() * 4, rm);
+        case Op::mov_b_load_disp: return at + std::format("r0 = rt::ld8s(mem, {} + {});", rm, in.disp4());
+        case Op::mov_w_load_disp: return at + std::format("r0 = rt::ld16s(mem, {} + {});", rm, in.disp4() * 2);
+        case Op::mov_l_load_disp: return at + std::format("{} = rt::ld32(mem, {} + {});", rn, rm, in.disp4() * 4);
+        case Op::mov_b_store_r0: return at + std::format("rt::st8(mem, {} + r0, {});", rn, rm);
+        case Op::mov_w_store_r0: return at + std::format("rt::st16(mem, {} + r0, {});", rn, rm);
+        case Op::mov_l_store_r0: return at + std::format("rt::st32(mem, {} + r0, {});", rn, rm);
+        case Op::mov_b_load_r0: return at + std::format("{} = rt::ld8s(mem, {} + r0);", rn, rm);
+        case Op::mov_w_load_r0: return at + std::format("{} = rt::ld16s(mem, {} + r0);", rn, rm);
+        case Op::mov_l_load_r0: return at + std::format("{} = rt::ld32(mem, {} + r0);", rn, rm);
+        case Op::mov_b_store_gbr: return at + std::format("rt::st8(mem, c.gbr + {}, r0);", in.imm8());
+        case Op::mov_w_store_gbr: return at + std::format("rt::st16(mem, c.gbr + {}, r0);", in.imm8() * 2);
+        case Op::mov_l_store_gbr: return at + std::format("rt::st32(mem, c.gbr + {}, r0);", in.imm8() * 4);
+        case Op::mov_b_load_gbr: return at + std::format("r0 = rt::ld8s(mem, c.gbr + {});", in.imm8());
+        case Op::mov_w_load_gbr: return at + std::format("r0 = rt::ld16s(mem, c.gbr + {});", in.imm8() * 2);
+        case Op::mov_l_load_gbr: return at + std::format("r0 = rt::ld32(mem, c.gbr + {});", in.imm8() * 4);
+        case Op::movca_l: return at + std::format("rt::st32(mem, {}, r0);", rn);
         case Op::movt: return std::format("{} = t;", rn);
         case Op::swap_b: return std::format("{} = ({} & 0xFFFF0000u) | ({} & 0xFFu) << 8 | ({} >> 8 & 0xFFu);", rn, rm, rm, rm);
         case Op::swap_w: return std::format("{} = {} << 16 | {} >> 16;", rn, rm, rm);
@@ -387,10 +388,10 @@ private:
                                "static_cast<int32_t>({})); c.mach = static_cast<uint32_t>(p >> 32); "
                                "c.macl = static_cast<uint32_t>(p); }}", rn, rm);
         case Op::mac_l:
-            return at + std::format("{{ const uint32_t a = rt::ld32({}); {} += 4; const uint32_t b = rt::ld32({}); {} += 4; "
+            return at + std::format("{{ const uint32_t a = rt::ld32(mem, {}); {} += 4; const uint32_t b = rt::ld32(mem, {}); {} += 4; "
                                     "rt::mac_l(c, a, b); }}", rn, rn, rm, rm);
         case Op::mac_w:
-            return at + std::format("{{ const uint32_t a = rt::ld16s({}); {} += 2; const uint32_t b = rt::ld16s({}); {} += 2; "
+            return at + std::format("{{ const uint32_t a = rt::ld16s(mem, {}); {} += 2; const uint32_t b = rt::ld16s(mem, {}); {} += 2; "
                                     "rt::mac_w(c, a, b); }}", rn, rn, rm, rm);
         case Op::exts_b: return std::format("{} = static_cast<uint32_t>(static_cast<int8_t>({}));", rn, rm);
         case Op::exts_w: return std::format("{} = static_cast<uint32_t>(static_cast<int16_t>({}));", rn, rm);
@@ -406,12 +407,12 @@ private:
         case Op::xor_imm: return std::format("r0 ^= {}u;", imm);
         case Op::tst: return std::format("t = ({} & {}) == 0;", rn, rm);
         case Op::tst_imm: return std::format("t = (r0 & {}u) == 0;", imm);
-        case Op::tst_b: return at + std::format("t = (rt::ld8({}) & {}u) == 0;", gbr0, imm);
-        case Op::and_b: return at + std::format("rt::st8({}, rt::ld8({}) & {}u);", gbr0, gbr0, imm);
-        case Op::or_b: return at + std::format("rt::st8({}, rt::ld8({}) | {}u);", gbr0, gbr0, imm);
-        case Op::xor_b: return at + std::format("rt::st8({}, rt::ld8({}) ^ {}u);", gbr0, gbr0, imm);
+        case Op::tst_b: return at + std::format("t = (rt::ld8(mem, {}) & {}u) == 0;", gbr0, imm);
+        case Op::and_b: return at + std::format("rt::st8(mem, {}, rt::ld8(mem, {}) & {}u);", gbr0, gbr0, imm);
+        case Op::or_b: return at + std::format("rt::st8(mem, {}, rt::ld8(mem, {}) | {}u);", gbr0, gbr0, imm);
+        case Op::xor_b: return at + std::format("rt::st8(mem, {}, rt::ld8(mem, {}) ^ {}u);", gbr0, gbr0, imm);
         case Op::tas_b:
-            return at + std::format("{{ const uint32_t v = rt::ld8({}); t = v == 0; rt::st8({}, v | 0x80u); }}", rn, rn);
+            return at + std::format("{{ const uint32_t v = rt::ld8(mem, {}); t = v == 0; rt::st8(mem, {}, v | 0x80u); }}", rn, rn);
         // ---- shifts ----
         case Op::shll: case Op::shal: return std::format("t = {} >> 31; {} <<= 1;", rn, rn);
         case Op::shlr: return std::format("t = {} & 1; {} >>= 1;", rn, rn);
@@ -439,7 +440,7 @@ private:
         case Op::stc_l_sr: return push_sys("rt::get_sr(c, t)");
         case Op::ldc_sr: return std::format("{{ const uint32_t v = {}; {}rt::set_sr(c, v, {}); {}}}", rn, sync_out(), hex(pc), sync_in());
         case Op::ldc_l_sr:
-            return at + std::format("{{ const uint32_t v = rt::ld32({}); {} += 4; {}rt::set_sr(c, v, {}); {}}}", rn, rn, sync_out(),
+            return at + std::format("{{ const uint32_t v = rt::ld32(mem, {}); {} += 4; {}rt::set_sr(c, v, {}); {}}}", rn, rn, sync_out(),
                                     hex(pc), sync_in());
         case Op::stc_vbr: return std::format("{} = c.vbr;", rn);
         case Op::stc_ssr: return std::format("{} = c.ssr;", rn);
@@ -555,7 +556,7 @@ private:
         case Op::lds_l_fpul: return pop_sys("c.fpul");
         case Op::sts_l_fpscr: return push_sys("c.fpscr");
         case Op::lds_l_fpscr:
-            return at + std::format("{{ const uint32_t v = rt::ld32({}); {} += 4; rt::lds_fpscr(c.fpscr, v, {}); }}", rn, rn, hex(pc));
+            return at + std::format("{{ const uint32_t v = rt::ld32(mem, {}); {} += 4; rt::lds_fpscr(c.fpscr, v, {}); }}", rn, rn, hex(pc));
         // ---- cache ----
         case Op::pref: return std::format("rt::pref({}, {});", rn, hex(pc));
         case Op::ocbi: case Op::ocbp: case Op::ocbwb: return ";";  // cache block control: nothing to do without a cache
