@@ -178,12 +178,12 @@ constexpr uint32_t pipeline_key(bool blend, uint32_t src, uint32_t dst, bool pun
 constexpr uint32_t kVolumeKey = 0x100u;
 // 9: the translucent list in auto-sort mode, onto the per-pixel lists (no colour written).
 constexpr uint32_t kSortedKey = 0x200u;
-// The per-pixel lists' nodes: 16 bytes each after the clip-local header.
-constexpr VkDeviceSize kNodeBytes = 16, kNodesHeader = 32;
+// The per-pixel lists' nodes: 20 bytes each after the clip-local header.
+constexpr VkDeviceSize kNodeBytes = 20, kNodesHeader = 32;  // SortNode in sort_node.glsl
 constexpr VkDeviceSize kSortMemoryBudget = 128u << 20;
 constexpr uint32_t kNoNode = 0xFFFFFFFFu;
 // A node's sort word: blend factors (31-26), sample coverage (25-18),
-// draw order (17-0). Keep the node at 16 bytes, including with 8x MSAA.
+// draw order (17-0). The node size is the same at every MSAA level.
 constexpr uint32_t kSortOrderMask = 0x0003FFFFu;
 // A draw's flag (pvr.frag's bit 6): darken where inside a translucent modifier volume.
 constexpr uint32_t kInVolumesFlag = 0x40u;
@@ -464,6 +464,7 @@ struct Renderer::Impl {
         Image colour;
         uint64_t revision = 0;  // zero until drawn, otherwise the render that last updated it
         float widen = 1.0f;  // drawn as Source::widen said
+        uint32_t scale = 0;
     };
     uint32_t samples = 1;  // a pixel's, for multisampling (set_msaa): 1 is none
     std::map<uint32_t, Target> targets;  // by frame buffer address
@@ -903,13 +904,14 @@ struct Renderer::Impl {
         const uint32_t max_w = std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth, limits.maxViewportDimensions[0]}),
                        max_h = std::min({limits.maxImageDimension2D, limits.maxFramebufferHeight, limits.maxViewportDimensions[1]});
         const uint32_t w = aspect::extent(double(width) * scale, max_w),
-                       h = std::max(aspect::extent(double(height) * scale, max_h), t.colour.height);
-        if (!t.colour.image || t.colour.width != w || t.colour.height != h) {
+                       h = std::max(aspect::extent(double(height) * scale, max_h), t.scale == scale ? t.colour.height : 0u);
+        if (!t.colour.image || t.colour.width != w || t.colour.height != h || t.scale != scale) {
             const Image replacement = Image::create(gpu, w, h, kColourFormat,
                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                 (sorting ? VkImageUsageFlags(VK_IMAGE_USAGE_STORAGE_BIT) : VkImageUsageFlags(0)));
             retired_target = t.colour;
             t.colour = replacement;
+            t.scale = scale;
             ++remade;
             t.revision = 0;
         }
@@ -2262,7 +2264,7 @@ struct Renderer::Impl {
         frame_slot ^= 1u;
         submitted_target = std::exchange(retired_target, Image{});
         t.revision = frame;
-        return {colour.image, colour.view, colour.width, colour.height, src.widen, t.revision};
+        return {colour.image, colour.view, colour.width, colour.height, src.widen, t.revision, t.scale};
     }
 
     // Multisampling: `count` samples a pixel (1 none; 2, 4, 8), at most what
@@ -2299,7 +2301,7 @@ struct Renderer::Impl {
         const auto it = targets.find(key);
         if (it == targets.end() || !it->second.revision) return {};
         const Image& c = it->second.colour;
-        return {c.image, c.view, c.width, c.height, it->second.widen, it->second.revision};
+        return {c.image, c.view, c.width, c.height, it->second.widen, it->second.revision, it->second.scale};
     }
 
     std::vector<uint8_t> read_back() {
@@ -2396,6 +2398,7 @@ Renderer::~Renderer() { impl_->destroy(); }
 Picture Renderer::draw(const Source& source) { return impl_->draw(source); }
 void Renderer::set_anisotropy(unsigned level) { impl_->set_anisotropy(level); }
 void Renderer::set_msaa(unsigned samples) { impl_->set_msaa(samples); }
+void Renderer::set_scale(uint32_t scale) { impl_->scale = std::max(scale, 1u); }
 void Renderer::set_texture_packs(const std::filesystem::path& load, const std::filesystem::path& dump) { impl_->set_texture_packs(load, dump); }
 void Renderer::reload_texture_packs() { impl_->set_texture_packs(impl_->pack_load, impl_->pack_dump, true); }
 void Renderer::wait_texture_packs() {

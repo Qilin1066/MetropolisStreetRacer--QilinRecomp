@@ -16,7 +16,6 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 - **Anisotropic filtering** — 2x to 16x, for sharper roads and walls at a slant
 - **Texture packs** — replacement PNGs at any size; the game's own textures can be saved out to make one
 - **A CRT look** — raster lines and phosphor stripes, each adjustable
-- **Presets** — original, low-end (a Raspberry Pi 4-class board) and desktop
 
 ### Performance
 
@@ -30,6 +29,8 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 - **Save history** — a copy of the memory card is kept before each save, and the menu puts an earlier one back
 - **Windows, Linux and macOS** — on x86-64 and ARM64 (a Raspberry Pi 4 or 5 included), with a launcher that builds the game from your disc; and the iPad, built and installed from the Mac
 - **Bug reports in one key** — F9 captures the next pictures, the log and the settings into one file
+
+In F1, tick **Original** to compare the original picture with your current display settings. Untick it to restore your settings.
 
 ## Status
 
@@ -83,7 +84,7 @@ build-game/msr path/to/game.cue                            # or the extracted fo
 A controller, or the keyboard, is the pad on port A. Keys: Z X A S for A B X Y, Return for Start, I J K L for the d-pad, arrows for the stick, Q and W for the triggers; all can be rebound.
 
 - **F1** or **Esc** (controller: Back + Start): settings. **F3**: frame times. **F9**: capture the next frames for a bug report (with the log and the settings, one `.tar` in `captures` in the data folder: send it). **F11** or **Alt+Enter**: full screen.
-- The menu sets resolution, anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode. Presets: `original`, `low-end`, `desktop`.
+- The menu sets resolution, anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode.
 - `msr.ini`, the memory card, flash memory, F9's captures and the log (`msr.log`, and `msr.old.log` the run before) live in `%LOCALAPPDATA%\qilin\msr`, `~/Library/Application Support/qilin/msr` or `$XDG_DATA_HOME/qilin/msr` (default `~/.local/share/qilin/msr`); `QILIN_SAVE_DIR` overrides.
 - The game's own Clock Settings screen comes up at every start: its races follow the time of day.
 
@@ -189,6 +190,6 @@ The game itself is Sega's and Bizarre Creations' and is not covered by anything 
 - **Vulkan 1.3 only**, on a baseline the Pi 4's driver offers, so one render path runs everywhere.
 - **The hardware-facing code is replaced natively**: boot ROM, system layer, GD-ROM, graphics, sound output, controllers, memory cards and the launcher. The C runtime and software libraries are lifted with the game.
 - **Ground truth is Flycast** running the original game; the differential test uses QEMU's SH-4.
-- **Enhancements behind settings**, off in the `original` preset; widescreen to 21:9 and high refresh rates are planned.
+- **Display enhancements** can be compared with the console picture through the **Original** checkbox. Widescreen to 21:9 and high refresh rates are planned.
 
 See [`docs/`](docs/) for the roadmap and the analysis notes.

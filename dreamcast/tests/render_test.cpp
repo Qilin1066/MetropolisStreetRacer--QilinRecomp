@@ -594,6 +594,13 @@ int renderer() {
     expect(is(40, 10, 255, 0, 0), "renderer: the far quad shows where nothing is nearer");
     expect(is(56, 8, 0, 0, 255), "renderer: the texture, modulated by white");
     expect(r.stats().textures == 1, "renderer: one texture decoded");
+    r.set_scale(2);
+    const auto enhanced = r.draw(src);
+    expect(enhanced.width == 128 && enhanced.height == 96 && enhanced.scale == 2, "renderer: enhanced picture at twice the resolution");
+    r.set_scale(1);
+    expect(r.picture(src.frame_buffer).scale == 2, "renderer: an existing picture keeps the scale it was drawn at");
+    const auto original = r.draw(src);
+    expect(original.width == 64 && original.height == 48 && original.scale == 1, "renderer: Original redraws the same target at native resolution");
     // Drawn again with nothing changed: no new upload.
     r.draw(src);
     expect(r.stats().uploads == 0, "renderer: a texture unchanged isn't uploaded again");
