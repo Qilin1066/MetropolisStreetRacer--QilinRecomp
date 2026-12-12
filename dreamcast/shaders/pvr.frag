@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sort_node.glsl"
 #ifdef POST_DEPTH_COVERAGE
 #extension GL_ARB_post_depth_coverage : require
 layout(post_depth_coverage) in;
@@ -115,7 +117,7 @@ layout(std430, set = 1, binding = 2) coherent buffer Nodes {
     uvec2 origin;
     uint first_slots;
     uint padding;
-    uvec4 node[];
+    SortNode node[];
 } nodes;
 #endif
 
@@ -192,7 +194,9 @@ void main() {
     }
     // No fragment reads another fragment's node. The render-to-compute
     // barrier publishes the node contents before sort.comp follows the links.
-    nodes.node[n] = uvec4(packUnorm4x8(c), floatBitsToUint(gl_FragCoord.z), push.sort_word | (coverage << 18), next);
+    const vec4 source = clamp(c, 0.0, 1.0);
+    nodes.node[n] = SortNode(packHalf2x16(source.rg), packHalf2x16(source.ba),
+                             gl_FragCoord.z, push.sort_word | (coverage << 18), next);
     colour = vec4(0.0);  // not written (the pipeline's mask)
 #else
     colour = c;

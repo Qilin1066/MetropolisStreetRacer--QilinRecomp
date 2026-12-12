@@ -370,6 +370,7 @@ static void for_submitted_strip(const ta::Scene& scene, Visitor visit) {
 
 void render() {
     if (!g_renderer) return;
+    g_renderer->set_scale(g_settings.enhanced_display ? 1 : g_scale);
     renderer::Source src;
     src.scene = &ta::scene(pvr_register(kParamBase) & 0x00FFFFFCu);  // the buffer this render's lists are in
     src.frame_buffer = pvr_register(kFbWSof1) & 0x00FFFFFCu;
@@ -483,7 +484,7 @@ void run_menu() {
         const auto picture = g_renderer->picture(g_last_presented.value_or(g_last_drawn));
         if (picture.image)
             g_display->present_image(picture.image, picture.view, picture.width, picture.height,
-                                     4.0f / 3.0f * picture.widen, picture.height / g_scale, false, picture.revision);
+                                     4.0f / 3.0f * picture.widen, picture.height / picture.scale, false, picture.revision);
         else
             g_display->present_again();
         if (!g_settings.vsync) SDL_Delay(8);  // without vsync the menu needn't spin
@@ -548,7 +549,7 @@ void vblank() {
         if (shoot) shot(g_renderer->read_back(address), p.width, p.height);
     }
     // 4:3, widened as it was drawn: never stretched (a movie is never widened).
-    if (g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / g_scale, true, p.revision)) {
+    if (g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / p.scale, true, p.revision)) {
         if (shoot && g_shot_screen) shot(g_display->read_back(), g_target_width, g_target_height, "screen_");
         g_last_presented = address;
         g_present_pending = false;

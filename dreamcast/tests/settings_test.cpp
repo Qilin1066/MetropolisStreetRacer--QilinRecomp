@@ -46,7 +46,7 @@ void check(bool ok, const char* what) {
 }
 
 bool same(const tc::Settings& a, const tc::Settings& b) {
-    if (a.scale != b.scale || a.preset != b.preset || a.fullscreen != b.fullscreen || a.monitor != b.monitor || a.scaling != b.scaling ||
+    if (a.scale != b.scale || a.fullscreen != b.fullscreen || a.monitor != b.monitor || a.scaling != b.scaling ||
         a.smooth != b.smooth || a.look != b.look || a.scanlines != b.scanlines || a.mask != b.mask || a.vsync != b.vsync || a.gpu != b.gpu ||
         a.performance_overlay != b.performance_overlay || a.match_refresh != b.match_refresh || a.variable_refresh != b.variable_refresh ||
         a.rumble != b.rumble || a.language != b.language || a.stereo != b.stereo || a.anisotropy != b.anisotropy || a.msaa != b.msaa ||
@@ -70,6 +70,17 @@ std::string error_of(const std::string& text) {
 }  // namespace
 
 int main() {
+    {
+        tc::Settings display;
+        display.scale = 3;
+        display.anisotropy = 8;
+        const std::string saved = tc::settings_text(display);
+        tc::set_original_display(display, true);
+        check(display.scale == 1 && display.anisotropy == 1, "Original uses native resolution and filtering");
+        check(tc::settings_text(display) == saved, "Original does not change the saved picture settings");
+        tc::set_original_display(display, false);
+        check(display.scale == 3 && display.anisotropy == 8, "leaving Original restores the enhanced settings");
+    }
     using tc::Binding;
     namespace host = qilin::host;
     const tc::Settings d = tc::default_settings();
@@ -173,7 +184,7 @@ int main() {
         check(tc::parse_settings("[display]\ninternal_scale = auto\nmatch_refresh = false\nvariable_refresh = true\n", s, e) && s.scale == 0 &&
                   !s.match_refresh && s.variable_refresh,
               "auto scale and the refresh switches");
-        check(tc::parse_settings("[display]\npreset = desktop\ninternal_scale = 2\n", s, e) && s.scale == 2 && s.preset == "desktop" &&
+        check(tc::parse_settings("[display]\npreset = desktop\ninternal_scale = 2\n", s, e) && s.scale == 2 &&
                   s.anisotropy == 16 && s.msaa == 4,
               "a preset, then a key that overrides it");
         check(tc::parse_settings("[display]\npreset = desktop\nmsaa = 1\n", s, e) && s.msaa == 1, "msaa overrides the preset's");
@@ -198,7 +209,7 @@ int main() {
     check(error_of("[controls]\nstart = key:F9\n").find("kept for the program") != std::string::npos, "nor F9 (a capture)");
     {
         tc::Settings s = d;
-        s.preset = "desktop", s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = host::Scaling::integer;
+        s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = host::Scaling::integer;
         s.smooth = false, s.look = host::Look::crt, s.scanlines = 80, s.mask = 0, s.scale = 5;
         s.vsync = false, s.gpu = "AMD Radeon RX 6600", s.rumble = false, s.language = 3, s.stereo = false, s.performance_overlay = true;
         s.anisotropy = 8, s.msaa = 8, s.texture_packs = false, s.dump_textures = true, s.rumble_strength = 40, s.volume = 65, s.mute_unfocused = true;

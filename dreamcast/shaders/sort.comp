@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sort_node.glsl"
 // The translucent list in auto-sort mode, the second pass: each pixel's
 // fragments (pvr.frag's SORTED lists) sorted from the farthest to the
 // nearest (z = 1/w, smaller is farther; between equals, in the order sent)
@@ -19,7 +21,7 @@ layout(std430, set = 0, binding = 2) readonly buffer Nodes {
     uvec2 origin;
     uint first_slots;
     uint padding;
-    uvec4 node[];
+    SortNode node[];
 } nodes;
 
 layout(push_constant) uniform Push {
@@ -53,10 +55,9 @@ vec4 blend_fragment(vec4 background, vec4 source, uint word) {
 
 // Farther fragments come first. Break depth ties by draw order, then
 // preserve list order for fragments from the same draw.
-bool before(uvec4 a, uvec4 b) {
-    const float za = uintBitsToFloat(a.y), zb = uintBitsToFloat(b.y);
-    const uint oa = a.z & 0x0003FFFFu, ob = b.z & 0x0003FFFFu;
-    return za < zb || (za == zb && (oa < ob || (oa == ob && a.w < b.w)));
+bool before(SortNode a, SortNode b) {
+    const uint oa = a.blend_and_coverage & 0x0003FFFFu, ob = b.blend_and_coverage & 0x0003FFFFu;
+    return a.depth < b.depth || (a.depth == b.depth && (oa < ob || (oa == ob && a.link < b.link)));
 }
 
 void main() {
@@ -64,39 +65,41 @@ void main() {
     if (q.x >= push.rect.z || q.y >= push.rect.w) return;
     uint at = heads.head[gl_GlobalInvocationID.y * nodes.width + gl_GlobalInvocationID.x];
     if (at == kNone) return;
-    const uvec4 first = nodes.node[at];
-    if (first.w == kNone) {
+    const SortNode first = nodes.node[at];
+    if (first.link == kNone) {
         // A single layer needs no local list or sorting. Keep coverage per
         // sample under MSAA, including along shared triangle edges.
-        const vec4 source = unpackUnorm4x8(first.x);
+        const vec4 source = vec4(unpackHalf2x16(first.rg), unpackHalf2x16(first.ba));
 #ifdef MSAA
         vec4 sum = vec4(0.0);
         for (uint sample_index = 0u; sample_index < nodes.samples; ++sample_index) {
             vec4 d = texelFetch(background_samples, q, int(sample_index));
-            if ((first.z & (1u << (18u + sample_index))) != 0u) d = blend_fragment(d, source, first.z);
+            if ((first.blend_and_coverage & (1u << (18u + sample_index))) != 0u)
+                d = blend_fragment(d, source, first.blend_and_coverage);
             sum += d;
         }
         imageStore(picture, q, sum / float(nodes.samples));
 #else
-        imageStore(picture, q, blend_fragment(imageLoad(picture, q), source, first.z));
+        imageStore(picture, q, blend_fragment(imageLoad(picture, q), source, first.blend_and_coverage));
 #endif
         return;
     }
-    uvec4 list[kMax];
-    list[0] = uvec4(first.xyz, 0u);
-    at = first.w;
+    SortNode list[kMax];
+    list[0] = first;
+    list[0].link = 0u;
+    at = first.link;
     uint n = 1u;
     while (at != kNone && n < kMax) {
-        const uvec4 fragment = nodes.node[at];
-        list[n] = uvec4(fragment.xyz, n);  // reuse the link word for the original list position
-        at = fragment.w;
+        list[n] = nodes.node[at];
+        at = list[n].link;
+        list[n].link = n;  // reuse the link word for the original list position
         ++n;
     }
     // Insertion sort for short lists. For deeper overlap, move fragments
     // closer to their final position in larger steps before the final pass.
     for (uint gap = n <= 8u ? 1u : n <= 13u ? 4u : 13u; gap != 0u; gap /= 3u) {
         for (uint i = gap; i < n; ++i) {
-            const uvec4 key = list[i];
+            const SortNode key = list[i];
             uint j = i;
             while (j >= gap && before(key, list[j - gap])) {
                 list[j] = list[j - gap];
@@ -113,9 +116,9 @@ void main() {
         vec4 d = imageLoad(picture, q);
 #endif
         for (uint i = 0u; i < n; ++i) {
-            const uint word = list[i].z;
+            const uint word = list[i].blend_and_coverage;
             if ((word & (1u << (18u + sample_index))) == 0u) continue;
-            const vec4 s = unpackUnorm4x8(list[i].x);
+            const vec4 s = vec4(unpackHalf2x16(list[i].rg), unpackHalf2x16(list[i].ba));
             d = blend_fragment(d, s, word);
         }
         sum += d;

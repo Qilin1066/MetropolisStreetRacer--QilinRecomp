@@ -3,8 +3,7 @@
 // [controls] and [console] sections, written with every key and its
 // comments the first time the game runs. The settings menu (F1 or Esc in the
 // game) changes them and saves them back; the file can be edited by hand
-// too. A preset sets the enhancements' defaults and any key after it
-// overrides one. A line that can't be read goes back to its default and is
+// too. A line that can't be read goes back to its default and is
 // reported with its line number (load_settings keeps the file as it was
 // beside it); a file that can't be read at all stops the program. (From Punch-Out's, kept in step.)
 //
@@ -12,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -56,7 +56,7 @@ std::string frame_rate_text(unsigned frame_rate);
 
 struct Settings {
     // [display]
-    std::string preset = "original";  // original, low-end, desktop
+    std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
     bool fullscreen = false;          // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
     std::string monitor;              // the display's name (empty: the main one)
     // The picture's shape, width:height (aspect = W:H, 4:3 to 4:1): the game's world is widened to
@@ -100,8 +100,7 @@ Settings default_settings();
 // travel from the centre it reads as the centre, and beyond, the rest of its travel is spread
 // over the whole range again, in the direction it points.
 void apply_stick_deadzone(float& x, float& y, unsigned percent);
-// Sets a preset's enhancements (and its name); false for an unknown one.
-bool apply_preset(Settings& s, const std::string& name);
+void set_original_display(Settings& s, bool original);
 // The picture as the display takes it.
 qilin::host::Picture picture_of(const Settings& s);
 // The shape the picture is drawn at, width / height: the setting's, or with aspect = auto the

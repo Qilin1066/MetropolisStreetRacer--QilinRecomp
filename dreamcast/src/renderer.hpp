@@ -81,6 +81,7 @@ struct Picture {
     uint32_t width = 0, height = 0;
     float widen = 1.0f;  // drawn this much wider than the game's 4:3 (Source::widen)
     uint64_t revision = 0;  // changes every time this frame buffer is drawn
+    uint32_t scale = 1;
 };
 
 // Table fog's value at depth `inv_w` (1/w), 0 to 255 (pvr.frag's
@@ -119,6 +120,7 @@ public:
     // edges are smoothed; their insides, the textures and the translucent
     // list's per-pixel sort are as before. Nothing to do while unchanged.
     void set_msaa(unsigned samples);
+    void set_scale(uint32_t scale);
     // The translucent list in auto-sort mode is sorted for each pixel where
     // the device can (fragment-shader atomics), else triangle by triangle
     // (by their mean depth): off, triangle by triangle everywhere (tests: the
