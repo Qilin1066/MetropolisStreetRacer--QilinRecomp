@@ -1,0 +1,107 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Metropolis Street Racer",
+  "repo": "Qilin1066/MetropolisStreetRacer--QilinRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Metropolis Street Racer (MK-51012, revision 1.010) — USA — CHD, GDI or .cue",
+      "help": "Select your CHD, GDI or CUE. Keep the GDI or CUE and all its tracks together.",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "chd",
+            "gdi",
+            "cue"
+          ]
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "Play Metropolis Street Racer.exe",
+      "Play Metropolis Street Racer",
+      "Metropolis Street Racer.app"
+    ],
+    "args": [
+      "--recomplauncher-play"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "Play Metropolis Street Racer.exe",
+      "Play Metropolis Street Racer",
+      "Metropolis Street Racer.app"
+    ],
+    "args": [
+      "--recomplauncher-prepare",
+      "--disc=game:{input:game}"
+    ],
+    "label": "Build the recomp from your game files",
+    "done": [
+      "{data}/work/built-with.txt",
+      "{data}/launcher-disc.txt"
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/msr.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Fullscreen",
+      "in": "main",
+      "defaults": {
+        "display/fullscreen": "false"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "in": "main",
+      "slider": {
+        "key": "controls/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    }
+  ],
+  "saves": [
+    "{data}/memory_card_a1.bin",
+    "{data}/flash.bin"
+  ],
+  "folders": {
+    "logs": [
+      {
+        "path": "{data}"
+      }
+    ]
+  }
+}
