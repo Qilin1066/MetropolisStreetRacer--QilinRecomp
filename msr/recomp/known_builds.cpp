@@ -51,6 +51,11 @@ constexpr uint32_t kMsrWrapped[] = {
     0x8C074204u, 0x8C07660Cu, 0x8C0AB7B8u,
     0x8C04D834u, 0x8C074532u, 0x8C04C5A8u, 0x8C03EC14u, 0x8C01CC20u, 0x8C036310u};
 
+// Test Drive's city-selection callbacks (issue #9). The first falls through into the
+// shared routine at 0x8C07160A, and the other two tail-branch back to it. Seed all
+// three so the CFG can split out the shared routine without losing the first callback.
+constexpr uint32_t kMsrExtraEntries[] = {0x8C0715E0u, 0x8C071C54u, 0x8C071ED4u};
+
 // The North American disc, MK-51012 V1.010, dated 2000-11-30. Hashes
 // recorded from the Redump image in v0.3.0; docs/disc-and-boot-analysis.md
 // has what was checked.
@@ -58,7 +63,8 @@ constexpr std::array<KnownBuild, 2> kKnownBuilds{{
     {"b5515a96ba7e67dc2dfe08b6adf7d99a4d6c95e7e9fb015fe1f70dffa59af0e9", "1ST_READ.BIN", "MK-51012", "V1.010",
      "Metropolis Street Racer (USA): launcher"},
     {"7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888", "MSR.BIN", "MK-51012", "V1.010",
-     "Metropolis Street Racer (USA): game", 0x8C0EE5BCu, kMsrReplaced, kMsrIdle, kMsrFrameSteps, kMsrWrapped},
+     "Metropolis Street Racer (USA): game", 0x8C0EE5BCu, kMsrReplaced, kMsrIdle, kMsrFrameSteps, kMsrWrapped,
+     kMsrExtraEntries},
 }};
 
 }  // namespace
