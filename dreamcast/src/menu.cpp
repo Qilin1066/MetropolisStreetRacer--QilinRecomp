@@ -366,19 +366,10 @@ void Menu::take_capture_frame() {
 void Menu::finish_capture() {
     frames_wanted_ = 0;
     std::fflush(nullptr);  // the log, as far as it has got
-    char stamp[32] = "unknown";
-    const std::time_t now = std::time(nullptr);
-    std::tm local{};  // (localtime's own buffer is shared with every other thread)
-#if defined(_WIN32)
-    if (localtime_s(&local, &now) == 0) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &local);
-#else
-    if (localtime_r(&now, &local)) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &local);
-#endif
     const std::filesystem::path dir = folder_ / "captures";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
-    const std::string name = std::string("capture-") + stamp + "-" + std::to_string(ticks);
+    const std::string name = qilin::host::capture_archive_name();
     const std::filesystem::path file = dir / (name + ".tar");
     host::TarWriter tar(file);
     for (size_t i = 0; i < frames_.size(); ++i)
