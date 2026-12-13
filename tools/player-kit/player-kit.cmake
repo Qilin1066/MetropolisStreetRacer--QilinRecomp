@@ -69,6 +69,16 @@ function(qilin_player_kit game)
         DEPENDS ${kit_LIBRARIES} "${kit_dir}/kit.mri"
         COMMENT "Merging ${game}'s player kit" VERBATIM)
     add_custom_target(${game}_kit ALL DEPENDS "${kit_archive}")
+    if(ANDROID)
+        add_library(${game}_android_link_check SHARED ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp)
+        target_include_directories(${game}_android_link_check PRIVATE ${CMAKE_SOURCE_DIR}/recomp/runtime)
+        target_compile_options(${game}_android_link_check PRIVATE ${kit_CXXFLAGS})
+        target_link_libraries(${game}_android_link_check PRIVATE "-Wl,--whole-archive" "${kit_archive}"
+                              "-Wl,--no-whole-archive" android log OpenSLES dl m)
+        target_link_options(${game}_android_link_check PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
+        add_dependencies(${game}_android_link_check ${game}_kit)
+        return()
+    endif()
     string(JOIN " " lifted_text ${kit_CXXFLAGS})
     if(WIN32)
         # The system libraries SDL3 and the runtime need (MinGW names).

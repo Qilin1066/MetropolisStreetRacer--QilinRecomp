@@ -54,6 +54,10 @@
 #include "sound_cpu.hpp"
 #include "system.hpp"
 
+#if defined(__ANDROID__)
+#include <SDL3/SDL_main.h>
+#endif
+
 #if defined(QILIN_IOS)
 // iPadOS and iOS: SDL's own main starts UIKit and calls this file's main
 // (renamed SDL_main) on the main thread (docs/platforms.md, the iPad).
