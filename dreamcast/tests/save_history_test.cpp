@@ -11,6 +11,7 @@
 #include <iterator>
 #include <locale>
 #include <string>
+#include <future>
 #include <thread>
 
 #if defined(_WIN32)
@@ -251,9 +252,9 @@ int main() {
                 if (dreamcast::backup_save(folder, "memory_card_a1.bin", why)) ++backed_up;
             }
         };
-        std::jthread first(worker), second(worker);
-        first.join();
-        second.join();
+        auto first = std::async(std::launch::async, worker);
+        worker();
+        first.get();
         std::locale::global(previous_locale);
         check(backed_up == 16, "all concurrent snapshot requests succeed");
         const auto kept = dreamcast::save_backups(folder);
