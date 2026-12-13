@@ -76,14 +76,14 @@ bool car_placed(float v) {
         if (rt::ld32(kMovedCar + 4 * i) != rt::b32(v)) return false;
     return true;
 }
-void test_frame_rate_moved_car() {
+void test_frame_rate_moved_car(unsigned frame_rate) {
     rt::GuestMemory memory;
     CHECK(memory.ok());
     if (!memory.ok()) return;
     uint8_t* const saved = rt::g_mem;
     rt::g_mem = memory.base();
     msr::restart_frame_rate();
-    dreamcast::game::set_frame_rate(144, 0);
+    dreamcast::game::set_frame_rate(frame_rate, 0);
     rt::st32(0x8C1BB960u, rt::b32(60.0f));
     rt::Context c;
     rt::native_at(0x8C02D0E6u)->fn(c);
@@ -101,7 +101,7 @@ void test_frame_rate_moved_car() {
     rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
     place_car(7.0f);
     rt::native_at(0x8C02D0E6u)->fn(c);
-    CHECK(rt::g_frame_share < 1.0);
+    CHECK(rt::g_frame_share == 30.0f / static_cast<float>(frame_rate));
     rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
     rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
     CHECK(car_placed(7.0f));
@@ -313,7 +313,8 @@ void test_game() {
 #ifdef QILIN_TEST_FRAME_RATE
     msr::install_frame_rate();
     test_frame_rate_restart();
-    test_frame_rate_moved_car();
+    test_frame_rate_moved_car(120);
+    test_frame_rate_moved_car(144);
     test_frame_rate_split_screen_fade();
     test_scenery_interpolation();
 #endif
