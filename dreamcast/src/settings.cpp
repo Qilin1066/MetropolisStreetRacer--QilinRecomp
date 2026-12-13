@@ -226,6 +226,7 @@ void set_original_display(Settings& s, bool original) {
         s.msaa = 1;
         s.frame_rate = kFrameRateOriginal;
         s.texture_packs = false;
+        if (s.scaling == host::Scaling::stretch) s.scaling = host::Scaling::fit;
         s.aspect_w = 4;
         s.aspect_h = 3;
         return;
@@ -240,6 +241,7 @@ void set_original_display(Settings& s, bool original) {
     s.msaa = enhanced->msaa;
     s.frame_rate = enhanced->frame_rate;
     s.texture_packs = enhanced->texture_packs;
+    s.scaling = enhanced->scaling;
     s.aspect_w = enhanced->aspect_w;
     s.aspect_h = enhanced->aspect_h;
 }

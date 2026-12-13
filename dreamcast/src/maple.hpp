@@ -33,5 +33,7 @@ float vibration(unsigned port);
 void start();
 // A vertical blank: runs the table if the bus is set to (MDTSEL).
 void vblank();
+// Writing one to MSHTCL rearms a one-shot hardware trigger.
+void clear_hardware_trigger();
 
 }  // namespace dreamcast::maple

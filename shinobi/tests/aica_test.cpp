@@ -302,7 +302,14 @@ void sound_timers() {
     expect(interrupts == 0, "a masked AICA timer interrupted the main CPU");
     bus_write(mci - 4, 0x40, 1);
     expect(interrupts == 1, "enabling an already pending AICA interrupt did not deliver it");
+    expect(dreamcast::pvr_register(0x005F6904u) == 2u, "an enabled AICA pending bit asserts Holly's line");
+    bus_write(mci - 4, 0, 1);
+    expect(dreamcast::pvr_register(0x005F6904u) == 0u, "masking the AICA timer drops the line");
+    expect_read(mci, 2, 0x1C0);
+    bus_write(mci - 4, 0x40, 1);
+    expect(dreamcast::pvr_register(0x005F6904u) == 2u, "reenabling the pending timer asserts the line again");
     bus_write(mci + 4, 0x40, 1);
+    expect(dreamcast::pvr_register(0x005F6904u) == 0u, "MCIRE acknowledges the external interrupt at its source");
     expect_read(mci, 2, 0x180);
 }
 

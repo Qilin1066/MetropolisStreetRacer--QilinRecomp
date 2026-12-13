@@ -44,20 +44,22 @@ namespace rt = qilin::rt;
 namespace {
 
 constexpr uint32_t kMdstar = 0x005F6C04u, kMdtsel = 0x005F6C10u, kMden = 0x005F6C14u, kMdst = 0x005F6C18u;
+constexpr uint32_t kMsys = 0x005F6C80u, kMmsel = 0x005F6CE8u;
 constexpr unsigned kDmaEnd = 12;  // the system bus's normal event
 
 // Commands and replies.
 enum : uint32_t {
-    kDeviceInfo = 1, kAllInfo = 2, kReset = 3, kShutdown = 4, kInfoReply = 5, kOk = 7, kDataReply = 8, kGetCondition = 9,
+    kDeviceInfo = 1, kAllInfo = 2, kReset = 3, kShutdown = 4, kInfoReply = 5, kAllInfoReply = 6, kOk = 7, kDataReply = 8, kGetCondition = 9,
     kSetCondition = 14,
-    kUnsupported = 0xFE, kUnknownCommand = 0xFD,
+    kUnsupported = 0xFE, kUnknownCommand = 0xFD, kRetry = 0xFC,
 };
 constexpr uint32_t kController = 0x01000000u;  // the function, as the words carry it (big-endian bit 0)
 
 bool g_trace = std::getenv("QILIN_TRACE_MAPLE") != nullptr;
+bool g_hardware_trigger_used = false;
 
 // DMA uses physical addresses in the main RAM window.
-constexpr uint32_t kRamStart = 0x8C000000u, kRamEnd = 0x8D000000u;
+constexpr uint32_t kRamStart = 0x8C000000u, kRamEnd = 0x90000000u;
 
 void check_ram_span(uint32_t a, uint32_t bytes) {
     if ((a & 3u) || a < kRamStart || a >= kRamEnd || bytes > kRamEnd - a)
@@ -72,14 +74,25 @@ uint32_t ram(uint32_t physical) {
 
 uint32_t be(uint32_t v) { return v >> 24 | (v >> 8 & 0xFF00u) | (v << 8 & 0xFF0000u) | v << 24; }
 
+uint32_t wire_word(uint32_t value) { return pvr_register(kMmsel) & 1u ? value : be(value); }
+
+uint32_t canonical_ram(uint32_t address) { return kRamStart | (address & 0x00FFFFFFu); }
+uint32_t read_dma_word(uint32_t address) { return rt::ld32(canonical_ram(address)); }
+void write_dma_word(uint32_t address, uint32_t value) { rt::st32(canonical_ram(address), value); }
+uint32_t read_frame_word(uint32_t address) { return wire_word(read_dma_word(address)); }
+
 // Writes a reply: the header, then `n` data words.
 void reply(uint32_t to, uint32_t command, uint32_t recipient, uint32_t sender, const uint32_t* data, uint32_t n) {
     check_ram_span(to, (n + 1) * 4);
-    rt::st32(to, command | recipient << 8 | sender << 16 | n << 24);
-    for (uint32_t k = 0; k < n; ++k) rt::st32(to + 4 + k * 4, data[k]);
+    write_dma_word(to, wire_word(command | recipient << 8 | sender << 16 | n << 24));
+    for (uint32_t k = 0; k < n; ++k) write_dma_word(to + 4 + k * 4, wire_word(data[k]));
 }
 
-void device_info(uint32_t to, uint32_t recipient, uint32_t sender) {
+// Emulated devices have only the mandatory fixed information. The optional
+// device-specific bytes can be omitted from an All Device Request reply.
+uint32_t info_reply(uint32_t command) { return command == kAllInfo ? kAllInfoReply : kInfoReply; }
+
+void device_info(uint32_t command, uint32_t to, uint32_t recipient, uint32_t sender) {
     uint8_t info[112] = {};
     const uint32_t words[4] = {kController, be(0x000F06FEu), 0, 0};  // the controls: A B X Y Start, d-pad; triggers, stick
     std::memcpy(info, words, 16);
@@ -96,7 +109,7 @@ void device_info(uint32_t to, uint32_t recipient, uint32_t sender) {
     std::memcpy(info + 110, &max, 2);
     uint32_t data[28];
     std::memcpy(data, info, sizeof info);
-    reply(to, kInfoReply, recipient, sender, data, 28);
+    reply(to, info_reply(command), recipient, sender, data, 28);
 }
 
 // ---- the memory card (Sega's Visual Memory): a sub-unit with three
@@ -108,6 +121,7 @@ void device_info(uint32_t to, uint32_t recipient, uint32_t sender) {
 constexpr uint32_t kStorage = 0x02000000u, kScreen = 0x04000000u, kClock = 0x08000000u;
 enum : uint32_t { kMediaInfo = 10, kBlockRead = 11, kBlockWrite = 12, kWriteDone = 13 };
 constexpr uint32_t kBlocks = 256, kBlockBytes = 512, kWriteParts = 4;
+constexpr uint32_t kScreenWidth = 48, kScreenHeight = 32, kScreenWords = kScreenWidth * kScreenHeight / 32;
 constexpr uint32_t kFileError = 0xFB;
 
 std::vector<uint8_t> g_card;
@@ -129,7 +143,6 @@ SaveWriter& g_card_writer = *new SaveWriter("the memory card");  // (never destr
 bool commit_block() {
     auto* destination = g_card.data() + g_pending_write.block * kBlockBytes;
     const auto& data = g_pending_write.data;
-    if (std::equal(data.begin(), data.end(), destination)) return true;
     // The last write failed (logged by the writer): this block is refused, as
     // a card that can't be written refuses it, and the card as the game last
     // had it accepted is tried again.
@@ -139,6 +152,7 @@ bool commit_block() {
                 qilin::utf8_path(g_card_file).c_str());
         return false;
     }
+    if (std::equal(data.begin(), data.end(), destination)) return true;
     std::memcpy(destination, data.data(), data.size());
     g_card_writer.post(g_card.data(), g_card.size());
     return true;
@@ -149,6 +163,17 @@ bool commit_block() {
 // below that (253 down to 241), 200 blocks for files from block 0 (and 31
 // more above them that a Visual Memory game can use).
 constexpr uint16_t kRoot = 255, kFat = 254, kFatBlocks = 1, kDirectory = 253, kDirectoryBlocks = 13, kUserBlocks = 200, kExtraBlocks = 31;
+constexpr uint16_t kDefaultLayout[] = {kBlocks - 1, 0, kRoot, kFat, kFatBlocks, kDirectory, kDirectoryBlocks, 0, kUserBlocks, kExtraBlocks, 0, 0};
+
+bool local_now(std::tm& date) {
+    const std::time_t now = std::time(nullptr);
+    if (now == static_cast<std::time_t>(-1)) return false;
+#if defined(_WIN32)
+    return localtime_s(&date, &now) == 0;
+#else
+    return localtime_r(&now, &date) != nullptr;
+#endif
+}
 
 uint8_t bcd(int v) { return static_cast<uint8_t>((v / 10) << 4 | (v % 10)); }
 
@@ -161,19 +186,13 @@ void format_card() {
     auto put16 = [](uint8_t* p, uint16_t v) { p[0] = static_cast<uint8_t>(v), p[1] = static_cast<uint8_t>(v >> 8); };
     uint8_t* root = g_card.data() + kRoot * kBlockBytes;
     std::memset(root, 0x55, 16);
-    const std::time_t now = std::time(nullptr);
     std::tm t{};
-#if defined(_WIN32)
-    localtime_s(&t, &now);
-#else
-    localtime_r(&now, &t);
-#endif
+    local_now(t);
     const int year = t.tm_year + 1900;
     const uint8_t when[8] = {bcd(year / 100), bcd(year % 100), bcd(t.tm_mon + 1), bcd(t.tm_mday), bcd(t.tm_hour), bcd(t.tm_min), bcd(t.tm_sec),
                              static_cast<uint8_t>((t.tm_wday + 6) % 7)};
     std::memcpy(root + 0x30, when, sizeof when);
-    const uint16_t layout[12] = {kBlocks - 1, 0, kRoot, kFat, kFatBlocks, kDirectory, kDirectoryBlocks, 0, kUserBlocks, kExtraBlocks, 0, 0};
-    for (unsigned k = 0; k < 12; ++k) put16(root + 0x40 + 2 * k, layout[k]);
+    for (unsigned k = 0; k < std::size(kDefaultLayout); ++k) put16(root + 0x40 + 2 * k, kDefaultLayout[k]);
     uint8_t* fat = g_card.data() + kFat * kBlockBytes;
     for (unsigned b = 0; b < kBlocks; ++b) put16(fat + 2 * b, 0xFFFCu);
     for (unsigned b = kDirectory; b > kDirectory - kDirectoryBlocks + 1; --b) put16(fat + 2 * b, static_cast<uint16_t>(b - 1));
@@ -208,7 +227,8 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
     const uint32_t me = recipient;
     load_card();
     switch (command) {
-    case kDeviceInfo: {
+    case kDeviceInfo:
+    case kAllInfo: {
         uint8_t info[112] = {};
         // The functions, and a word for each from the highest: the clock's,
         // the screen's (48 x 32, one bit a pixel), the storage's (one
@@ -223,7 +243,7 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
         std::memcpy(info + 108, &standby, 2), std::memcpy(info + 110, &max, 2);
         uint32_t data[28];
         std::memcpy(data, info, sizeof info);
-        reply(to, kInfoReply, sender, me, data, 28);
+        reply(to, info_reply(command), sender, me, data, 28);
         return;
     }
     case kReset:
@@ -233,7 +253,32 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
         return;
     default: break;
     }
-    const uint32_t function = words >= 1 ? rt::ld32(data_at) : 0;
+    const uint32_t function = words >= 1 ? read_frame_word(data_at) : 0;
+    if (function == kScreen && (command == kMediaInfo || command == kBlockWrite)) {
+        const uint32_t required_words = command == kMediaInfo ? 2u : 2u + kScreenWords;
+        if (words != required_words || read_frame_word(data_at + 4) != 0) {
+            reply(to, kRetry, sender, me, nullptr, 0);
+        } else if (command == kMediaInfo) {
+            const uint32_t data[] = {kScreen, (kScreenWidth - 1) | (kScreenHeight - 1) << 8 | 0x02100000u};
+            reply(to, kDataReply, sender, me, data, 2);
+        } else {
+            // The emulated card has no physical screen to copy the bitmap to.
+            reply(to, kOk, sender, me, nullptr, 0);
+        }
+        return;
+    }
+    if (command == kBlockRead && function == kClock) {
+        std::tm t{};
+        if (words != 2 || read_frame_word(data_at + 4) != 0 || !local_now(t)) {
+            reply(to, kRetry, sender, me, nullptr, 0);
+            return;
+        }
+        const uint32_t date = uint32_t(t.tm_year + 1900) | uint32_t(t.tm_mon + 1) << 16 | uint32_t(t.tm_mday) << 24;
+        const uint32_t time = uint32_t(t.tm_hour) | uint32_t(t.tm_min) << 8 | uint32_t(t.tm_sec) << 16;
+        const uint32_t data[] = {kClock, date, time};
+        reply(to, kDataReply, sender, me, data, 3);
+        return;
+    }
     // The clock's set condition, one word: the buzzer's tone (Metropolis Street Racer sends one
     // once the player's name is confirmed). The port has no buzzer: the card answers that it's done.
     if (command == kSetCondition && function == kClock && words == 2) {
@@ -242,11 +287,11 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
     }
     if (function != kStorage) {
         rt::log("maple: the memory card was sent command %u for function %08X, %u words (the second %08X)", command, function, words,
-                words >= 2 ? rt::ld32(data_at + 4) : 0u);
+                words >= 2 ? read_frame_word(data_at + 4) : 0u);
         throw rt::Stop{rt::Stop::Unsupported, 0, header};
     }
     // The location: [0] the partition, [1] the part of the block, [2] the block, high byte first.
-    const uint32_t location = words >= 2 ? rt::ld32(data_at + 4) : 0;
+    const uint32_t location = words >= 2 ? read_frame_word(data_at + 4) : 0;
     const uint32_t partition = location & 0xFFu, part = (location >> 8) & 0xFFu, block = (location >> 24) | ((location >> 8) & 0xFF00u);
     if (partition != 0) throw rt::Stop{rt::Stop::Unsupported, 0, location};
     switch (command) {
@@ -255,9 +300,13 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
         // (the root block), the FAT's block and its size, the directory's
         // first block and its size, the icon, the save area's first block
         // and its size, the area reserved for a game.
-        const uint16_t f[12] = {kBlocks - 1, 0, kRoot, kFat, kFatBlocks, kDirectory, kDirectoryBlocks, 0, kUserBlocks, kExtraBlocks, 0, 0};
+        const auto& pending = g_pending_write;
+        const uint8_t* root = pending.phases && pending.block == kRoot ? pending.data.data() : g_card.data() + kRoot * kBlockBytes;
         uint32_t data[7] = {kStorage};
-        std::memcpy(data + 1, f, sizeof f);
+        if (std::all_of(root, root + 16, [](uint8_t byte) { return byte == 0x55; }))
+            std::memcpy(data + 1, root + 0x40, sizeof kDefaultLayout);
+        else
+            std::memcpy(data + 1, kDefaultLayout, sizeof kDefaultLayout);
         reply(to, kDataReply, sender, me, data, 7);
         return;
     }
@@ -285,7 +334,7 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
             return;
         }
         for (uint32_t k = 0; k < part_bytes; k += 4) {
-            const uint32_t w = rt::ld32(data_at + 8 + k);
+            const uint32_t w = read_frame_word(data_at + 8 + k);
             std::memcpy(pending.data.data() + part * part_bytes + k, &w, 4);
         }
         pending.phases = std::max(pending.phases, part + 1);
@@ -310,7 +359,7 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
         reply(to, kOk, sender, me, nullptr, 0);
         return;
     }
-    default: throw rt::Stop{rt::Stop::Unsupported, 0, header};
+    default: reply(to, kUnknownCommand, sender, me, nullptr, 0); return;
     }
 }
 
@@ -339,7 +388,8 @@ void jump_pack(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
     const uint32_t command = header & 0xFFu, recipient = (header >> 8) & 0xFFu, sender = (header >> 16) & 0xFFu, words = header >> 24;
     const uint32_t me = recipient;
     switch (command) {
-    case kDeviceInfo: {
+    case kDeviceInfo:
+    case kAllInfo: {
         uint8_t info[112] = {};
         const uint32_t ids[4] = {kVibration, 0x00000101u, 0, 0};  // one source, one at a time
         std::memcpy(info, ids, 16);
@@ -351,7 +401,7 @@ void jump_pack(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
         std::memcpy(info + 108, &standby, 2), std::memcpy(info + 110, &max, 2);
         uint32_t data[28];
         std::memcpy(data, info, sizeof info);
-        reply(to, kInfoReply, sender, me, data, 28);
+        reply(to, info_reply(command), sender, me, data, 28);
         return;
     }
     case kReset:
@@ -360,17 +410,23 @@ void jump_pack(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
         reply(to, kOk, sender, me, nullptr, 0);
         return;
     case kSetCondition: {
-        if (words != 2 || rt::ld32(data_at) != kVibration) throw rt::Stop{rt::Stop::Unsupported, 0, header};
-        const uint32_t w = rt::ld32(data_at + 4);
+        if (words != 2 || read_frame_word(data_at) != kVibration) {
+            reply(to, kUnsupported, sender, me, nullptr, 0);
+            return;
+        }
+        const uint32_t w = read_frame_word(data_at + 4);
         const uint32_t source = (w >> 4) & 0xFu, power = std::max((w >> 12) & 7u, (w >> 8) & 7u);
-        if (source != 1) throw rt::Stop{rt::Stop::Unsupported, 0, w};
+        if (source != 1) {
+            reply(to, kRetry, sender, me, nullptr, 0);
+            return;
+        }
         if (g_trace) std::fprintf(stderr, "maple: port %u vibration %08X: power %u\n", port, w, power);
         g_packs[port].power.store(static_cast<uint8_t>(power));
         g_packs[port].until.store(guest_ns() + kVibrationHold);
         reply(to, kOk, sender, me, nullptr, 0);
         return;
     }
-    default: throw rt::Stop{rt::Stop::Unsupported, 0, header};
+    default: reply(to, kUnknownCommand, sender, me, nullptr, 0); return;
     }
 }
 
@@ -393,14 +449,15 @@ void frame(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
         return;
     }
     if (!in.connected || (recipient & 0x3Fu) != 0x20u) {
-        rt::st32(to, 0xFFFFFFFFu);
+        write_dma_word(to, 0xFFFFFFFFu);
         return;
     }
     const uint32_t me = recipient | (card ? 0x01u : 0u) | 0x02u;  // the reply's sender: the main unit, with its sub-units' bits
     switch (command) {
-    case kDeviceInfo: device_info(to, sender, me); return;
+    case kDeviceInfo:
+    case kAllInfo: device_info(command, to, sender, me); return;
     case kGetCondition: {
-        if ((header >> 24) != 1 || rt::ld32(data_at) != kController) {
+        if ((header >> 24) != 1 || read_frame_word(data_at) != kController) {
             reply(to, kUnsupported, sender, me, nullptr, 0);
             return;
         }
@@ -413,7 +470,7 @@ void frame(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
     case kReset:
     case kShutdown:
     case kSetCondition: reply(to, kOk, sender, me, nullptr, 0); return;  // a controller has nothing to set
-    default: throw rt::Stop{rt::Stop::Unsupported, 0, header};
+    default: reply(to, kUnknownCommand, sender, me, nullptr, 0); return;
     }
 }
 
@@ -427,16 +484,16 @@ void run() {
     uint32_t at = ram(pvr_register(kMdstar));
     for (size_t n = 0; n < requests.size(); ++n) {
         check_ram_span(at, 4);
-        const uint32_t control = rt::ld32(at);
+        const uint32_t control = read_dma_word(at);
         const uint32_t length = control & 0xFFu, pattern = (control >> 8) & 7u, port = (control >> 16) & 3u;
         if (pattern == 0) {
             const uint32_t bytes = 12 + length * 4;
             check_ram_span(at, bytes);
-            const uint32_t to = ram(rt::ld32(at + 4)), header = rt::ld32(at + 8);
+            const uint32_t to = ram(read_dma_word(at + 4) & ~31u), header = read_frame_word(at + 8);
             if ((header >> 24) != length) throw rt::Stop{rt::Stop::Unsupported, 0, control};
             requests[count++] = {port, header, at + 12, to};
             at += bytes;
-        } else if (pattern == 7) {
+        } else if (pattern == 3 || pattern == 7) {  // bus reset or NOP: neither has a frame payload
             at += 4;
         } else {
             throw rt::Stop{rt::Stop::Unsupported, 0, control};
@@ -465,7 +522,15 @@ float vibration(unsigned port) {
 }
 
 void vblank() {
-    if (pvr_register(kMdtsel) & 1u) run();
+    if (!(pvr_register(kMdtsel) & 1u)) {
+        clear_hardware_trigger();
+        return;
+    }
+    if (!(pvr_register(kMden) & 1u) || g_hardware_trigger_used) return;
+    run();
+    if (pvr_register(kMsys) & (1u << 12)) g_hardware_trigger_used = true;
 }
+
+void clear_hardware_trigger() { g_hardware_trigger_used = false; }
 
 }  // namespace dreamcast::maple

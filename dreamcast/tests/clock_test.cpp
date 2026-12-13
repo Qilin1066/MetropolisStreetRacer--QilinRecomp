@@ -2,16 +2,48 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <thread>
 #include <vector>
+#include "bus.hpp"
 #include "clock.hpp"
+#include "game.hpp"
+#include "guest.hpp"
 #include "interrupt_clock.hpp"
+#include "sh4.hpp"
 
 namespace {
 dreamcast::InterruptClock* deadline_clock = nullptr;
 std::atomic<unsigned> notifications{0};
+constexpr uint32_t kTmu = 0xFFD80000u, kIpra = 0xFFD00004u;
+qilin::rt::Device timer_device{}, dmac_device{}, timer_area7{}, dmac_area7{};
+uint32_t ipra = 0;
+bool disable_timer0 = false;
+std::vector<uint32_t> timer_events;
 }
+
+namespace qilin::rt {
+void map(const Device& device) {
+    if (device.lo == kTmu) timer_device = device;
+    if (device.lo == 0xFFA00000u) dmac_device = device;
+    if (device.lo == 0x1FD80000u) timer_area7 = device;
+    if (device.lo == 0x1FA00000u) dmac_area7 = device;
+}
+uint32_t bus_read(uint32_t address, unsigned size) {
+    if (address != kIpra || size != 2) std::abort();
+    return ipra;
+}
+void request_irq_poll() {}
+}  // namespace qilin::rt
+
+namespace dreamcast::game {
+void timer_interrupt(qilin::rt::Context&, uint32_t event) {
+    timer_events.push_back(event);
+    timer_device.write(kTmu + 0x10u + ((event - 0x400u) / 0x20u) * 12u, 0x24u, 2);
+    if (disable_timer0 && event == 0x420u) ipra &= ~0xF000u;
+}
+}  // namespace dreamcast::game
 
 int main() {
     using namespace std::chrono_literals;
@@ -50,6 +82,86 @@ int main() {
     for (auto& thread : threads) thread.join();
     dreamcast::pause_guest_time(false);
     check(dreamcast::guest_ns() >= frozen, "concurrent pauses do not underflow");
+
+    dreamcast::map_sh4_peripherals();
+    constexpr uint32_t sar2 = 0xFFA00020u, count2 = 0xFFA00028u, control2 = 0xFFA0002Cu, operation = 0xFFA00040u;
+    dmac_device.write(operation, 0x8207u, 4);
+    check(dmac_device.read(operation, 4) == 0x8201u, "DMAC: the guest cannot set DMAOR error status flags");
+    dmac_device.write(sar2, 0x0C010000u, 4);
+    dmac_device.write(count2, 0xAB000002u, 4);
+    dmac_device.write(control2, 0x12C3u, 4);
+    check(dreamcast::dma_channel2().dmatcr == 2u, "DMAC: upper bits of the transfer count are discarded");
+    check(dreamcast::dma_channel2().chcr == 0x12C1u, "DMAC: the guest cannot set TE");
+    dreamcast::end_dma_channel2(64);
+    dmac_device.write(control2, 0x12C0u, 4);
+    check(dmac_device.read(sar2, 4) == 0x0C010040u && dmac_device.read(count2, 4) == 0,
+          "DMAC: channel 2 advances its source and drains its count");
+    check(dmac_device.read(control2, 4) == 0x12C2u, "DMAC: TE stays set if written to before being read");
+    dmac_device.write(control2, 0x12C2u, 4);
+    check(dmac_device.read(control2, 4) == 0x12C2u, "DMAC: writing one retains TE after reading it");
+    dmac_device.write(control2, 0x12C0u, 4);
+    check(dmac_device.read(control2, 4) == 0x12C0u, "DMAC: reading TE and writing zero acknowledges completion");
+    dmac_device.write(control2, 0x22C1u, 4);
+    dreamcast::end_dma_channel2(64);
+    check(dmac_device.read(sar2, 4) == 0x0C010000u, "DMAC: decrement mode moves SAR2 backwards");
+    dmac_device.write(control2, 0x02C1u, 4);
+    dreamcast::end_dma_channel2(64);
+    check(dmac_device.read(sar2, 4) == 0x0C010000u, "DMAC: fixed mode preserves SAR2");
+    check(dmac_area7.read != nullptr && timer_area7.write != nullptr, "Area 7 maps both control blocks");
+    if (dmac_area7.read && timer_area7.write) {
+        check(dmac_area7.read(0x1FA00020u, 4) == dmac_device.read(sar2, 4), "Area 7 reads the same DMA register as P4");
+        timer_area7.write(0x1FD80008u, 17, 4);
+        check(timer_device.read(kTmu + 8, 4) == 17, "Area 7 writes the same timer register as P4");
+        timer_device.write(kTmu + 8, UINT32_MAX, 4);
+    }
+    timer_device.write(kTmu, 0xFFu, 1);
+    check(timer_device.read(kTmu, 1) == 1u, "TOCR reads only its TCOE bit");
+    timer_device.write(kTmu, 0xFEu, 1);
+    check(timer_device.read(kTmu, 1) == 0u, "TOCR clears TCOE without retaining reserved bits");
+    timer_device.write(kTmu + 0x10u, 0xFEDCu, 2);
+    check(timer_device.read(kTmu + 0x10u, 2) == 0x1Cu, "TCR0 ignores channel 2 capture bits and other reserved bits");
+    bool rejected = false;
+    try { timer_device.write(kTmu + 0x10u, 0, 4); }
+    catch (const qilin::rt::Stop&) { rejected = true; }
+    check(rejected && timer_device.read(kTmu + 0x10u, 2) == 0x1Cu, "Incorrect timer access width leaves the register unchanged");
+    timer_device.write(kTmu + 0x28u, 0x0244u, 2);
+    timer_device.write(kTmu + 0x2Cu, 0xFFFFFFFFu, 4);
+    check(timer_device.read(kTmu + 0x28u, 2) == 0x44u && timer_device.read(kTmu + 0x2Cu, 4) == 0,
+          "TMU2 accepts capture control while the unwired, read-only capture register remains unchanged");
+    for (uint32_t selector : {6u, 7u}) {
+        timer_device.write(kTmu + 4, 0, 1);
+        timer_device.write(kTmu + 0x24u, 5, 4);
+        timer_device.write(kTmu + 0x28u, 0x20u | selector, 2);
+        timer_device.write(kTmu + 4, 4, 1);
+        std::this_thread::sleep_for(2ms);
+        ipra = 0x00F0u;
+        qilin::rt::Context context{};
+        uint64_t due = dreamcast::InterruptClock::no_deadline;
+        dreamcast::timer_interrupts(context, due);
+        check(due == dreamcast::InterruptClock::no_deadline && timer_device.read(kTmu + 0x24u, 4) == 5,
+              "An unwired clock leaves its counter stopped and schedules no interrupt");
+    }
+    timer_device.write(kTmu + 4u, 0, 1);
+    const auto dispatch_timers = [] {
+        timer_events.clear();
+        ipra = 0x2700u;  // Timer 1 at priority 7, Timer 0 at priority 2.
+        timer_device.write(kTmu + 4, 0, 1);
+        for (const uint32_t offset : {0u, 12u}) {
+            timer_device.write(kTmu + 0x0Cu + offset, 0, 4);
+            timer_device.write(kTmu + 0x10u + offset, 0x24u, 2);
+        }
+        timer_device.write(kTmu + 4, 3, 1);
+        std::this_thread::sleep_for(2ms);
+        qilin::rt::Context context{};
+        context.sr = 0;
+        uint64_t next_deadline = dreamcast::InterruptClock::no_deadline;
+        dreamcast::timer_interrupts(context, next_deadline);
+    };
+    dispatch_timers();
+    check(timer_events == std::vector<uint32_t>{0x420u, 0x400u}, "TMU dispatches the higher-priority timer first");
+    disable_timer0 = true;
+    dispatch_timers();
+    check(timer_events == std::vector<uint32_t>{0x420u}, "TMU honors a priority change made by the first handler");
 
     constexpr uint64_t day = 86400ull * 1'000'000'000ull;
     check(dreamcast::samples_at(6 * day, 44100) == 6ull * 86400 * 44100, "six-day audio clock");

@@ -28,9 +28,19 @@ uint32_t timer0_count();
 // control register and the controller's operation register.
 struct Dma2 {
     uint32_t sar, dmatcr, chcr, dmaor;
+
+    enum SourceMode { fixed, increment, decrement, reserved };
+    SourceMode source_mode() const { return static_cast<SourceMode>((chcr >> 12) & 3u); }
+    uint32_t source_at(uint32_t offset) const {
+        switch (source_mode()) {
+        case increment: return sar + offset;
+        case decrement: return sar - offset;
+        default: return sar;
+        }
+    }
 };
 Dma2 dma_channel2();
-// Channel 2 has moved `bytes`: SAR2 advanced, DMATCR2 zero, CHCR2.TE set.
+// Channel 2 has moved the given bytes. Update SAR2, drain DMATCR2 and set CHCR2.TE.
 void end_dma_channel2(uint32_t bytes);
 
 }  // namespace dreamcast

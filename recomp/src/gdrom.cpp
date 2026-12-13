@@ -416,6 +416,25 @@ struct Record {
     bool directory = false;
 };
 
+// Extended attributes occupy the first blocks of an extent. File data
+// starts after them, and the record's data length excludes those blocks.
+struct FileExtent {
+    uint32_t sector, size;
+};
+
+std::expected<FileExtent, std::string> file_extent(const uint8_t* record) {
+    const uint32_t start = read_le32(record + 2), size = read_le32(record + 10);
+    if (start != std::byteswap(read_le32(record + 6)) || size != std::byteswap(read_le32(record + 14)))
+        return fail("ISO 9660: directory record has inconsistent endian copies of its extent");
+    const uint64_t sector = uint64_t{start} + record[1];
+    if (sector > UINT32_MAX) return fail("ISO 9660: extended attributes run past the sector address space");
+    return FileExtent{static_cast<uint32_t>(sector), size};
+}
+
+uint32_t file_sector_count(const GdFile& file) {
+    return static_cast<uint32_t>((uint64_t{file.size} + kSectorData - 1) / kSectorData);
+}
+
 // Names are ISO 9660 d-characters plus what Dreamcast discs use in practice.
 // Anything else (a path separator above all) is refused: names become paths
 // on the host when the disc is extracted.
@@ -468,8 +487,10 @@ std::expected<void, std::string> walk(const GdRom& disc, uint32_t sector, uint32
         pos += length;
         if (name_length == 1 && (r[33] == 0 || r[33] == 1)) continue;  // "." and ".."
         Record rec;
-        rec.sector = read_le32(r + 2);
-        rec.size = read_le32(r + 10);
+        const auto extent = file_extent(r);
+        if (!extent) return std::unexpected(extent.error());
+        rec.sector = extent->sector;
+        rec.size = extent->size;
         rec.directory = r[25] & 2;
         if (r[25] & 0x80) return fail("ISO 9660: a file in \"" + prefix + "\" has more than one extent");
         if (r[26] || r[27]) return fail("ISO 9660: an interleaved file in \"" + prefix + "\"");
@@ -477,9 +498,6 @@ std::expected<void, std::string> walk(const GdRom& disc, uint32_t sector, uint32
         if (const size_t semi = rec.name.find(';'); semi != std::string::npos) rec.name.resize(semi);
         if (!rec.directory && rec.name.ends_with('.')) rec.name.pop_back();
         if (!safe_name(rec.name)) return fail("ISO 9660: a name in \"" + prefix + "\" isn't usable as a file name");
-        // An extended attribute record takes the extent's first blocks: the data would start
-        // after them, not where the reader takes it from (no Dreamcast disc has one).
-        if (r[1]) return fail("ISO 9660: " + prefix + rec.name + " has an extended attribute record");
         std::string folded = rec.name;
         for (char& c : folded)
             if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
@@ -742,19 +760,30 @@ std::expected<std::vector<uint8_t>, std::string> GdRom::system_area() const {
 }
 
 std::expected<std::vector<GdFile>, std::string> GdRom::files() const {
-    std::vector<uint8_t> pvd(kSectorData);
-    if (auto ok = read(kHighDensityStart + kIsoFirstDescriptor, 1, pvd); !ok) return std::unexpected(ok.error());
-    if (pvd[0] != 1 || std::memcmp(pvd.data() + 1, "CD001", 5) != 0)
-        return fail("ISO 9660: no primary volume descriptor at sector " +
-                    std::to_string(kHighDensityStart + kIsoFirstDescriptor));
-    if (read_le16(pvd.data() + 128) != kSectorData) return fail("ISO 9660: logical blocks aren't 2048 bytes");
+    std::array<uint8_t, kSectorData> pvd;
+    // A boot record or another descriptor may precede the primary one.
+    for (uint32_t sector = kHighDensityStart + kIsoFirstDescriptor;; ++sector) {
+        if (auto ok = read(sector, 1, pvd); !ok) return std::unexpected(ok.error());
+        if (std::memcmp(pvd.data() + 1, "CD001", 5) != 0)
+            return fail("ISO 9660: invalid volume descriptor at sector " + std::to_string(sector));
+        if (pvd[0] == 1) break;
+        if (pvd[0] == 255) return fail("ISO 9660: the volume descriptor set has no primary descriptor");
+    }
+    if (pvd[6] != 1) return fail("ISO 9660: unsupported primary volume descriptor version");
+    if (read_le16(pvd.data() + 128) != kSectorData || std::byteswap(read_le16(pvd.data() + 130)) != kSectorData)
+        return fail("ISO 9660: logical block size must be 2048 in both endian copies");
     const uint8_t* root = pvd.data() + 156;
     if (root[0] < 34 || !(root[25] & 2)) return fail("ISO 9660: malformed root directory record");
-    if (root[1]) return fail("ISO 9660: the root directory has an extended attribute record");
+    const auto extent = file_extent(root);
+    if (!extent) return std::unexpected(extent.error());
     std::vector<GdFile> out;
     std::set<uint32_t> visited;
-    if (auto ok = walk(*this, read_le32(root + 2), read_le32(root + 10), "", 1, out, visited); !ok)
+    if (auto ok = walk(*this, extent->sector, extent->size, "", 1, out, visited); !ok)
         return std::unexpected(ok.error());
+    for (const auto& file : out) {
+        if (auto range = check_range(*this, file.sector, file_sector_count(file), true); !range)
+            return fail(range.error() + " (" + file.path + ")");
+    }
     std::ranges::sort(out, {}, &GdFile::path);
     for (size_t i = 1; i < out.size(); ++i)
         if (out[i].path == out[i - 1].path) return fail("ISO 9660: two files are named " + out[i].path);
@@ -762,7 +791,7 @@ std::expected<std::vector<GdFile>, std::string> GdRom::files() const {
 }
 
 std::expected<std::vector<uint8_t>, std::string> GdRom::read_file(const GdFile& file) const {
-    const auto sectors = static_cast<uint32_t>((uint64_t(file.size) + kSectorData - 1) / kSectorData);
+    const auto sectors = file_sector_count(file);
     if (auto range = check_range(*this, file.sector, sectors, true); !range)
         return fail(range.error() + " (" + file.path + ")");
     std::vector<uint8_t> data(size_t(sectors) * kSectorData);

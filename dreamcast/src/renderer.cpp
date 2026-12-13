@@ -17,7 +17,6 @@
 #include <cstring>
 #include <chrono>
 #include <deque>
-#include <fstream>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -907,13 +906,15 @@ struct Renderer::Impl {
                        h = std::max(aspect::extent(double(height) * scale, max_h), t.scale == scale ? t.colour.height : 0u);
         if (!t.colour.image || t.colour.width != w || t.colour.height != h || t.scale != scale) {
             const Image replacement = Image::create(gpu, w, h, kColourFormat,
-                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                 (sorting ? VkImageUsageFlags(VK_IMAGE_USAGE_STORAGE_BIT) : VkImageUsageFlags(0)));
+            // Keep the previous picture available when only its height grew.
+            if (t.colour.width != w || t.scale != scale) t.revision = 0;
             retired_target = t.colour;
             t.colour = replacement;
             t.scale = scale;
             ++remade;
-            t.revision = 0;
         }
         // The shared attachments: as large as the largest frame buffer, with
         // the samples asked for (set_msaa destroys them when that changes).
@@ -1026,15 +1027,19 @@ struct Renderer::Impl {
     // The pipeline cache from `file`, if this device and driver wrote it and
     // it is whole (merged into the one in use), and the saver started.
     size_t keep_pipelines(const std::filesystem::path& file) {
+        const std::lock_guard writing(file_mutex);
         cache_file = file;
-        if (file.empty()) return 0;
-        std::vector<uint8_t> bytes;
-        if (std::ifstream in{file, std::ios::binary}) bytes.assign(std::istreambuf_iterator<char>(in), {});
+        if (file.empty()) {
+            const std::lock_guard lock(save_mutex);
+            save_wanted = false;
+            return 0;
+        }
+        std::string bytes;
         size_t given = 0;
-        if (bytes.size() > sizeof(CacheHeader)) {
+        if (qilin::host::read_file(file, bytes) && bytes.size() > sizeof(CacheHeader)) {
             CacheHeader h;
             std::memcpy(&h, bytes.data(), sizeof h);
-            const uint8_t* data = bytes.data() + sizeof h;
+            const auto* data = reinterpret_cast<const uint8_t*>(bytes.data()) + sizeof h;
             const size_t size = bytes.size() - sizeof h;
             const CacheHeader want = cache_header(gpu.properties, data, size);
             if (std::memcmp(&h, &want, sizeof h) == 0) {
@@ -1287,6 +1292,7 @@ struct Renderer::Impl {
     // The texture a polygon names, decoded again if video memory or its
     // palette changed since it last was.
     Texture& texture_for(const Source& src, uint32_t tsp, uint32_t tcw) {
+        tcw &= ~texture::kMirroredAddressBit;
         texture::Params p;
         p.tcw = tcw, p.width = u_size(tsp), p.height = v_size(tsp);
         p.stride = texture::stride_select(tcw) ? src.stride : 0;
@@ -1321,16 +1327,19 @@ struct Renderer::Impl {
         const uint32_t levels = texture::levels(p);
         const PackImage* replacement = nullptr;
         std::filesystem::path dump_file;
+        uint64_t hash = 0;
         t.pack = 0;
         t.pack_retry = false;
         if (!pack_files.empty() || pack_dump_enabled) {  // hashed only when there's something to match or dump
             const uint32_t shape[] = {tcw >> 21, tsp & 0x3Fu, p.stride, uint32_t(palette_hash), uint32_t(palette_hash >> 32)};
-            const uint64_t hash = hash_words(shape, 5, hash_bytes(raw.data(), raw.size(), 0xCBF29CE484222325ull));
-            if (pack_dump_enabled && dumped.insert(hash).second) {
+            hash = hash_words(shape, 5, hash_bytes(raw.data(), raw.size(), 0xCBF29CE484222325ull));
+            if (pack_dump_enabled && !dumped.contains(hash)) {
                 dump_file = pack_dump / pack_name(p.width, p.height, hash);
                 std::error_code ec;
-                if (std::filesystem::exists(dump_file, ec)) dump_file.clear();
-                ++stats.dumped;
+                if (std::filesystem::is_regular_file(dump_file, ec)) {
+                    dumped.insert(hash);
+                    dump_file.clear();
+                }
             }
             if (const auto it = pack_files.find(hash); it != pack_files.end()) {
                 t.pack = hash;
@@ -1361,8 +1370,12 @@ struct Renderer::Impl {
             }
             if (!dump_file.empty()) {
                 std::string error;
-                if (!qilin::host::save_png(dump_file, p.width, p.height, decoded, error))
+                if (qilin::host::save_png(dump_file, p.width, p.height, decoded, error)) {
+                    dumped.insert(hash);
+                    ++stats.dumped;
+                } else {
                     std::fprintf(stderr, "texture pack: cannot dump %s: %s\n", qilin::utf8_path(dump_file).c_str(), error.c_str());
+                }
             }
         }
         const uint32_t width = replacement ? replacement->width : p.width;
@@ -1421,10 +1434,12 @@ struct Renderer::Impl {
             }
         }
         if (!load.empty() && std::filesystem::is_directory(load, ec)) {
-            for (auto it = std::filesystem::recursive_directory_iterator(load, ec); !ec && it != std::filesystem::recursive_directory_iterator();
+            for (auto it = std::filesystem::recursive_directory_iterator(load, std::filesystem::directory_options::skip_permission_denied, ec);
+                 !ec && it != std::filesystem::recursive_directory_iterator();
                  it.increment(ec)) {
                 uint64_t hash = 0;
-                if (!it->is_regular_file(ec) || !pack_hash(qilin::utf8_path(it->path().filename()), hash)) continue;
+                std::error_code entry_error;
+                if (!it->is_regular_file(entry_error) || !pack_hash(qilin::utf8_path(it->path().filename()), hash)) continue;
                 const auto [at, added] = pack_files.emplace(hash, it->path());
                 if (!added) {
                     if (it->path() < at->second) at->second = it->path();
@@ -2125,8 +2140,24 @@ struct Renderer::Impl {
             vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, timestamps, 0);
         }
         record_uploads();
-        qilin::host::transition(cmd, colour.image, t.revision ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-                                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VkImageLayout colour_layout = t.revision ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+        if (t.revision && retired_target.image) {
+            // Backfill the taller image before the clipped draw. New rows outside
+            // the clip start black and old rows outside it retain their pixels.
+            colour_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            qilin::host::transition(cmd, colour.image, VK_IMAGE_LAYOUT_UNDEFINED, colour_layout);
+            const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+            const VkImageSubresourceRange colour_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(cmd, colour.image, colour_layout, &black, 1, &colour_range);
+            memory_barrier(VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            VkImageCopy copy{};
+            copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.extent = {retired_target.width, retired_target.height, 1};
+            vkCmdCopyImage(cmd, retired_target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           colour.image, colour_layout, 1, &copy);
+        }
+        qilin::host::transition(cmd, colour.image, colour_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const bool msaa = samples > 1;
         if (msaa) qilin::host::transition(cmd, multisampled.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         qilin::host::transition(cmd, depth.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,

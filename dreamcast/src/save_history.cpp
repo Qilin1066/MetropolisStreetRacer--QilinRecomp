@@ -124,15 +124,19 @@ void SaveWriter::post(const uint8_t* data, size_t n) {
     {
         const std::lock_guard lock(m_);
         next_.assign(data, data + n);
-        pending_ = true;
         if (!started_) {
-            started_ = true;
-            {
-                const std::lock_guard all(g_writers_m);
-                g_writers.push_back(this);
+            const std::lock_guard all(g_writers_m);
+            g_writers.push_back(this);
+            try {
+                std::thread([this] { run(); }).detach();  // runs until the process ends
+            } catch (...) {
+                // No worker can drain a registered writer if thread creation fails.
+                g_writers.pop_back();
+                throw;
             }
-            std::thread([this] { run(); }).detach();  // (it runs until the process ends)
+            started_ = true;
         }
+        pending_ = true;
     }
     wake_.notify_one();
 }
@@ -180,7 +184,9 @@ void finish_saves() {
     for (SaveWriter* w : writers) w->finish();
 }
 
-bool backup_save(const fs::path& folder, const std::string& name, std::string& error) {
+namespace {
+
+bool snapshot_save(const fs::path& folder, const std::string& name, fs::path& destination, std::string& error) {
     if (!label_of(name)) return fail(error, "not a save this program keeps");
     const fs::path file = folder / name;
     std::error_code ec;
@@ -197,7 +203,6 @@ bool backup_save(const fs::path& folder, const std::string& name, std::string& e
     fs::create_directories(dir, ec);
     if (ec) return fail(error, "cannot make the saves' history", ec);
     const auto ticks = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    fs::path destination;
     for (unsigned sequence = 0;; ++sequence) {
         std::ostringstream n;
         n << std::setw(20) << std::setfill('0') << ticks << '-' << std::setw(6) << sequence << ".bak";
@@ -215,6 +220,12 @@ bool backup_save(const fs::path& folder, const std::string& name, std::string& e
         fs::remove(temporary, ec);
         return fail(error, "cannot keep the save's copy", reason);
     }
+    error.clear();
+    return true;
+}
+
+bool retain_backups(const fs::path& folder, const fs::path& dir, std::string& error) {
+    std::error_code ec;
     std::vector<fs::path> copies;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         std::string backup_name, why;
@@ -228,6 +239,14 @@ bool backup_save(const fs::path& folder, const std::string& name, std::string& e
     }
     error.clear();
     return true;
+}
+
+}  // namespace
+
+bool backup_save(const fs::path& folder, const std::string& name, std::string& error) {
+    fs::path snapshot;
+    return snapshot_save(folder, name, snapshot, error) &&
+           (snapshot.empty() || retain_backups(folder, snapshot.parent_path(), error));
 }
 
 std::vector<SaveBackup> save_backups(const fs::path& folder) {
@@ -278,13 +297,14 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
     const fs::path backup = folder / kHistory / qilin::native_path(relative);
     std::string name;
     if (!backup_path(folder, backup, name, error)) return false;
-    // The copy is staged before the present save is kept: keeping it may
-    // remove the oldest copy, which may be the one asked for.
+    // Delay retention until replacement succeeds. The requested snapshot
+    // must remain available for a retry if the current save is locked.
     const fs::path target = folder / name;
     fs::path temporary = target;
     temporary += ".restore.tmp";
     if (!copy_flushed(backup, temporary, error)) return false;
-    if (!backup_save(folder, name, error)) {
+    fs::path snapshot;
+    if (!snapshot_save(folder, name, snapshot, error)) {
         fs::remove(temporary, ec);
         return false;
     }
@@ -292,12 +312,16 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
     if (ec) {
         const auto reason = ec;
         fs::remove(temporary, ec);
+        if (!snapshot.empty()) fs::remove(snapshot, ec);
         return fail(error, "cannot restore " + qilin::utf8_path(target), reason);
     }
     fs::remove(request, ec);
     if (ec) return fail(error, "the save was restored, but the request couldn't be removed", ec);
     qilin::rt::log("saves: %s restored from %s", name.c_str(), relative.c_str());
-    error.clear();
+    if (!snapshot.empty() && !retain_backups(folder, snapshot.parent_path(), error)) {
+        error = "the save was restored, but " + error;
+        return false;
+    }
     return true;
 }
 

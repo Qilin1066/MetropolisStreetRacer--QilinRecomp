@@ -10,6 +10,13 @@
 #include <iterator>
 #include <string>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include "save_history.hpp"
 #include "system.hpp"
 
@@ -82,6 +89,19 @@ int main() {
 
     // A restore of the oldest kept: at the next start, the present save kept first.
     check(dreamcast::request_save_restore(dir, list[4].file, error) && fs::exists(dir / "restore-save.txt"), "a restore asked for");
+#if defined(_WIN32)
+    const HANDLE locked = CreateFileW(card.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    check(locked != INVALID_HANDLE_VALUE, "restore retry: temporarily deny replacing the current save");
+    if (locked != INVALID_HANDLE_VALUE) {
+        check(!dreamcast::apply_save_restore(dir, error) && error.starts_with("cannot restore "),
+              "restore retry: replacing the current save is refused while it is locked");
+        CloseHandle(locked);
+    }
+    check(fs::exists(dir / "restore-save.txt") && read(card) == image("save 7") &&
+              read(list[4].file) == image("save 2") && dreamcast::save_backups(dir).size() == 5,
+          "restore retry: request, current save and all five snapshots remain");
+#endif
     check(dreamcast::apply_save_restore(dir, error) && read(card) == image("save 2"), "the copy restored at the start");
     check(!fs::exists(dir / "restore-save.txt"), "the request done and removed");
     list = dreamcast::save_backups(dir);

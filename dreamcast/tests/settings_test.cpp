@@ -74,12 +74,15 @@ int main() {
         tc::Settings display;
         display.scale = 3;
         display.anisotropy = 8;
+        display.scaling = qilin::host::Scaling::stretch;
         const std::string saved = tc::settings_text(display);
         tc::set_original_display(display, true);
         check(display.scale == 1 && display.anisotropy == 1, "Original uses native resolution and filtering");
+        check(display.scaling == qilin::host::Scaling::fit, "Original preserves the picture's aspect ratio");
         check(tc::settings_text(display) == saved, "Original does not change the saved picture settings");
         tc::set_original_display(display, false);
         check(display.scale == 3 && display.anisotropy == 8, "leaving Original restores the enhanced settings");
+        check(display.scaling == qilin::host::Scaling::stretch, "leaving Original restores window fill");
     }
     using tc::Binding;
     namespace host = qilin::host;

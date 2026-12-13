@@ -1,7 +1,124 @@
 #include "gdrom.hpp"
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+unsigned check_iso(const std::filesystem::path& root) {
+    constexpr size_t block = qilin::kSectorData;
+    constexpr uint32_t base = qilin::kHighDensityStart;
+    std::vector<uint8_t> cooked(32 * block);
+    auto sector = [&](size_t index) { return cooked.data() + index * block; };
+    auto descriptor = [&](size_t index, uint8_t kind) {
+        auto* p = sector(index);
+        p[0] = kind;
+        std::memcpy(p + 1, "CD001", 5);
+        p[6] = 1;
+        return p;
+    };
+    auto record = [](uint8_t* p, std::string_view name, uint32_t extent, uint32_t length,
+                     bool directory, uint8_t attributes) {
+        p[0] = static_cast<uint8_t>((34 + name.size()) & ~size_t{1});
+        p[1] = attributes;
+        for (unsigned i = 0; i < 4; ++i) {
+            p[2 + i] = p[9 - i] = static_cast<uint8_t>(extent >> (8u * i));
+            p[10 + i] = p[17 - i] = static_cast<uint8_t>(length >> (8u * i));
+        }
+        p[25] = directory ? 2 : 0;
+        p[28] = p[31] = 1;
+        p[32] = static_cast<uint8_t>(name.size());
+        std::memcpy(p + 33, name.data(), name.size());
+    };
+    descriptor(16, 0);
+    auto* pvd = descriptor(17, 1);
+    pvd[129] = pvd[130] = 8;
+    descriptor(18, 255);
+    record(pvd + 156, std::string_view("\0", 1), base + 20, block, true, 1);
+    record(sector(21), "DATA.BIN;1", base + 22, 3, false, 1);
+    std::memcpy(sector(23), "GD!", 3);
+
+    const auto path = root / "filesystem.gdi";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << "3\n1 0 4 2352 one.bin 0\n2 1 0 2352 two.bin 0\n3 45000 4 2048 filesystem.bin 0\n";
+    }
+    auto index = [&]() -> std::expected<std::vector<qilin::GdFile>, std::string> {
+        {
+            std::ofstream out(root / "filesystem.bin", std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(cooked.data()), static_cast<std::streamsize>(cooked.size()));
+            if (!out) return std::unexpected("cannot write synthetic disc");
+        }
+        auto disc = qilin::GdRom::open(path);
+        if (!disc) return std::unexpected(disc.error());
+        auto files = disc->files();
+        if (files && !files->empty()) {
+            const auto bytes = disc->read_file(files->front());
+            if (bytes != std::vector<uint8_t>{'G', 'D', '!'}) return std::unexpected("wrong file data");
+        }
+        return files;
+    };
+
+    unsigned failed = 0;
+    const auto valid = index();
+    if (!valid || valid->size() != 1 || valid->front().path != "DATA.BIN" || valid->front().sector != base + 23) {
+        ++failed;
+        std::fprintf(stderr, "FAIL boot descriptor and extended attributes: %s\n", valid ? "wrong extent" : valid.error().c_str());
+    }
+
+    sector(21)[9] ^= 1;   // one byte of the big-endian extent copy
+    const auto inconsistent = index();
+    if (inconsistent || !inconsistent.error().contains("inconsistent endian copies")) {
+        ++failed;
+        std::fprintf(stderr, "FAIL file index accepted disagreeing extent copies\n");
+    }
+    sector(21)[9] ^= 1;
+    pvd[130] = 4;
+    const auto inconsistent_block = index();
+    if (inconsistent_block || !inconsistent_block.error().contains("logical block size")) {
+        ++failed;
+        std::fprintf(stderr, "FAIL volume descriptor accepted disagreeing block sizes\n");
+    }
+    pvd[130] = 8;
+
+    record(sector(21), "DATA.BIN;1", base + 31, 3, false, 1);
+    const auto beyond = index();
+    if (beyond || !beyond.error().contains("not on the disc")) {
+        ++failed;
+        std::fprintf(stderr, "FAIL file index should reject a missing extent\n");
+    }
+
+    // A directory can occupy more than one block, but one record stays in
+    // one block. Give the last record more bytes than remain in its block.
+    record(pvd + 156, std::string_view("\0", 1), base + 20, 2 * block, true, 1);
+    for (size_t i = 0; i < 9; ++i) {
+        auto* entry = sector(21) + i * 220;
+        record(entry, "FILE" + std::to_string(i) + ";1", base + 24, 0, false, 0);
+        entry[0] = 220;
+    }
+    auto* last = sector(21) + 9 * 220;
+    record(last, "LAST;1", base + 24, 0, false, 0);
+    last[0] = 100;
+    const auto across = index();
+    if (across || !across.error().contains("malformed record")) {
+        ++failed;
+        std::fprintf(stderr, "FAIL directory record crosses a logical sector\n");
+    }
+
+    descriptor(17, 255);
+    const auto no_primary = index();
+    if (no_primary || !no_primary.error().contains("no primary descriptor")) {
+        ++failed;
+        std::fprintf(stderr, "FAIL volume descriptor set ended without a primary descriptor\n");
+    }
+    return failed;
+}
+
+} // namespace
+
 int main(int argc,char** argv) {
     namespace fs=std::filesystem;
     if(argc!=2)return 2;
@@ -44,5 +161,6 @@ int main(int argc,char** argv) {
         const auto track = shared->read_audio(1, 1);
         if (!track || track->front() != 22) ++failed;
     }
+    failed += check_iso(root);
     return failed?1:0;
 }

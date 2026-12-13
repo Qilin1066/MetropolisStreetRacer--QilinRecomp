@@ -1027,9 +1027,15 @@ void test_lifter() {
         rt::mac_l(c, 2, 3);
         CHECK(c.mach == 0x00007FFFu && c.macl == 0xFFFFFFFFu);
         c = {};
-        c.s = 1, c.macl = 0x7FFFFFFFu;
+        c.s = 1, c.mach = 0x12345678u, c.macl = 0x7FFFFFFFu;
         rt::mac_w(c, 2, 3);
         CHECK(c.macl == 0x7FFFFFFFu && c.mach == 1);
+        c.mach = 0xABCDEF12u, c.macl = 0x80000000u;
+        rt::mac_w(c, 0xFFFFu, 1);
+        CHECK(c.macl == 0x80000000u && c.mach == 1);
+        c.mach = 0xABCDEF12u;
+        rt::mac_w(c, 1, 1);
+        CHECK(c.macl == 0x80000001u && c.mach == 0xABCDEF12u);
         c = {};
         c.macl = 0xFFFFFFFFu;
         rt::mac_w(c, 0xFFFFu, 1);  // -1 * 1 added to 0x00000000_FFFFFFFF
@@ -1349,7 +1355,8 @@ struct SyntheticDisc {
         uint8_t* pvd = at(45016);
         pvd[0] = 1;
         std::memcpy(pvd + 1, "CD001", 5);
-        pvd[128] = 0x00, pvd[129] = 0x08;  // logical block size 2048, little-endian half
+        pvd[6] = 1;
+        pvd[129] = pvd[130] = 8;   // logical block size 2048 in both byte orders
         record(pvd + 156, std::string_view("\0", 1), kRoot, 2048, true);
 
         uint8_t* root = at(kRoot);
@@ -1787,19 +1794,21 @@ void test_gdrom() {
             CHECK(!files.has_value() && files.error().find("loop") != std::string::npos);
         }
     }
-    // A file with an extended attribute record: its data would start after it, so it is refused.
+    // Extended attributes take an entire logical block before the file data.
     {
         SyntheticDisc xar;
         uint8_t* sub = xar.at(SyntheticDisc::kSub);
         size_t pos = SyntheticDisc::record(sub, std::string_view("\0", 1), SyntheticDisc::kSub, 2048, true);
         pos += SyntheticDisc::record(sub + pos, std::string_view("\1", 1), SyntheticDisc::kRoot, 2048, true);
         sub[pos + 1] = 1;  // DEEP.DAT's record: one block of extended attributes
+        std::memcpy(xar.at(SyntheticDisc::kDeep + 1), xar.deep.data(), xar.deep.size());
         write_file(dir / "disc (Track 3).bin", raw_track(xar.at(45000), 45000, SyntheticDisc::kTrack3Sectors));
         const auto disc = GdRom::open(dir / "disc.cue");
         CHECK(disc.has_value());
         if (disc) {
             const auto files = disc->files();
-            CHECK(!files.has_value() && files.error().contains("DATA/DEEP.DAT has an extended attribute record"));
+            CHECK(files && files->size() == 3 && (*files)[1].sector == SyntheticDisc::kDeep + 1);
+            if (files && files->size() == 3) CHECK(disc->read_file((*files)[1]) == xar.deep);
         }
     }
     // The ordinary disc still reads (the cases above left a crafted track 3 behind).

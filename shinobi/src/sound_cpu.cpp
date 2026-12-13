@@ -137,6 +137,7 @@ uint64_t samples_now() { return dreamcast::samples_at(dreamcast::guest_ns(), kRa
 
 void notify_main_cpu() {
     if (g_mcipd & g_mcieb) dreamcast::raise_external_event(1);
+    else dreamcast::clear_external_event(1);
 }
 
 // The timers brought up to `now`: each wrap sets its pending bit.
@@ -330,14 +331,15 @@ bool access(uint32_t off, bool write, uint32_t& v, unsigned size) {
         uint32_t& level = g_scilv[(off - kSciLv) / 4];
         level = merge(level, 0xFFu);
     } else if (off == kMciEb) {
-        const uint32_t previously_enabled = g_mcieb;
         g_mcieb = merge(g_mcieb, 0x7FFu);
-        if ((g_mcieb & ~previously_enabled) & g_mcipd) notify_main_cpu();
+        notify_main_cpu();
     } else if (off == kMciPd) {
-        if ((v & kFromSh4) && (g_mcieb & kFromSh4)) dreamcast::raise_external_event(1);  // the SH-4's interrupt
         g_mcipd |= v & kFromSh4;
-    } else if (off == kMciRe) g_mcipd &= ~v;
-    else if (off == kIntClear) {
+        notify_main_cpu();
+    } else if (off == kMciRe) {
+        g_mcipd &= ~v;
+        notify_main_cpu();
+    } else if (off == kIntClear) {
         if (v & 1u) g_in_service = false, g_level = 0;
     }
     g_wake.notify_one();

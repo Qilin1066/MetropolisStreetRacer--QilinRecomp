@@ -1,0 +1,234 @@
+#include <array>
+#include <bit>
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <span>
+#include <string>
+#include <system_error>
+
+#include "guest.hpp"
+#include "maple.hpp"
+#include "memory.hpp"
+#include "pvr.hpp"
+#include "qilin/host/paths.hpp"
+#include "system.hpp"
+#include "video.hpp"
+
+namespace {
+namespace fs = std::filesystem;
+namespace rt = qilin::rt;
+
+constexpr uint32_t kDmaTable = 0x8C000000u, kReply = 0x8C000100u;
+uint32_t dma_status = 0, interrupt = 0;
+uint32_t table = kDmaTable, trigger = 0, enabled = 1, system_control = 0, native_words = 1;
+fs::path data_folder;
+
+bool expect(bool condition, const char* what) {
+    if (!condition) std::fprintf(stderr, "maple_test: %s\n", what);
+    return condition;
+}
+}  // namespace
+
+namespace qilin::rt {
+uint32_t bus_read(uint32_t, unsigned) { std::abort(); }
+void bus_write(uint32_t, uint32_t, unsigned) { std::abort(); }
+void log(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(stderr, format, args);
+    va_end(args);
+    std::fputc('\n', stderr);
+}
+void fatal(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(stderr, format, args);
+    va_end(args);
+    std::fputc('\n', stderr);
+    std::exit(70);
+}
+}  // namespace qilin::rt
+
+namespace qilin::host {
+std::filesystem::path user_folder() { return data_folder; }
+}  // namespace qilin::host
+
+namespace dreamcast {
+uint32_t pvr_register(uint32_t address) {
+    switch (address) {
+    case 0x005F6C04u: return table & 0x1FFFFFFFu;
+    case 0x005F6C10u: return trigger;
+    case 0x005F6C14u: return enabled;
+    case 0x005F6C80u: return system_control;
+    case 0x005F6CE8u: return native_words;
+    default: std::abort();
+    }
+}
+void set_pvr_register(uint32_t address, uint32_t value) {
+    if (address != 0x005F6C18u) std::abort();
+    dma_status = value;
+}
+void raise_event(unsigned event) { interrupt = event; }
+}  // namespace dreamcast
+
+namespace dreamcast::video {
+maple::Controls controls(unsigned port) {
+    maple::Controls state;
+    state.connected = port == 0;
+    return state;
+}
+}  // namespace dreamcast::video
+
+int main() {
+    const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+    data_folder = fs::temp_directory_path() / ("qilin-maple-test-" + std::to_string(tick));
+    if (!expect(fs::create_directory(data_folder), "could not create a scratch data folder")) return 1;
+    struct Cleanup {
+        ~Cleanup() {
+            std::error_code error;
+            fs::remove(data_folder / "memory_card_a1.bin", error);
+            fs::remove(data_folder, error);
+        }
+    } cleanup;
+
+    rt::GuestMemory memory;
+    if (!expect(memory.ok(), "guest RAM is available")) return 1;
+    rt::g_mem = memory.base();
+
+    const auto send = [](uint32_t unit, uint32_t command, std::span<const uint32_t> data = {}) {
+        dma_status = 1;
+        interrupt = 0;
+        const uint32_t words = static_cast<uint32_t>(data.size());
+        rt::st32(kDmaTable, 0x80000000u | words);
+        rt::st32(kDmaTable + 4, kReply & 0x1FFFFFFFu);
+        rt::st32(kDmaTable + 8, words << 24 | unit << 8 | command);
+        uint32_t address = kDmaTable + 12;
+        for (const auto word : data) {
+            rt::st32(address, word);
+            address += 4;
+        }
+        dreamcast::maple::start();
+        return rt::ld32(kReply);
+    };
+    bool passed = true;
+    for (const uint32_t unit : {0x20u, 0x01u, 0x02u}) {
+        const uint32_t sender = unit == 0x20u ? 0x23u : unit;
+        const uint32_t standard = send(unit, 1);
+        passed &= expect(standard == (28u << 24 | sender << 16 | 5u), "standard request has a fixed 112-byte device reply");
+        std::array<uint32_t, 28> fixed;
+        for (uint32_t i = 0; i < fixed.size(); ++i) fixed[i] = rt::ld32(kReply + (i + 1) * 4);
+
+        const uint32_t all = send(unit, 2);
+        passed &= expect(all == (28u << 24 | sender << 16 | 6u), "all-status request has the all-status reply code");
+        for (uint32_t i = 0; i < fixed.size(); ++i)
+            passed &= expect(rt::ld32(kReply + (i + 1) * 4) == fixed[i], "all-status reply preserves the fixed information");
+        passed &= expect(dma_status == 0 && interrupt == 12, "all-status request completes the DMA and signals the interrupt");
+    }
+    constexpr uint32_t clock = 0x08000000u;
+    const uint32_t query_clock[] = {clock, 0};
+    const uint32_t clock_reply = send(0x01u, 11, query_clock);
+    passed &= expect(clock_reply == 0x03010008u && rt::ld32(kReply + 4) == clock, "VMU clock read returns the date and time");
+    const uint32_t date = rt::ld32(kReply + 8), time = rt::ld32(kReply + 12);
+    const std::time_t now = std::time(nullptr);
+    const std::tm* local = std::localtime(&now);
+    passed &= expect(local && (date & 0xFFFFu) == uint32_t(local->tm_year + 1900) &&
+                         ((date >> 16) & 0xFFu) >= 1 && ((date >> 16) & 0xFFu) <= 12 &&
+                         (date >> 24) >= 1 && (date >> 24) <= 31 && (time & 0xFFu) < 24 &&
+                         ((time >> 8) & 0xFFu) < 60 && ((time >> 16) & 0xFFu) <= 60 && (time >> 24) == 0,
+                     "VMU clock uses binary date and time fields");
+    const uint32_t invalid_clock[] = {clock, 1};
+    passed &= expect(send(0x01u, 11, invalid_clock) == 0x000100FCu, "VMU clock rejects an invalid block by requesting a retry");
+
+    constexpr uint32_t screen = 0x04000000u;
+    const uint32_t query_screen[] = {screen, 0};
+    passed &= expect(send(0x01u, 10, query_screen) == 0x02010008u && rt::ld32(kReply + 4) == screen &&
+                         rt::ld32(kReply + 8) == 0x02101F2Fu,
+                     "VMU LCD reports 48 by 32 monochrome geometry");
+    std::array<uint32_t, 50> bitmap{screen, 0};
+    bitmap.back() = 0xA5A55A5Au;
+    passed &= expect(send(0x01u, 12, bitmap) == 0x00010007u, "VMU LCD acknowledges a complete bitmap");
+    passed &= expect(send(0x01u, 12, std::span(bitmap).first(49)) == 0x000100FCu, "VMU LCD requests a retry for a short bitmap");
+    constexpr uint32_t storage = 0x02000000u;
+    const uint32_t media_info[] = {storage, 0};
+    passed &= expect(send(0x01u, 10, media_info) == 0x07010008u && rt::ld32(kReply + 4) == storage &&
+                         rt::ld32(kReply + 20) == 13u,
+                     "a fresh VMU reports the default media layout");
+    std::array<uint32_t, 34> root_phase{storage, 0xFF000000u};  // block 255, phase 0
+    root_phase[2] = root_phase[3] = root_phase[4] = root_phase[5] = 0x55555555u;
+    root_phase[18] = 0x000000FFu;
+    root_phase[19] = 0x00FE00FFu;
+    root_phase[20] = 0x00FD0001u;
+    root_phase[21] = 0x0023000Du;  // the volume's chosen icon
+    root_phase[22] = 0x001F00C8u;
+    passed &= expect(send(0x01u, 12, root_phase) == 0x00010007u, "VMU accepts a card root-block update");
+    passed &= expect(send(0x01u, 10, media_info) == 0x07010008u && rt::ld32(kReply + 20) == 0x0023000Du,
+                     "VMU reports formatted media metadata from the card");
+    passed &= expect(send(0x01u, 3) == 0x00010007u && send(0x01u, 10, media_info) == 0x07010008u && rt::ld32(kReply + 20) == 13u,
+                     "reset cancels an unfinished root-block update");
+
+    constexpr uint32_t controller = 0x01000000u;
+    const uint32_t get_condition[] = {controller};
+    const auto native = send(0x20, 9, get_condition);
+    const uint32_t input = rt::ld32(kReply + 8);
+    native_words = 0;
+    const uint32_t msb_function[] = {std::byteswap(controller)};
+    rt::st32(kDmaTable + 8, std::byteswap(0x01002009u));
+    rt::st32(kDmaTable + 12, msb_function[0]);
+    dreamcast::maple::start();
+    passed &= expect(rt::ld32(kReply) == std::byteswap(native) && rt::ld32(kReply + 4) == msb_function[0] &&
+                         rt::ld32(kReply + 8) == std::byteswap(input),
+                     "MSB selection transforms frame headers and payloads in both directions");
+    native_words = 1;
+
+    rt::st32(kDmaTable + 4, (kReply & 0x1FFFFFFFu) + 0x0100001Cu);
+    rt::st32(kDmaTable + 8, 0x01002009u);
+    rt::st32(kDmaTable + 12, controller);
+    rt::st32(kReply, 0);
+    table = kDmaTable + 0x02000000u;
+    dreamcast::maple::start();
+    passed &= expect(rt::ld32(kReply) == native, "Maple DMA table and replies can use RAM mirrors and ignore reply alignment bits");
+    table = kDmaTable;
+
+    rt::st32(kDmaTable, 3u << 8);  // one bus reset descriptor, followed by a normal frame
+    rt::st32(kDmaTable + 4, 0x80000000u);
+    rt::st32(kDmaTable + 8, kReply & 0x1FFFFFFFu);
+    rt::st32(kDmaTable + 12, 0x00002001u);
+    dreamcast::maple::start();
+    passed &= expect(rt::ld32(kReply) == 0x1C230005u, "bus reset consumes a single descriptor word");
+
+    passed &= expect(send(0x20, 0x7F) == 0x002300FDu, "controllers report an unknown guest command in a reply");
+    passed &= expect(send(0x02, 0x7F) == 0x000200FDu, "Jump Packs report an unknown guest command in a reply");
+    passed &= expect(send(0x02, 14, get_condition) == 0x000200FEu, "Jump Packs report unsupported functions in a reply");
+    const uint32_t bad_source[] = {0x00010000u, 0};
+    passed &= expect(send(0x02, 14, bad_source) == 0x000200FCu, "Jump Packs request retry for invalid source data");
+
+    trigger = 1;
+    system_control = 1u << 12;
+    enabled = 0;
+    interrupt = 0;
+    dreamcast::maple::vblank();
+    passed &= expect(interrupt == 0, "a disabled hardware trigger does not launch DMA");
+    enabled = 1;
+    dreamcast::maple::vblank();
+    passed &= expect(interrupt == 12, "the first enabled hardware trigger completes DMA");
+    interrupt = 0;
+    dreamcast::maple::vblank();
+    passed &= expect(interrupt == 0, "one-shot hardware trigger waits for acknowledgement");
+    dreamcast::maple::clear_hardware_trigger();
+    dreamcast::maple::vblank();
+    passed &= expect(interrupt == 12, "clearing the hard trigger rearms DMA");
+    trigger = 0;
+    dreamcast::maple::vblank();
+    trigger = 1;
+    system_control = 0;
+    for (int i = 0; i < 2; ++i) {
+        interrupt = 0;
+        dreamcast::maple::vblank();
+        passed &= expect(interrupt == 12, "automatic mode triggers on successive vertical blanks");
+    }
+    return passed ? 0 : 1;
+}
