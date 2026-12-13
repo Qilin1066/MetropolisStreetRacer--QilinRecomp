@@ -182,6 +182,64 @@ int main() {
           "oversized restore request refused without changing the save or request");
     fs::remove(dir / "restore-save.txt");
 
+    {
+        const auto folder = dir / "clock-backward";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        fs::create_directories(history);
+        const auto current = folder / "memory_card_a1.bin";
+        write(current, "current");
+        for (int i = 0; i < 5; ++i)
+            write(history / ("09223372036854775807-00000" + std::to_string(i) + ".bak"), image("old"));
+        check(dreamcast::backup_save(folder, "memory_card_a1.bin", error), "backup after the clock moves backward");
+        const auto kept = dreamcast::save_backups(folder);
+        check(kept.size() == 5 && read(kept.front().file) == image("current") &&
+              kept.front().file.filename() == "09223372036854775807-000005.bak",
+              "clock rollback cannot prune the newest backup, even at the maximum timestamp");
+    }
+    {
+        const auto folder = dir / "incomplete";
+        fs::create_directories(folder);
+        std::ofstream(folder / "memory_card_a1.bin", std::ios::binary) << "incomplete";
+        check(dreamcast::backup_save(folder, "memory_card_a1.bin", error) && !fs::exists(folder / "save-backups"),
+              "an incomplete save does not produce an unusable snapshot");
+        check(write(folder / "memory_card_a1.bin", "new save") &&
+              dreamcast::backup_save(folder, "memory_card_a1.bin", error) && dreamcast::save_backups(folder).size() == 1,
+              "a complete save still produces a usable snapshot");
+    }
+#ifdef _WIN32
+    {
+        const auto folder = dir / "prune-locked";
+        fs::create_directories(folder);
+        const auto current = folder / "memory_card_a1.bin";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        fs::create_directories(history);
+        write(current, "before new save");
+        for (int i = 0; i < 5; ++i)
+            write(history / ("00000000000000000001-00000" + std::to_string(i) + ".bak"), image("old"));
+        const auto expired = history / "00000000000000000001-000000.bak";
+        const HANDLE held = CreateFileW(expired.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(held != INVALID_HANDLE_VALUE, "lock expired snapshot fixture");
+        if (held != INVALID_HANDLE_VALUE) {
+            dreamcast::SaveWriter& writer = *new dreamcast::SaveWriter("prune lock fixture");
+            writer.set_file(current);
+            const auto content = image("after new save");
+            writer.post(reinterpret_cast<const uint8_t*>(content.data()), content.size());
+            writer.finish();
+            const auto kept = dreamcast::save_backups(folder);
+            check(!writer.failed() && read(current) == content && kept.size() == 6 &&
+                  read(kept.front().file) == image("before new save"),
+                  "a locked expired snapshot cannot block a complete save with a usable backup");
+            check(dreamcast::backup_save(folder, "memory_card_a1.bin", error) &&
+                  dreamcast::save_backups(folder).size() == 6,
+                  "other expired snapshots are still removed while the oldest is locked");
+            CloseHandle(held);
+            check(dreamcast::backup_save(folder, "memory_card_a1.bin", error) &&
+                  dreamcast::save_backups(folder).size() == 5 && !fs::exists(expired),
+                  "pruning retries at the next save once the lock is released");
+        }
+    }
+#endif
+
     // A history through a directory link could be written but not restored
     // under backup_path's policy. Refuse it before claiming a recoverable copy.
     const auto linked = dir / "linked", outside = dir / "outside";

@@ -9,9 +9,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
-#include <iomanip>
-#include <locale>
-#include <sstream>
+#include <limits>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -81,7 +79,7 @@ bool copy_flushed(const fs::path& from, const fs::path& to, std::string& error) 
 
 // A copy in the history: save-backups/<save>.history/<time>-<sequence>.bak,
 // nothing else (no other folder, no link). Its save's name in `name`.
-bool backup_path(const fs::path& folder, const fs::path& backup, std::string& name, std::string& error, int64_t* saved_at = nullptr) {
+bool backup_path(const fs::path& folder, const fs::path& backup, std::string& name, std::string& error, int64_t* saved_at = nullptr, unsigned* saved_sequence = nullptr) {
     const fs::path history = folder / kHistory;
     const fs::path relative = backup.lexically_relative(history);
     std::vector<fs::path> parts(relative.begin(), relative.end());
@@ -116,6 +114,7 @@ bool backup_path(const fs::path& folder, const fs::path& backup, std::string& na
     if (ec || size != kSaveBytes) return fail(error, "the backup is not a complete 128 KB save image", ec);
     name = dir;
     if (saved_at) *saved_at = ticks;
+    if (saved_sequence) *saved_sequence = sequence;
     return true;
 }
 
@@ -219,6 +218,10 @@ bool snapshot_save(const fs::path& folder, const std::string& name, fs::path& de
     if (ec == std::errc::no_such_file_or_directory || (!ec && status.type() == fs::file_type::not_found)) return error.clear(), true;
     if (ec) return fail(error, "cannot inspect the existing save", ec);
     if (!fs::is_regular_file(status)) return fail(error, qilin::utf8_path(file) + " isn't a plain file");
+    const auto size = fs::file_size(file, ec);
+    if (ec) return fail(error, "cannot read the existing save size", ec);
+    // An incomplete image cannot be restored. Let the next valid write replace it.
+    if (size != kSaveBytes) return error.clear(), true;
     const fs::path history = folder / kHistory, dir = history / (name + ".history");
     for (const fs::path& p : {history, dir}) {
         const auto entry = fs::symlink_status(p, ec);
@@ -227,13 +230,38 @@ bool snapshot_save(const fs::path& folder, const std::string& name, fs::path& de
     }
     fs::create_directories(dir, ec);
     if (ec) return fail(error, "cannot make the saves' history", ec);
-    const auto ticks = std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::microseconds>(
+    auto ticks = std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
-    for (unsigned sequence = 0;; ++sequence) {
-        std::ostringstream n;
-        n.imbue(std::locale::classic());
-        n << std::setw(20) << std::setfill('0') << ticks << '-' << std::setw(6) << sequence << ".bak";
-        destination = dir / n.str();
+    int64_t newest = -1;
+    unsigned newest_sequence = 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::string save, why;
+        int64_t stamp = 0;
+        unsigned sequence = 0;
+        if (backup_path(folder, it->path(), save, why, &stamp, &sequence) &&
+            std::pair{stamp, sequence} > std::pair{newest, newest_sequence}) {
+            newest = stamp;
+            newest_sequence = sequence;
+        }
+    }
+    if (ec) return fail(error, "cannot list snapshots", ec);
+    // Keep a new snapshot newer than the existing ones even after a clock correction.
+    constexpr unsigned kLastSequence = 999999;
+    unsigned first_sequence = 0;
+    if (newest >= ticks) {
+        if (newest == std::numeric_limits<int64_t>::max()) {
+            if (newest_sequence >= kLastSequence) return fail(error, "no free snapshot name");
+            ticks = newest;
+            first_sequence = newest_sequence + 1;
+        } else {
+            ticks = newest + 1;
+        }
+    }
+    for (unsigned sequence = first_sequence;; ++sequence) {
+        if (sequence > kLastSequence) return fail(error, "no free snapshot name");
+        char n[32];
+        std::snprintf(n, sizeof n, "%020lld-%06u.bak", static_cast<long long>(ticks), sequence);
+        destination = dir / n;
         const bool exists = fs::exists(destination, ec);
         if (ec) return fail(error, "cannot inspect a snapshot name", ec);
         if (!exists) break;
@@ -260,10 +288,12 @@ bool retain_backups(const fs::path& folder, const fs::path& dir, std::string& er
     }
     if (ec) return fail(error, "cannot list snapshots for retention", ec);
     std::sort(copies.begin(), copies.end());
+    std::error_code first_error;
     for (size_t i = 0; i + kKeep < copies.size(); ++i) {
         fs::remove(copies[i], ec);
-        if (ec) return fail(error, "cannot remove an expired snapshot", ec);
+        if (ec && !first_error) first_error = ec;
     }
+    if (first_error) return fail(error, "cannot remove an expired snapshot", first_error);
     error.clear();
     return true;
 }
@@ -273,8 +303,13 @@ bool retain_backups(const fs::path& folder, const fs::path& dir, std::string& er
 bool backup_save(const fs::path& folder, const std::string& name, std::string& error) {
     const std::lock_guard lock(history_mutex);
     fs::path snapshot;
-    return snapshot_save(folder, name, snapshot, error) &&
-           (snapshot.empty() || retain_backups(folder, snapshot.parent_path(), error));
+    if (!snapshot_save(folder, name, snapshot, error)) return false;
+    // The new snapshot is already safe. Retry pruning at the next save if an older
+    // snapshot was open and could not be removed.
+    if (!snapshot.empty() && !retain_backups(folder, snapshot.parent_path(), error))
+        qilin::rt::log("saves: %s", error.c_str());
+    error.clear();
+    return true;
 }
 
 std::vector<SaveBackup> save_backups(const fs::path& folder) {
