@@ -247,9 +247,11 @@ if(QILIN_HOST)
     # The sound chip with the sound CPU (shinobi/src/sound_cpu.cpp) running a stand-in driver,
     # and CD audio through the disc reader (shinobi/src/disc_audio.hpp).
     add_executable(shinobi_aica_test shinobi/tests/aica_test.cpp shinobi/src/sound_cpu.cpp recomp/runtime/bus.cpp
-        recomp/runtime/dispatch.cpp recomp/runtime/system.cpp)
-    target_include_directories(shinobi_aica_test PRIVATE shinobi/src)
-    target_link_libraries(shinobi_aica_test PRIVATE dreamcast_hw qilin_platform qilin_warnings Threads::Threads)
+        recomp/runtime/dispatch.cpp recomp/runtime/system.cpp dreamcast/src/aica.cpp dreamcast/src/sound.cpp
+        dreamcast/src/sh4.cpp dreamcast/src/pvr.cpp dreamcast/src/ta.cpp)
+    target_include_directories(shinobi_aica_test PRIVATE shinobi/src dreamcast/src)
+    target_link_libraries(shinobi_aica_test PRIVATE qilin_runtime qilin_disc qilin_host_msr
+        qilin_platform qilin_warnings Threads::Threads)
     add_test(NAME shinobi_aica_test COMMAND shinobi_aica_test)
     # Extra environment for the tests that draw (VAR=value;...). CI's sanitizer run preloads the
     # Vulkan driver, so the loader's dlclose at vkDestroyInstance doesn't unmap it before the leak

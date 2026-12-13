@@ -468,7 +468,10 @@ uint64_t guest_ns() { return guest_time; }
 void interrupt_pending() { ++interrupts; }
 }
 
-namespace dreamcast::maple { void start() { std::abort(); } }
+namespace dreamcast::maple {
+void start() { std::abort(); }
+void clear_hardware_trigger() { std::abort(); }
+}
 namespace dreamcast::video { void render() { std::abort(); } }
 
 namespace dreamcast::game {
