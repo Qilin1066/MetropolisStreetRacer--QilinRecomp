@@ -188,9 +188,27 @@ int main() {
         check(near(hud::frame_coordinate(36, 4, 635, 32, wide, ui) - 4 * wide, 32 * ui), "rounded corners keep their proportions");
         check(near(hud::frame_coordinate(475, 4, 475, 32, 1, ui), 475), "portrait preview reaches native bottom border");
     }
+    panel.vertices[3].x = std::numeric_limits<float>::quiet_NaN();
+    check(!hud::adjustment_frame(panel, racer.safe[0], 32) &&
+          !hud::place(panel, racer, 640, 480, 1.0f)[0].frame,
+          "a panel with a nonfinite corner cannot identify or stretch a preview frame");
     panel.strips(ta::kTranslucent).erase(panel.strips(ta::kTranslucent).begin());
     check(!hud::adjustment_frame(panel, racer.safe[0], 32), "incomplete textured panel cannot identify a border preview");
-    std::printf("Native HUD/aspect geometry: %d failures\n", failures);
+    {
+        ta::Scene malformed;
+        quad(malformed, 0, 0, 640, 480, 0.9f, false);
+        auto& strip = malformed.strips(ta::kTranslucent).front();
+        malformed.vertices[3].x = std::numeric_limits<float>::quiet_NaN();
+        check(!hud::screen_fill(640, strip, malformed.vertices.data()) &&
+              !hud::player_fill(full, strip, malformed.vertices.data()),
+              "nonfinite vertices cannot match screen or player fills");
+        malformed.vertices[3].x = 640;
+        malformed.vertices[3].z = std::numeric_limits<float>::infinity();
+        strip.sprite = true;
+        strip.textured = true;
+        check(!hud::overlay(640, strip, malformed.vertices.data()),
+              "sprites with nonfinite depth cannot match overlays");
+    }
     // A piece in a centred rectangle (a mirror between two corner panels) stays as drawn and joins
     // nothing: the panels on either side of it still reach their corners.
     {
@@ -210,5 +228,6 @@ int main() {
         check(apart.size() == 3 && near(apart[0].x, -reach) && near(apart[2].x, reach) && apart[1].player < 0,
               "a centred mirror stays as drawn, and the panels beside it reach their corners");
     }
+    std::printf("Native HUD/aspect geometry: %d failures\n", failures);
     return failures ? 1 : 0;
 }

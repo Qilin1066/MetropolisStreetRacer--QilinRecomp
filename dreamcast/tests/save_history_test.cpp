@@ -2,13 +2,16 @@
 // save, five of each, listed; a restore asked for is done at the next start,
 // the present save kept first; what isn't a copy in the history is refused.
 // (From Punch-Out's.)
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <locale>
 #include <string>
+#include <thread>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -48,6 +51,11 @@ void check(bool ok, const char* what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) ++g_failures;
 }
+
+struct GroupedDigits : std::numpunct<char> {
+    char do_thousands_sep() const override { return ','; }
+    std::string do_grouping() const override { return "\3"; }
+};
 
 std::string image(std::string text) { text.resize(0x20000, '\0'); return text; }
 
@@ -152,6 +160,22 @@ int main() {
           "hand-written request cannot restore a truncated backup");
     fs::remove(dir / "restore-save.txt");
     fs::remove(broken);
+    const auto notes = broken.parent_path() / "notes.bak";
+    write(notes, image("not a snapshot"));
+    check(!dreamcast::request_save_restore(dir, notes, error) && dreamcast::backup_save(dir, "memory_card_a1.bin", error),
+          "unrelated .bak files are not restorable snapshots");
+    good_cards = 0;
+    for (const auto& entry : dreamcast::save_backups(dir))
+        if (entry.label.starts_with("Memory card / ")) ++good_cards;
+    check(good_cards == 5 && read(notes) == image("not a snapshot"), "retention ignores and preserves unrelated .bak files");
+#if defined(_WIN32)
+    const auto future = broken.parent_path() / "09223372036854775807-000000.bak";
+    write(future, image("far future timestamp"));
+    list = dreamcast::save_backups(dir);
+    check(!list.empty() && list.front().file == future && list.front().label.ends_with("Unknown date"),
+          "an unrepresentable local date has a readable fallback instead of a bogus calendar date");
+    fs::remove(future);
+#endif
     write(dir / "restore-save.txt", std::string(1025, 'x'));
     check(!dreamcast::apply_save_restore(dir, error) && read(card) == before && fs::exists(dir / "restore-save.txt"),
           "oversized restore request refused without changing the save or request");
@@ -198,8 +222,45 @@ int main() {
         w.post(reinterpret_cast<const uint8_t*>(again.data()), again.size());
         w.finish();
         check(!w.failed() && read(file) == image("again"), "the next post tries again");
+
+        const auto second = dir / "writer-second";
+        fs::create_directories(second);
+        const auto second_file = second / "memory_card_a1.bin";
+        write(second_file, "second original");
+        const auto last = image("last for first");
+        w.post(reinterpret_cast<const uint8_t*>(last.data()), last.size());
+        w.set_file(second_file);
+        check(read(file) == last && read(second_file) == image("second original"), "changing destinations drains pending writes to the old file");
+        const auto other = image("first for second");
+        w.post(reinterpret_cast<const uint8_t*>(other.data()), other.size());
+        w.finish();
+        const auto other_backups = dreamcast::save_backups(second);
+        check(read(second_file) == other && other_backups.size() == 1 && read(other_backups.front().file) == image("second original"),
+              "the first write to a new destination backs it up independently");
     }
 
+    {
+        const auto folder = dir / "parallel";
+        fs::create_directories(folder);
+        write(folder / "memory_card_a1.bin", "parallel image");
+        const auto previous_locale = std::locale::global(std::locale(std::locale::classic(), new GroupedDigits));
+        std::atomic<int> backed_up{0};
+        auto worker = [&] {
+            for (int i = 0; i < 8; ++i) {
+                std::string why;
+                if (dreamcast::backup_save(folder, "memory_card_a1.bin", why)) ++backed_up;
+            }
+        };
+        std::jthread first(worker), second(worker);
+        first.join();
+        second.join();
+        std::locale::global(previous_locale);
+        check(backed_up == 16, "all concurrent snapshot requests succeed");
+        const auto kept = dreamcast::save_backups(folder);
+        check(kept.size() == 5, "concurrent snapshots preserve the retention limit under a grouped-numeral locale");
+        for (const auto& snapshot : kept)
+            check(read(snapshot.file) == image("parallel image"), "concurrent snapshot contains a whole save");
+    }
     fs::remove_all(dir);
     std::printf("save_history_test: %s\n", g_failures ? "FAILED" : "passed");
     return g_failures ? 1 : 0;

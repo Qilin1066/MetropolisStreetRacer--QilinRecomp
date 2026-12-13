@@ -42,17 +42,19 @@ bool guest_clock_paused() { return g_paused_at.load() >= 0; }
 void set_guest_clock_waker(void (*wake)()) { g_wake.store(wake); }
 
 void pause_guest_time(bool paused) {
-    const std::lock_guard lock(g_writer);
-    const int64_t at = g_paused_at.load();
-    if (paused == (at >= 0)) return;
-    g_sequence.fetch_add(1);
-    if (paused) {
-        g_paused_at.store(since_start());
-    } else {
-        g_paused_total.fetch_add(since_start() - at);
-        g_paused_at.store(-1);
+    {
+        const std::lock_guard lock(g_writer);
+        const int64_t at = g_paused_at.load();
+        if (paused == (at >= 0)) return;
+        g_sequence.fetch_add(1);
+        if (paused) {
+            g_paused_at.store(since_start());
+        } else {
+            g_paused_total.fetch_add(since_start() - at);
+            g_paused_at.store(-1);
+        }
+        g_sequence.fetch_add(1);
     }
-    g_sequence.fetch_add(1);
     if (const auto wake = g_wake.load()) wake();
 }
 

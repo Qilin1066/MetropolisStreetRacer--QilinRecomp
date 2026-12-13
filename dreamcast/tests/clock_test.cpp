@@ -180,7 +180,10 @@ int main() {
         };
         Clock scheduler([] { ++notifications; });
         deadline_clock = &scheduler;
-        dreamcast::set_guest_clock_waker([] { deadline_clock->clock_changed(); });
+        dreamcast::set_guest_clock_waker([] {
+            dreamcast::pause_guest_time(dreamcast::guest_clock_paused());
+            deadline_clock->clock_changed();
+        });
         dreamcast::pause_guest_time(true);
         const auto now = dreamcast::guest_ns();
         scheduler.schedule(Clock::Source::blank, now + 10'000'000);

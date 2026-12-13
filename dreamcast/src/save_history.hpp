@@ -56,7 +56,7 @@ public:
     explicit SaveWriter(const char* what) : what_(what) {}
     SaveWriter(const SaveWriter&) = delete;
     SaveWriter& operator=(const SaveWriter&) = delete;
-    // The file; set before the first post.
+    // Set before the first post. Changing files waits for writes to the old one.
     void set_file(const std::filesystem::path& file);
     // The file's new contents, written soon.
     void post(const uint8_t* data, size_t n);

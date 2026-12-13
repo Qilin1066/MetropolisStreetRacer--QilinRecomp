@@ -3,13 +3,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace dreamcast::hud {
 namespace {
 struct Box { float x0, y0, x1, y1; };
-Box bounds(const ta::Strip& s, const ta::Vertex* v) {
+std::optional<Box> bounds(const ta::Strip& s, const ta::Vertex* v) {
     Box b{v[0].x, v[0].y, v[0].x, v[0].y};
-    for (unsigned k = 1; k < s.count; ++k) {
+    for (unsigned k = 0; k < s.count; ++k) {
+        if (!std::isfinite(v[k].x) || !std::isfinite(v[k].y)) return std::nullopt;
         b.x0 = std::min(b.x0, v[k].x), b.x1 = std::max(b.x1, v[k].x);
         b.y0 = std::min(b.y0, v[k].y), b.y1 = std::max(b.y1, v[k].y);
     }
@@ -59,27 +61,28 @@ bool overlay(unsigned width, const ta::Strip& s, const ta::Vertex* v) {
     // screen, whose corners some games give unrelated depths) and in front.
     float z = v[0].z;
     for (unsigned k = 0; k < s.count; ++k) {
-        if ((!s.sprite && v[k].z != v[0].z) || !std::isfinite(v[k].x) || !std::isfinite(v[k].y)) return false;
+        if (!std::isfinite(v[k].z) || (!s.sprite && v[k].z != v[0].z)) return false;
         z = std::min(z, v[k].z);
     }
     if ((s.isp >> 29) != 7 && !(z >= 0.5f)) return false;
-    const Box b = bounds(s, v);
-    return s.textured || b.x0 > 0 || b.x1 < float(width);
+    const auto b = bounds(s, v);
+    return b && (s.textured || b->x0 > 0 || b->x1 < float(width));
 }
 
 bool screen_fill(unsigned width, const ta::Strip& strip, const ta::Vertex* vertices) {
     if (strip.textured || strip.count < 3) return false;
     for (unsigned k = 1; k < strip.count; ++k) if (vertices[k].z != vertices[0].z) return false;
-    const Box b = bounds(strip, vertices);
-    return b.x0 <= 1.0f && b.x1 >= float(width) - 1.0f;
+    const auto b = bounds(strip, vertices);
+    return b && b->x0 <= 1.0f && b->x1 >= float(width) - 1.0f;
 }
 
 bool player_fill(const Viewports& viewports, const ta::Strip& strip, const ta::Vertex* vertices) {
     if (strip.textured || strip.count < 3) return false;
-    const Box b = bounds(strip, vertices);
+    const auto b = bounds(strip, vertices);
+    if (!b) return false;
     for (unsigned p = 0; p < std::min(viewports.count, 4u); ++p) {
         const Rect& r = viewports.player[p];
-        if (contains(r, b, 1.0f) && b.x1 - b.x0 >= r.width * 0.75f && b.y1 - b.y0 >= r.height * 0.75f) return true;
+        if (contains(r, *b, 1.0f) && b->x1 - b->x0 >= r.width * 0.75f && b->y1 - b->y0 >= r.height * 0.75f) return true;
     }
     return false;
 }
@@ -116,11 +119,12 @@ bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile) {
     unsigned edges = 0;
     for_each_strip(scene, [&](size_t, const ta::Strip& s) {
         if (s.count < 3 || size_t(s.first) + s.count > scene.vertices.size()) return;
-        const Box b = bounds(s, scene.vertices.data() + s.first);
+        const auto b = bounds(s, scene.vertices.data() + s.first);
+        if (!b) return;
         if (tile > 0) {
-            const unsigned patch = frame_slice(b, safe, tile);
+            const unsigned patch = frame_slice(*b, safe, tile);
             if (s.textured || patch == 16u) edges |= patch; // native centre is an untextured gradient
-        } else if (!s.textured) edges |= frame_edge(b, safe);
+        } else if (!s.textured) edges |= frame_edge(*b, safe);
     });
     return edges == (tile > 0 ? 511u : 15u);
 }
@@ -138,8 +142,10 @@ std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports,
     for_each_strip(scene, [&](size_t i, const ta::Strip& s) {
         if (size_t(s.first) + s.count > scene.vertices.size()) return;
         const ta::Vertex* v = scene.vertices.data() + s.first;
-        if (s.count < 3 || v[0].z < viewports.minimum_depth || v[0].z > viewports.maximum_depth) return;
-        const Box b = bounds(s, v);
+        if (s.count < 3 || !(v[0].z >= viewports.minimum_depth && v[0].z <= viewports.maximum_depth)) return;
+        const auto box = bounds(s, v);
+        if (!box) return;
+        const Box& b = *box;
         if (viewports.preview && viewports.frame_tile > 0 && frame_slice(b, viewports.safe[0], viewports.frame_tile) &&
             (s.textured || frame_slice(b, viewports.safe[0], viewports.frame_tile) == 16u)) {
             result[i].player = 0;
@@ -148,7 +154,7 @@ std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports,
         }
         bool preview_sprite = viewports.preview && viewports.frame_tile > 0 && s.textured;
         for (unsigned k = 0; preview_sprite && k < s.count; ++k)
-            preview_sprite = v[k].z == v[0].z && std::isfinite(v[k].x) && std::isfinite(v[k].y);
+            preview_sprite = v[k].z == v[0].z;
         if (!overlay(width, s, v) && !preview_sprite) return;
         for (const Rect& r : viewports.centred)
             if (r.width > 0 && r.height > 0 && contains(r, b, 1.0f)) return;

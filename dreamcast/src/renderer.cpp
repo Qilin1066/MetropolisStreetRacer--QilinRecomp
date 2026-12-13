@@ -1091,7 +1091,10 @@ struct Renderer::Impl {
         if (size > data.max_size() - sizeof(CacheHeader)) return false;
         data.resize(sizeof(CacheHeader) + size);
         auto* payload = reinterpret_cast<uint8_t*>(data.data() + sizeof(CacheHeader));
-        if (vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, payload) != VK_SUCCESS) return false;
+        const VkResult result = vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, payload);
+        // A growing cache can return a smaller, reusable snapshot.
+        if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || size == 0 || size > data.size() - sizeof(CacheHeader))
+            return false;
         const CacheHeader h = cache_header(gpu.properties, payload, size);
         std::memcpy(data.data(), &h, sizeof h);
         return qilin::host::atomic_write(cache_file, {data.data(), sizeof h + size});
