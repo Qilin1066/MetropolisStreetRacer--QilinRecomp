@@ -6,7 +6,6 @@
 #include <cmath>
 #include <fstream>
 #include <sstream>
-#include <system_error>
 
 #include "qilin/host/pad.hpp"
 #include "system.hpp"
@@ -173,6 +172,10 @@ std::string binding_label(const Binding& b) {
 }
 
 void apply_stick_deadzone(float& x, float& y, unsigned percent) {
+    if (!std::isfinite(x) || !std::isfinite(y)) {
+        x = y = 0.0f;
+        return;
+    }
     if (percent == 0) return;
     const float zone = float(std::min(percent, 50u)) / 100.0f;
     const float length = std::sqrt(x * x + y * y);
@@ -226,6 +229,7 @@ void set_original_display(Settings& s, bool original) {
         s.msaa = 1;
         s.frame_rate = kFrameRateOriginal;
         s.texture_packs = false;
+        if (s.scaling == host::Scaling::stretch) s.scaling = host::Scaling::fit;
         s.aspect_w = 4;
         s.aspect_h = 3;
         return;
@@ -240,6 +244,7 @@ void set_original_display(Settings& s, bool original) {
     s.msaa = enhanced->msaa;
     s.frame_rate = enhanced->frame_rate;
     s.texture_packs = enhanced->texture_packs;
+    s.scaling = enhanced->scaling;
     s.aspect_w = enhanced->aspect_w;
     s.aspect_h = enhanced->aspect_h;
 }
@@ -292,6 +297,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             return false;
         };
       const auto one = [&]() -> bool {
+        if (line.find('\0') != std::string::npos) return fail("a settings line contains a NUL byte");
         // A # starts a comment, except inside a value written in double quotes (a display, a sound
         // or a graphics device can be called "Speakers #2"); there, "" is a quote.
         std::string value;
@@ -677,17 +683,20 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         s = parse_settings_keeping_going(text, errors);
         std::filesystem::path bad = file;
         bad += ".bad";
-        std::error_code ec;
-        std::filesystem::copy_file(file, bad, std::filesystem::copy_options::overwrite_existing, ec);
-        // (Then the file is left as it is, its mistakes and all: said why.)
-        if (ec) qilin::rt::log("settings: cannot keep %s as it was (%s): it is left unchanged", qilin::utf8_path(bad).c_str(), ec.message().c_str());
-        const bool kept = !ec && save_settings(folder, s);
+        const bool backed_up = qilin::host::atomic_write(bad, text);
+        if (!backed_up)
+            qilin::rt::log("settings: cannot keep the original in %s; the settings file is left unchanged", qilin::utf8_path(bad).c_str());
+        const bool kept = backed_up && save_settings(folder, s);
+        if (backed_up && !kept)
+            qilin::rt::log("settings: cannot write repaired settings to %s; the original is kept in %s",
+                           shown.c_str(), qilin::utf8_path(bad).c_str());
         for (const std::string& e : errors) qilin::rt::log("settings: %s, %s: left at its default", shown.c_str(), e.c_str());
         qilin::rt::log("settings: %zu line%s of %s didn't read%s", errors.size(), errors.size() == 1 ? "" : "s", shown.c_str(),
                        kept ? " (the file as it was is kept beside it; the rest is kept)" : "");
         if (problems) {
             problems->push_back(name + ": " + std::to_string(errors.size()) + (errors.size() == 1 ? " line" : " lines") +
-                                " didn't read and went back to the default" + (kept ? " (the old file is " + name + ".bad)" : "") + ":");
+                                " didn't read and went back to the default" + (backed_up ? " (the old file is " + name + ".bad)" : "") + ":");
+            if (!kept) problems->push_back("  The settings file could not be repaired on disk.");
             for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
             if (errors.size() > 3) problems->push_back("  ... (the game's messages have the rest)");
         }

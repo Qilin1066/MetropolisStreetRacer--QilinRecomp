@@ -3,15 +3,18 @@
 #include "path.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <sstream>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX  // MinGW defines it already
@@ -39,6 +42,7 @@ constexpr size_t kKeep = 5;
 constexpr uintmax_t kSaveBytes = 0x20000u;
 constexpr const char* kHistory = "save-backups";
 constexpr const char* kRequest = "restore-save.txt";
+std::mutex history_mutex;
 
 // The files that can be saved and restored, and what the menu calls them.
 constexpr struct {
@@ -77,11 +81,25 @@ bool copy_flushed(const fs::path& from, const fs::path& to, std::string& error) 
 
 // A copy in the history: save-backups/<save>.history/<time>-<sequence>.bak,
 // nothing else (no other folder, no link). Its save's name in `name`.
-bool backup_path(const fs::path& folder, const fs::path& backup, std::string& name, std::string& error) {
+bool backup_path(const fs::path& folder, const fs::path& backup, std::string& name, std::string& error, int64_t* saved_at = nullptr) {
     const fs::path history = folder / kHistory;
     const fs::path relative = backup.lexically_relative(history);
     std::vector<fs::path> parts(relative.begin(), relative.end());
     if (parts.size() != 2 || backup.extension() != ".bak") return fail(error, "not a copy in the saves' history");
+    const std::string stamp = qilin::utf8_path(backup.stem());
+    constexpr size_t time_width = 20;
+    constexpr size_t sequence_width = 6;
+    if (stamp.size() < time_width + 1 + sequence_width || stamp[time_width] != '-' || stamp.front() < '0' || stamp.front() > '9')
+        return fail(error, "invalid snapshot name");
+    const char* time_end = stamp.data() + time_width;
+    const char* end = stamp.data() + stamp.size();
+    int64_t ticks = 0;
+    unsigned sequence = 0;
+    const auto time_result = std::from_chars(stamp.data(), time_end, ticks);
+    const auto sequence_result = std::from_chars(time_end + 1, end, sequence);
+    if (ticks < 0 || time_result.ec != std::errc{} || time_result.ptr != time_end ||
+        sequence_result.ec != std::errc{} || sequence_result.ptr != end)
+        return fail(error, "invalid snapshot name");
     std::string dir = qilin::utf8_path(parts[0]);
     constexpr std::string_view kSuffix = ".history";
     if (!dir.ends_with(kSuffix)) return fail(error, "not a copy in the saves' history");
@@ -97,6 +115,7 @@ bool backup_path(const fs::path& folder, const fs::path& backup, std::string& na
     const auto size = fs::file_size(backup, ec);
     if (ec || size != kSaveBytes) return fail(error, "the backup is not a complete 128 KB save image", ec);
     name = dir;
+    if (saved_at) *saved_at = ticks;
     return true;
 }
 
@@ -116,7 +135,9 @@ std::vector<SaveWriter*> g_writers;  // (static writers: never removed)
 }  // namespace
 
 void SaveWriter::set_file(const fs::path& file) {
-    const std::lock_guard lock(m_);
+    std::unique_lock lock(m_);
+    if (file_ == file) return;
+    idle_.wait(lock, [&] { return !pending_ && !busy_; });
     file_ = file;
 }
 
@@ -124,15 +145,19 @@ void SaveWriter::post(const uint8_t* data, size_t n) {
     {
         const std::lock_guard lock(m_);
         next_.assign(data, data + n);
-        pending_ = true;
         if (!started_) {
-            started_ = true;
-            {
-                const std::lock_guard all(g_writers_m);
-                g_writers.push_back(this);
+            const std::lock_guard all(g_writers_m);
+            g_writers.push_back(this);
+            try {
+                std::thread([this] { run(); }).detach();  // runs until the process ends
+            } catch (...) {
+                // No worker can drain a registered writer if thread creation fails.
+                g_writers.pop_back();
+                throw;
             }
-            std::thread([this] { run(); }).detach();  // (it runs until the process ends)
+            started_ = true;
         }
+        pending_ = true;
     }
     wake_.notify_one();
 }
@@ -150,6 +175,7 @@ void SaveWriter::finish() {
 void SaveWriter::run() {
     std::vector<uint8_t> bytes;
     std::chrono::steady_clock::time_point last_write{};
+    fs::path last_file;
     std::unique_lock lock(m_);
     for (;;) {
         wake_.wait(lock, [&] { return pending_; });
@@ -159,10 +185,13 @@ void SaveWriter::run() {
         lock.unlock();
         std::string error;
         const auto now = std::chrono::steady_clock::now();
-        const bool first = last_write == std::chrono::steady_clock::time_point{} || now - last_write > std::chrono::seconds(2);
+        const bool first = file != last_file || now - last_write > std::chrono::seconds(2);
         const bool ok = (!first || backup_save(file.parent_path(), qilin::utf8_path(file.filename()), error)) &&
                         write_file_safely(file, bytes.data(), bytes.size(), error);
-        if (ok) last_write = now;
+        if (ok) {
+            last_file = file;
+            last_write = now;
+        }
         else qilin::rt::log("saves: cannot save %s to %s: %s", what_, qilin::utf8_path(file).c_str(), error.c_str());
         lock.lock();
         failed_ = !ok;
@@ -180,7 +209,9 @@ void finish_saves() {
     for (SaveWriter* w : writers) w->finish();
 }
 
-bool backup_save(const fs::path& folder, const std::string& name, std::string& error) {
+namespace {
+
+bool snapshot_save(const fs::path& folder, const std::string& name, fs::path& destination, std::string& error) {
     if (!label_of(name)) return fail(error, "not a save this program keeps");
     const fs::path file = folder / name;
     std::error_code ec;
@@ -196,10 +227,11 @@ bool backup_save(const fs::path& folder, const std::string& name, std::string& e
     }
     fs::create_directories(dir, ec);
     if (ec) return fail(error, "cannot make the saves' history", ec);
-    const auto ticks = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    fs::path destination;
+    const auto ticks = std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
     for (unsigned sequence = 0;; ++sequence) {
         std::ostringstream n;
+        n.imbue(std::locale::classic());
         n << std::setw(20) << std::setfill('0') << ticks << '-' << std::setw(6) << sequence << ".bak";
         destination = dir / n.str();
         const bool exists = fs::exists(destination, ec);
@@ -215,6 +247,12 @@ bool backup_save(const fs::path& folder, const std::string& name, std::string& e
         fs::remove(temporary, ec);
         return fail(error, "cannot keep the save's copy", reason);
     }
+    error.clear();
+    return true;
+}
+
+bool retain_backups(const fs::path& folder, const fs::path& dir, std::string& error) {
+    std::error_code ec;
     std::vector<fs::path> copies;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         std::string backup_name, why;
@@ -230,7 +268,17 @@ bool backup_save(const fs::path& folder, const std::string& name, std::string& e
     return true;
 }
 
+}  // namespace
+
+bool backup_save(const fs::path& folder, const std::string& name, std::string& error) {
+    const std::lock_guard lock(history_mutex);
+    fs::path snapshot;
+    return snapshot_save(folder, name, snapshot, error) &&
+           (snapshot.empty() || retain_backups(folder, snapshot.parent_path(), error));
+}
+
 std::vector<SaveBackup> save_backups(const fs::path& folder) {
+    const std::lock_guard lock(history_mutex);
     std::vector<SaveBackup> out;
     std::error_code ec;
     for (const auto& s : kSaves) {
@@ -238,17 +286,22 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
         if (!fs::is_directory(dir, ec)) continue;
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
             std::string name, why;
-            if (!backup_path(folder, it->path(), name, why)) continue;
-            const std::string stamp = qilin::utf8_path(it->path().stem()).substr(0, 20);
-            const auto seconds = static_cast<std::time_t>(std::strtoll(stamp.c_str(), nullptr, 10) / 1000000);
-            std::tm calendar{};
+            int64_t ticks = 0;
+            if (!backup_path(folder, it->path(), name, why, &ticks)) continue;
+            const auto whole_seconds = ticks / 1000000;
+            const char* when = "Unknown date";
+            char formatted[40]{};
+            if (std::in_range<std::time_t>(whole_seconds)) {
+                const auto seconds = static_cast<std::time_t>(whole_seconds);
+                std::tm calendar{};
 #if defined(_WIN32)
-            localtime_s(&calendar, &seconds);
+                const bool converted = localtime_s(&calendar, &seconds) == 0;
 #else
-            localtime_r(&seconds, &calendar);
+                const bool converted = localtime_r(&seconds, &calendar) != nullptr;
 #endif
-            char when[40]{};
-            std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &calendar);
+                if (converted && std::strftime(formatted, sizeof formatted, "%Y-%m-%d %H:%M:%S", &calendar) != 0)
+                    when = formatted;
+            }
             out.push_back({it->path(), std::string(s.label) + " / " + when});
         }
     }
@@ -257,6 +310,7 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
 }
 
 bool request_save_restore(const fs::path& folder, const fs::path& backup, std::string& error) {
+    const std::lock_guard lock(history_mutex);
     std::string name;
     if (!backup_path(folder, backup, name, error)) return false;
     const std::string line = backup.lexically_relative(folder / kHistory).generic_string() + "\n";
@@ -264,6 +318,7 @@ bool request_save_restore(const fs::path& folder, const fs::path& backup, std::s
 }
 
 bool apply_save_restore(const fs::path& folder, std::string& error) {
+    const std::lock_guard lock(history_mutex);
     const fs::path request = folder / kRequest;
     std::error_code ec;
     std::string relative;
@@ -278,13 +333,14 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
     const fs::path backup = folder / kHistory / qilin::native_path(relative);
     std::string name;
     if (!backup_path(folder, backup, name, error)) return false;
-    // The copy is staged before the present save is kept: keeping it may
-    // remove the oldest copy, which may be the one asked for.
+    // Delay retention until replacement succeeds. The requested snapshot
+    // must remain available for a retry if the current save is locked.
     const fs::path target = folder / name;
     fs::path temporary = target;
     temporary += ".restore.tmp";
     if (!copy_flushed(backup, temporary, error)) return false;
-    if (!backup_save(folder, name, error)) {
+    fs::path snapshot;
+    if (!snapshot_save(folder, name, snapshot, error)) {
         fs::remove(temporary, ec);
         return false;
     }
@@ -292,12 +348,16 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
     if (ec) {
         const auto reason = ec;
         fs::remove(temporary, ec);
+        if (!snapshot.empty()) fs::remove(snapshot, ec);
         return fail(error, "cannot restore " + qilin::utf8_path(target), reason);
     }
     fs::remove(request, ec);
     if (ec) return fail(error, "the save was restored, but the request couldn't be removed", ec);
     qilin::rt::log("saves: %s restored from %s", name.c_str(), relative.c_str());
-    error.clear();
+    if (!snapshot.empty() && !retain_backups(folder, snapshot.parent_path(), error)) {
+        error = "the save was restored, but " + error;
+        return false;
+    }
     return true;
 }
 
@@ -329,8 +389,18 @@ void restart_program() {
     STARTUPINFOW si{};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
+    std::wstring executable(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD size = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+        if (!size) qilin::rt::fatal("restart: cannot find the running program (error %lu)", GetLastError());
+        if (size < executable.size()) {
+            executable.resize(size);
+            break;
+        }
+        executable.resize(executable.size() * 2);
+    }
     std::wstring line = GetCommandLineW();
-    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    if (!CreateProcessW(executable.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
         qilin::rt::fatal("restart: cannot start the program again (error %lu)", GetLastError());
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);

@@ -46,12 +46,15 @@ fill() {
         awk '
         function stop(text) { printf "fill: %s:%d: %s\n", FILENAME, FNR, text > "/dev/stderr"; failed = 1; exit 1 }
         function known(name) { if (!(("FILL_" name) in ENVIRON)) stop("no value for @" name "@") }
-        function holds(test,   name, want, negate) {
+        function holds(test,   name, want, negate, equals) {
             negate = sub(/^!/, "", test)
-            name = test; want = ""
-            if (index(test, "=")) { name = substr(test, 1, index(test, "=") - 1); want = substr(test, index(test, "=") + 1) }
+            equals = index(test, "=")
+            name = equals ? substr(test, 1, equals - 1) : test
             known(name)
-            if (want != "") return (ENVIRON["FILL_" name] == want) != negate
+            if (equals) {
+                want = substr(test, equals + 1)
+                return (ENVIRON["FILL_" name] == want) != negate
+            }
             return (ENVIRON["FILL_" name] != "" && ENVIRON["FILL_" name] != "0") != negate
         }
         function subst(line,   out, i, rest, j, name) {
@@ -72,8 +75,12 @@ fill() {
             }
             return out line
         }
-        /^@IF [^@]*@$/ { if (open) stop("@IF@ inside @IF@"); open = 1; keep = holds(substr($0, 5, length($0) - 5)); next }
-        /^@ELSE@$/     { if (!open) stop("@ELSE@ without @IF@"); keep = !keep; next }
+        /^@IF [^@]*@$/ { if (open) stop("@IF@ inside @IF@"); open = 1; seen_else = 0; keep = holds(substr($0, 5, length($0) - 5)); next }
+        /^@ELSE@$/     {
+            if (!open) stop("@ELSE@ without @IF@")
+            if (seen_else) stop("duplicate @ELSE@")
+            seen_else = 1; keep = !keep; next
+        }
         /^@END@$/      { if (!open) stop("@END@ without @IF@"); open = 0; next }
         !open || keep  { print subst($0) }
         END { if (!failed && open) { printf "fill: %s: @IF@ without @END@\n", FILENAME > "/dev/stderr"; exit 1 } }

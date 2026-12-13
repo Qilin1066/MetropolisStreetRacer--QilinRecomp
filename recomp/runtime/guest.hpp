@@ -899,13 +899,13 @@ inline void mac_l(Context& c, uint32_t a, uint32_t b) {
     c.macl = static_cast<uint32_t>(mac);
 }
 // mac.w: MACH:MACL += (signed 16-bit) a * b; with S set, MACL alone
-// saturates to 32 bits and MACH's low bit records the overflow.
+// saturates to 32 bits and overflow sets MACH to 1.
 inline void mac_w(Context& c, uint32_t a, uint32_t b) {
     const int32_t product = int32_t(int16_t(a)) * int16_t(b);
     if (c.s) {
         const int64_t sum = int64_t(int32_t(c.macl)) + product;
-        if (sum > INT32_MAX) c.macl = 0x7FFFFFFFu, c.mach |= 1;
-        else if (sum < INT32_MIN) c.macl = 0x80000000u, c.mach |= 1;
+        if (sum > INT32_MAX) c.macl = 0x7FFFFFFFu, c.mach = 1;
+        else if (sum < INT32_MIN) c.macl = 0x80000000u, c.mach = 1;
         else c.macl = static_cast<uint32_t>(sum);
     } else {
         const uint64_t mac = (uint64_t(c.mach) << 32 | c.macl) + static_cast<uint64_t>(int64_t(product));

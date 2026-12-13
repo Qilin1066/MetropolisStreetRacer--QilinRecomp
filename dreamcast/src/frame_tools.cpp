@@ -40,8 +40,11 @@ bool list(std::string_view text, std::vector<uint64_t>& out) {
 bool number(std::string_view text, uint64_t& value) {
     if (text.empty()) return false;
     const auto end = text.data() + text.size();
-    const auto result = std::from_chars(text.data(), end, value);
-    return result.ec == std::errc{} && result.ptr == end;
+    uint64_t parsed = 0;
+    const auto result = std::from_chars(text.data(), end, parsed);
+    if (result.ec != std::errc{} || result.ptr != end) return false;
+    value = parsed;
+    return true;
 }
 
 std::optional<unsigned> render_scale(std::string_view text) {
@@ -141,7 +144,7 @@ void InputScript::apply(unsigned port, uint64_t picture, maple::Controls& contro
 bool Captures::includes(uint64_t picture) const {
     if (folder.empty()) return false;
     if (!exact.empty()) return std::binary_search(exact.begin(), exact.end(), picture);
-    return picture >= first && picture <= last && picture % every == 0;
+    return every != 0 && picture >= first && picture <= last && picture % every == 0;
 }
 
 bool parse_captures(std::string_view text, Captures& out) {
@@ -174,12 +177,15 @@ bool parse_dumps(std::string_view text, Captures& out) {
 bool ppm_pixels(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, std::vector<uint8_t>& rgb) {
     const uint64_t pixels = uint64_t{width} * height;
     if (pixels == 0 || rgba.size() % 4 != 0 || rgba.size() / 4 != pixels) return false;
-    rgb.resize(rgba.size() / 4 * 3);
+    const size_t rgb_size = rgba.size() / 4 * 3;
+    if (rgb_size > rgb.size()) rgb.resize(rgb_size);
     for (size_t i = 0, o = 0; i < rgba.size(); i += 4, o += 3) {
         rgb[o] = rgba[i];
         rgb[o + 1] = rgba[i + 1];
         rgb[o + 2] = rgba[i + 2];
     }
+    // Keep aliased source pixels alive until the forward compaction is done.
+    rgb.resize(rgb_size);
     return true;
 }
 

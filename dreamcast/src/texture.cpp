@@ -19,20 +19,35 @@ namespace {
 [[noreturn]] void unsupported(const Params& p) { throw rt::Stop{rt::Stop::Unsupported, 0, p.tcw}; }
 
 constexpr uint32_t rgba(uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return r | g << 8 | b << 16 | a << 24; }
-constexpr uint32_t x5(uint32_t v) { return v << 3 | v >> 2; }
-constexpr uint32_t x6(uint32_t v) { return v << 2 | v >> 4; }
-constexpr uint32_t x4(uint32_t v) { return v << 4 | v; }
 
-constexpr uint32_t argb1555(uint32_t t) { return rgba(x5((t >> 10) & 31u), x5((t >> 5) & 31u), x5(t & 31u), t & 0x8000u ? 255u : 0u); }
-constexpr uint32_t rgb565(uint32_t t) { return rgba(x5(t >> 11), x6((t >> 5) & 63u), x5(t & 31u), 255u); }
-constexpr uint32_t argb4444(uint32_t t) { return rgba(x4((t >> 8) & 15u), x4((t >> 4) & 15u), x4(t & 15u), x4(t >> 12)); }
+// Twiddled colours replicate the top bits. Raster colours leave the low
+// bits zero so repeated render-to-texture passes do not accumulate dither.
+template <unsigned Bits, bool Replicate>
+constexpr uint32_t expand(uint32_t value) {
+    return value << (8 - Bits) | (Replicate ? value >> (2 * Bits - 8) : 0);
+}
+
+template <bool Replicate = true>
+constexpr uint32_t argb1555(uint32_t t) {
+    return rgba(expand<5, Replicate>((t >> 10) & 31u), expand<5, Replicate>((t >> 5) & 31u),
+                expand<5, Replicate>(t & 31u), t & 0x8000u ? 255u : 0u);
+}
+template <bool Replicate = true>
+constexpr uint32_t rgb565(uint32_t t) {
+    return rgba(expand<5, Replicate>(t >> 11), expand<6, Replicate>((t >> 5) & 63u), expand<5, Replicate>(t & 31u), 255u);
+}
+template <bool Replicate = true>
+constexpr uint32_t argb4444(uint32_t t) {
+    return rgba(expand<4, Replicate>((t >> 8) & 15u), expand<4, Replicate>((t >> 4) & 15u),
+                expand<4, Replicate>(t & 15u), expand<4, Replicate>(t >> 12));
+}
 constexpr uint32_t argb8888(uint32_t t) { return rgba((t >> 16) & 255u, (t >> 8) & 255u, t & 255u, t >> 24); }
 
-template <uint32_t Format>
+template <uint32_t Format, bool Replicate = true>
 constexpr uint32_t texel16(uint32_t t) {
-    if constexpr (Format == kArgb1555) return argb1555(t);
-    else if constexpr (Format == kRgb565) return rgb565(t);
-    else return argb4444(t);
+    if constexpr (Format == kArgb1555) return argb1555<Replicate>(t);
+    else if constexpr (Format == kRgb565) return rgb565<Replicate>(t);
+    else return argb4444<Replicate>(t);
 }
 
 // Choose the format outside the pixel loop for both scalar and SIMD decoding.
@@ -170,30 +185,33 @@ void decode_twiddled(uint32_t w, uint32_t h, uint32_t* out, Fetch fetch) {
 }
 
 #if defined(__x86_64__) || defined(_M_X64)
-__m128i expand5(__m128i v) { return _mm_or_si128(_mm_slli_epi16(v, 3), _mm_srli_epi16(v, 2)); }
-__m128i expand6(__m128i v) { return _mm_or_si128(_mm_slli_epi16(v, 2), _mm_srli_epi16(v, 4)); }
-__m128i expand4(__m128i v) { return _mm_or_si128(_mm_slli_epi16(v, 4), v); }
+template <unsigned Bits, bool Replicate>
+__m128i expand(__m128i value) {
+    const auto high = _mm_slli_epi16(value, 8 - Bits);
+    if constexpr (Replicate) return _mm_or_si128(high, _mm_srli_epi16(value, 2 * Bits - 8));
+    else return high;
+}
 
 // Eight packed pixels to two vectors of RGBA8. All lanes are little-endian.
-template <uint32_t Format>
+template <uint32_t Format, bool Replicate = true>
 void decode8(__m128i packed, uint32_t* first, uint32_t* second) {
     constexpr int shift_r = Format == kRgb565 ? 11 : Format == kArgb1555 ? 10 : 8;
     constexpr int shift_g = Format == kArgb4444 ? 4 : 5;
     const auto field = [&](int mask, __m128i v) { return _mm_and_si128(v, _mm_set1_epi16(static_cast<short>(mask))); };
     __m128i r, g, b, a;
     if constexpr (Format == kArgb4444) {
-        r = expand4(field(15, _mm_srli_epi16(packed, shift_r)));
-        g = expand4(field(15, _mm_srli_epi16(packed, shift_g)));
-        b = expand4(field(15, packed));
-        a = expand4(_mm_srli_epi16(packed, 12));
+        r = expand<4, Replicate>(field(15, _mm_srli_epi16(packed, shift_r)));
+        g = expand<4, Replicate>(field(15, _mm_srli_epi16(packed, shift_g)));
+        b = expand<4, Replicate>(field(15, packed));
+        a = expand<4, Replicate>(_mm_srli_epi16(packed, 12));
     } else {
-        r = expand5(field(31, _mm_srli_epi16(packed, shift_r)));
-        b = expand5(field(31, packed));
+        r = expand<5, Replicate>(field(31, _mm_srli_epi16(packed, shift_r)));
+        b = expand<5, Replicate>(field(31, packed));
         if constexpr (Format == kRgb565) {
-            g = expand6(field(63, _mm_srli_epi16(packed, shift_g)));
+            g = expand<6, Replicate>(field(63, _mm_srli_epi16(packed, shift_g)));
             a = _mm_set1_epi16(255);
         } else {
-            g = expand5(field(31, _mm_srli_epi16(packed, shift_g)));
+            g = expand<5, Replicate>(field(31, _mm_srli_epi16(packed, shift_g)));
             a = field(255, _mm_srai_epi16(packed, 15));
         }
     }
@@ -219,10 +237,10 @@ void decode_raster16(const uint8_t* src, uint32_t* dst, uint32_t width) {
 #if defined(__x86_64__) || defined(_M_X64)
     for (; width - x >= 8; x += 8) {
         const auto packed = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + 2 * x));
-        decode8<Format>(packed, dst + x, dst + x + 4);
+        decode8<Format, false>(packed, dst + x, dst + x + 4);
     }
 #endif
-    for (; x < width; ++x) dst[x] = texel16<Format>(rd16(src, x));
+    for (; x < width; ++x) dst[x] = texel16<Format, false>(rd16(src, x));
 }
 
 template <uint32_t Format>
@@ -258,7 +276,7 @@ uint32_t bytes(const Params& p) {
         if (mipmapped(p.tcw) || p.stride == 0) unsupported(p);
         return p.stride * 32u * p.height * 2u;
     }
-    if (fmt == kYuv422 && twiddled(p.tcw)) unsupported(p);
+    if (fmt == kYuv422 && mipmapped(p.tcw) && !twiddled(p.tcw)) unsupported(p);
     const uint32_t texels = p.width * p.height;
     return level_offset(p, p.width) + (fmt == kPalette8 ? texels : fmt == kPalette4 ? texels / 2 : texels * 2);
 }
@@ -273,14 +291,14 @@ uint32_t levels(const Params& p) {
 void decode(const Params& p, const uint8_t* data, uint32_t* out) { decode_level(p, data, 0, out); }
 
 void decode_level(const Params& p, const uint8_t* data, uint32_t level, uint32_t* out) {
-    const uint32_t fmt = format(p.tcw), w = std::max(p.width >> level, 1u), h = std::max(p.height >> level, 1u);
     if (level >= levels(p)) unsupported(p);
+    const uint32_t fmt = format(p.tcw), w = std::max(p.width >> level, 1u), h = std::max(p.height >> level, 1u);
     const uint8_t* d = data + level_offset(p, w);
     if (vq(p.tcw)) {
         // The codebook: 256 blocks of four 16-bit texels, in twiddled order
         // ((0,0), (0,1), (1,0), (1,1) as x, y).
-        if (w == 1) {  // a block's first texel
-            with_texel16(fmt, [&]<uint32_t Format> { out[0] = texel16<Format>(rd16(data, d[0] * 4u)); });
+        if (w == 1) {  // The 1x1 mip uses the codebook block's texel 3 (1,1).
+            with_texel16(fmt, [&]<uint32_t Format> { out[0] = texel16<Format>(rd16(data, d[0] * 4u + 3u)); });
             return;
         }
         if (w > 2 * kMaxSide || h > 2 * kMaxSide) unsupported(p);
@@ -330,6 +348,20 @@ void decode_level(const Params& p, const uint8_t* data, uint32_t level, uint32_t
     }
     const uint32_t row = stride_select(p.tcw) ? p.stride * 32u : w;  // texels stored per row
     if (fmt == kYuv422) {
+        if (twiddled(p.tcw)) {
+            if (w == 1 && h == 1 && mipmapped(p.tcw)) {
+                out[0] = rgb565(rd16(d, 0));  // the last mip has no chroma-sharing neighbour
+                return;
+            }
+            if ((w & 1u) || w > kMaxSide || h > kMaxSide) unsupported(p);
+            uint32_t cols[kMaxSide], rows[kMaxSide];
+            twiddle_tables(w, h, cols, rows);
+            for (uint32_t y = 0; y < h; ++y)
+                for (uint32_t x = 0; x < w; x += 2)
+                    yuv_pair(rd16(d, cols[x] + rows[y]), rd16(d, cols[x + 1] + rows[y]), out + y * w + x);
+            return;
+        }
+        if ((w & 1u) || mipmapped(p.tcw)) unsupported(p);
         for (uint32_t y = 0; y < h; ++y)
             for (uint32_t x = 0; x < w; x += 2) {
                 uint32_t pair[2] = {rgba(0, 0, 0, 255), rgba(0, 0, 0, 255)};

@@ -56,7 +56,7 @@ struct Decoder {
     void parameter(const uint32_t* w);
     void global(const uint32_t* w);
     void vertex(const uint32_t* w);
-    void end_list();
+    void end_list(uint32_t pcw);
 };
 Decoder g;
 
@@ -83,7 +83,7 @@ unsigned size_of(const Decoder& d, uint32_t pcw) {
     case kUserTileClip:
     case kObjectListSet: return 32;
     case kPolygon: {
-        const uint32_t lt = list_type(pcw);
+        const uint32_t lt = d.in_list ? uint32_t(d.list) : list_type(pcw);
         if (lt == kOpaqueModifier || lt == kTranslucentModifier) return 32;
         const bool vol = pcw & 0x40u, tex = pcw & 0x08u, off = pcw & 0x04u;
         const uint32_t ct = (pcw >> 4) & 3u;
@@ -126,7 +126,7 @@ void Decoder::take(const uint8_t* data, unsigned bytes) {
 void Decoder::parameter(const uint32_t* w) {
     const uint32_t word = w[0];
     switch (para_type(word)) {
-    case kEndOfList: end_list(); return;
+    case kEndOfList: end_list(word); return;
     case kUserTileClip:  // words 4-7: x min, y min, x max, y max (6 bits for x, 4 for y)
         clip[0] = uint8_t(w[4] & 0x3Fu), clip[1] = uint8_t(w[5] & 0x0Fu), clip[2] = uint8_t(w[6] & 0x3Fu), clip[3] = uint8_t(w[7] & 0x0Fu);
         return;
@@ -204,16 +204,21 @@ void Decoder::vertex(const uint32_t* w) {
         Vertex v[4]{};
         const float ax = f(w[1]), ay = f(w[2]), az = f(w[3]), bx = f(w[4]), by = f(w[5]), bz = f(w[6]);
         const float cx = f(w[7]), cy = f(w[8]), cz = f(w[9]), dx = f(w[10]), dy = f(w[11]);
-        const float e1x = bx - ax, e1y = by - ay, e1z = bz - az, e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-        const float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-        const float dz = nz != 0.0f ? az - (nx * (dx - ax) + ny * (dy - ay)) / nz : az;
+        const float ab_x = bx - ax, ab_y = by - ay, ac_x = cx - ax, ac_y = cy - ay;
+        const float ad_x = dx - ax, ad_y = dy - ay, area = ab_x * ac_y - ab_y * ac_x;
+        // D shares the depth and texture coordinate planes through A, B and C.
+        // For a degenerate plane keep the old depth and parallelogram UV fallback.
+        const float weight_b = area != 0.0f ? (ad_x * ac_y - ad_y * ac_x) / area : -1.0f;
+        const float weight_c = area != 0.0f ? (ab_x * ad_y - ab_y * ad_x) / area : 1.0f;
+        const float dz = area != 0.0f ? az + weight_b * (bz - az) + weight_c * (cz - az) : az;
         const float xs[4] = {ax, bx, cx, dx}, ys[4] = {ay, by, cy, dy}, zs[4] = {az, bz, cz, dz};
         float us[4] = {}, vs[4] = {};
         if (textured) {
             us[0] = half(w[13] >> 16), vs[0] = half(w[13] & 0xFFFFu);
             us[1] = half(w[14] >> 16), vs[1] = half(w[14] & 0xFFFFu);
             us[2] = half(w[15] >> 16), vs[2] = half(w[15] & 0xFFFFu);
-            us[3] = us[0] + us[2] - us[1], vs[3] = vs[0] + vs[2] - vs[1];
+            us[3] = us[0] + weight_b * (us[1] - us[0]) + weight_c * (us[2] - us[0]);
+            vs[3] = vs[0] + weight_b * (vs[1] - vs[0]) + weight_c * (vs[2] - vs[0]);
         }
         static constexpr int kOrder[4] = {0, 1, 3, 2};
         for (int k = 0; k < 4; ++k) {
@@ -267,11 +272,11 @@ void Decoder::vertex(const uint32_t* w) {
     if (end_of_strip(w[0])) open_strip = false;
 }
 
-void Decoder::end_list() {
-    if (!in_list) return;  // an empty list's end: nothing was opened
-    if (pending_half) unknown(0);
-    scene.lists_ended |= 1u << list;
-    raise_event(kListEndEvent[list]);
+void Decoder::end_list(uint32_t word) {
+    const uint32_t ended = in_list ? uint32_t(list) : list_type(word);
+    if (ended > kPunchThrough || pending_half) unknown(word);
+    scene.lists_ended |= 1u << ended;
+    raise_event(kListEndEvent[ended]);
     in_list = false, have_global = false, open_strip = false, open_modifier = false;
 }
 
@@ -280,18 +285,21 @@ uint8_t g_word_block[32];
 unsigned g_word_bytes = 0;
 
 void block_write(uint32_t a, const uint8_t* data, unsigned n) {
-    if (a >= 0x10800000u || n % 32 || g_word_bytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
+    if ((a & 0x00800000u) || n % 32 || g_word_bytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     g.take(data, n);
 }
 void word_write(uint32_t a, uint32_t v, unsigned n) {
-    if (a >= 0x10800000u || n != 4 || (a & 31u) != g_word_bytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
+    if ((a & 0x00800000u) || n != 4 || (a & 31u) != g_word_bytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     std::memcpy(g_word_block + g_word_bytes, &v, 4);
     if ((g_word_bytes += 4) == 32) g_word_bytes = 0, g.take(g_word_block, 32);
 }
 
 }  // namespace
 
-void map() { rt::map({0x10000000u, 0x11000000u, "tile accelerator input", nullptr, word_write, block_write}); }
+void map() {
+    rt::map({0x10000000u, 0x11000000u, "tile accelerator input", nullptr, word_write, block_write});
+    rt::map({0x12000000u, 0x13000000u, "tile accelerator input mirror", nullptr, word_write, block_write});
+}
 
 // Scenes finished in other parameter buffers, by the buffer's address (TA_ISP_BASE when their lists
 // began). The game builds the next scene's lists in a second buffer while the last renders, and
@@ -306,22 +314,27 @@ uint32_t g_building = kNoBase;
 size_t g_oldest = 0;  // the slot to reuse when neither holds the base
 
 void list_init(uint32_t base) {
-    if (g_building != kNoBase) {  // the scene built so far is kept for its buffer
-        // Its own buffer's slot, else a free one, else the one kept longest.
-        size_t slot = g_built.size();
-        for (size_t i = 0; i < g_built.size(); ++i)
-            if (g_built[i].base == g_building) slot = i;
-        for (size_t i = 0; i < g_built.size() && slot == g_built.size(); ++i)
-            if (g_built[i].base == kNoBase) slot = i;
-        if (slot == g_built.size()) slot = g_oldest;
+    for (Built& b : g_built)
+        if (b.base == base) b.base = kNoBase;  // reuse the slot of the overwritten scene
+    if (g_building != kNoBase && g_building != base) {
+        size_t slot = g_oldest;
+        for (size_t i = 0; i < g_built.size(); ++i) {
+            if (g_built[i].base == kNoBase) {
+                slot = i;
+                break;
+            }
+        }
         std::swap(g_built[slot].scene, g.scene);  // the slot's old scene's storage is reused
         g_built[slot].base = g_building;
         if (slot == g_oldest) g_oldest = (g_oldest + 1) % g_built.size();
     }
-    for (Built& b : g_built)
-        if (b.base == base) b.base = kNoBase;  // overwritten by the scene beginning
     g_building = base;
     g.scene.clear();
+    reset_input();
+}
+
+void reset_input() {
+    g_word_bytes = 0;
     g.in_list = false, g.have_global = false, g.open_strip = false, g.pending_half = false, g.open_modifier = false;
 }
 

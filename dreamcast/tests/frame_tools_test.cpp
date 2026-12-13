@@ -72,6 +72,11 @@ int main() {
           "one bad per-port text keeps the whole previous script");
 
     // QILIN_SCREEN and QILIN_SCALE (Metropolis Street Racer's checks).
+    uint64_t parsed_number = 77;
+    check(!number("123oops", parsed_number) && parsed_number == 77 &&
+          !number("18446744073709551616", parsed_number) && parsed_number == 77 &&
+          number("0", parsed_number) && parsed_number == 0,
+          "unsigned number parsing only writes a complete value");
     const auto screen = screen_size("1280x960");
     check(screen && screen->width == 1280 && screen->height == 960, "a screen size is read");
     check(!screen_size("1280x960extra") && !screen_size("4294967424x960") && !screen_size("1280x+960") &&
@@ -83,6 +88,10 @@ int main() {
     Captures captures;
     check(parse_captures("frames", captures) && captures.includes(60) && !captures.includes(61),
           "capture default cadence stays at 60");
+    captures.every = 0;
+    check(!captures.includes(0) && !captures.includes(60), "zero cadence disables periodic captures");
+    captures.exact = {60};
+    check(captures.includes(60) && !captures.includes(61), "an exact list works with periodic captures disabled");
     check(parse_captures("frames,2,4-8", captures) && !captures.includes(2) && captures.includes(4) &&
           captures.includes(8) && !captures.includes(10), "capture window boundaries are inclusive");
     check(parse_captures("frames,@10,1,10,7", captures) && captures.exact.size() == 3 &&
@@ -98,6 +107,9 @@ int main() {
     const std::array<uint8_t, 8> rgba{4, 5, 6, 7, 8, 9, 10, 11};
     std::vector<uint8_t> rgb;
     check(ppm_pixels(rgba, 1, 2, rgb) && rgb == std::vector<uint8_t>{4, 5, 6, 8, 9, 10}, "PPM strips alpha and retains RGB order");
+    std::vector<uint8_t> in_place{1, 2, 4, 5, 6, 7, 8, 9, 10, 11};
+    check(ppm_pixels(std::span(in_place).subspan(2), 1, 2, in_place) &&
+          in_place == rgb, "RGB can be compacted from an interior span of the destination");
     check(!ppm_pixels(rgba, 0, 0, rgb) && !ppm_pixels(rgba, 2, 2, rgb) &&
           !ppm_pixels(std::span(rgba).first(7), 1, 2, rgb), "reject invalid screenshot dimensions and partial pixels");
     return failures ? 1 : 0;

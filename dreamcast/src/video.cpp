@@ -57,6 +57,7 @@ std::optional<uint32_t> g_last_presented;  // renderer framebuffer address, neve
 // QILIN_SHOT_SCREEN=1 (headless): each shot also as the screen shows it (screen_<n>.ppm: the
 // window's picture after scaling, SMAA, FSR and the look), at the headless target's size.
 bool g_shot_screen = false;
+uint64_t g_screen_shot_revision = 0;  // the requested rendering, until it is presented
 uint32_t g_target_width = 0, g_target_height = 0;
 bool g_drawn = false;  // new guest render since the last vertical blank
 bool g_present_pending = false;  // the compositor still needs the latest frame
@@ -260,7 +261,7 @@ void start() {
     g_data = qilin::host::user_folder();
     // A restore asked for from the menu: before anything reads the saves.
     if (std::string error; !apply_save_restore(g_data, error))
-        rt::log("saves: the restore asked for wasn't done (%s); restore-save.txt is kept", error.c_str());
+        rt::log("saves: restore request: %s", error.c_str());
     std::vector<std::string> settings_problems;
     g_settings = load_settings(g_data, &settings_problems);
     game::set_console(g_settings.language, g_settings.stereo);
@@ -517,8 +518,8 @@ static void log_presentation() {
 void vblank() {
     if (g_blank_hook) g_blank_hook();
     if (!g_renderer) return;
-    measure_screen();
     run_menu();
+    measure_screen();
     // The settings the menu may have changed: each is nothing to do while unchanged.
     g_renderer->set_anisotropy(g_settings.anisotropy);
     g_renderer->set_msaa(g_settings.msaa);
@@ -537,7 +538,6 @@ void vblank() {
         p = g_renderer->picture(address);
     }
     if (!p.image) return;
-    bool shoot = false;
     if (g_drawn) {
         // Keep guest picture numbers, captures and replay timing independent
         // of whether the host compositor can accept this frame immediately.
@@ -545,12 +545,15 @@ void vblank() {
         g_present_pending = true;
         ++g_pictures;
         dump_ram_if_asked();
-        shoot = g_shots.includes(g_pictures);
+        const bool shoot = g_shots.includes(g_pictures);
+        g_screen_shot_revision = shoot && g_shot_screen ? p.revision : 0;
         if (shoot) shot(g_renderer->read_back(address), p.width, p.height);
     }
     // 4:3, widened as it was drawn: never stretched (a movie is never widened).
     if (g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / p.scale, true, p.revision)) {
-        if (shoot && g_shot_screen) shot(g_display->read_back(), g_target_width, g_target_height, "screen_");
+        if (g_screen_shot_revision == p.revision)
+            shot(g_display->read_back(), g_target_width, g_target_height, "screen_");
+        g_screen_shot_revision = 0;
         g_last_presented = address;
         g_present_pending = false;
         if (g_menu) g_menu->frame_shown();  // (F9: a capture takes it)
@@ -677,8 +680,8 @@ maple::Controls controls(unsigned port) {
     maple::Controls c;
     if (port > 3) return c;
     if (!g_display) {
-        // Scripted pads are there for the driver's first look for controllers,
-        // which can come before the window.
+        // The driver can look for controllers before the window is open.
+        c.connected = port == 0;
         apply_scripted(c, port);
         return c;
     }

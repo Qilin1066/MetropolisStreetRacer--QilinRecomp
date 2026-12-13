@@ -73,6 +73,8 @@ void feed(const uint8_t* data, unsigned n);
 // (TA_ISP_BASE). The scene built before it is kept for its own buffer.
 inline constexpr uint32_t kNoBase = 0xFFFFFFFFu;
 void list_init(uint32_t base);
+// Reset the input decoder for a soft reset or the next pass of a scene.
+void reset_input();
 // The scene built in the parameter buffer at `base` (PARAM_BASE, for a render): the one being built
 // if that's its buffer, else the last finished there; the one being built if none was.
 const Scene& scene(uint32_t base);

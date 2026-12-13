@@ -336,6 +336,9 @@ void log_command(const uint8_t* cmd) {
 }
 
 void take_commands() {
+    // Commands can change pan and CD gains through the driver, outside the
+    // register write hook. Render elapsed samples with their previous values.
+    sound::sync();
     wr32(kFlag, 0);
     for (uint32_t n = 0; n < kSlots; ++n) {
         const uint32_t at = kQueue + 16u * g_next_slot;
@@ -452,9 +455,11 @@ void start_driver() {
     else if (table[0] == kDriver190.active && table[1] == kDriver190.messages && table[2] == kDriver190.positions) g_driver = kDriver190;
     else throw rt::Stop{rt::Stop::Unsupported, 0, table[0]};  // a sound driver the stand-in doesn't know
     if (g_trace) std::fprintf(stderr, "sound: the driver is version %s\n", g_driver.version);
-    g_driver_started = true;
+    g_next_slot = 0;
+    g_deferred_key_on = false;
     for (unsigned port = 0; port < 64; ++port)
         for (unsigned w = 0; w < kRegisters; ++w) set_shadow(port, w, rd32(g_driver.templ + 4 * w));
+    sound::sync();
     const uint32_t full = 0xFu, zero = 0;
     std::memcpy(g_regs + 0x2800u, &full, 4);
     std::memcpy(g_regs + 0x2040u, &zero, 4), std::memcpy(g_regs + 0x2044u, &zero, 4);
@@ -463,6 +468,7 @@ void start_driver() {
     const uint32_t free_from = 0x30040u;
     wr32(0xB408u, free_from);
     wr32(0xECu, free_from);
+    g_driver_started = true;
 }
 
 void reg_write(uint32_t a, uint32_t v, unsigned n) {
@@ -475,7 +481,10 @@ void reg_write(uint32_t a, uint32_t v, unsigned n) {
     uint32_t value = previous;
     std::memcpy(reinterpret_cast<uint8_t*>(&value) + (a & 3u), &v, n);
     store_register(off, previous, value);
-    if (kRegLo + off == kArmReset && (previous & 1u) && !(value & 1u)) start_driver();
+    if (kRegLo + off == kArmReset && ((previous ^ value) & 1u)) {
+        if (value & 1u) g_driver_started = false;
+        else start_driver();
+    }
 }
 
 }  // namespace

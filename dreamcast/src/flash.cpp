@@ -58,7 +58,6 @@ void load() {
 // copies are whole saves, not one save's steps.
 
 bool commit(std::vector<uint8_t>& image) {
-    if (image == g_flash) return true;
     // The last write failed (logged by the writer): this one is refused, and
     // the flash as the game last had it accepted is tried again.
     if (g_writer.failed()) {
@@ -66,6 +65,7 @@ bool commit(std::vector<uint8_t>& image) {
         rt::log("flash: a write refused: the last save to %s failed", qilin::utf8_path(g_file).c_str());
         return false;
     }
+    if (image == g_flash) return true;
     g_flash.swap(image);
     g_writer.post(g_flash.data(), g_flash.size());
     return true;

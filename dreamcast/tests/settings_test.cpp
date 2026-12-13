@@ -7,9 +7,18 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <stdexcept>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #include "qilin/host/pad.hpp"
 #include "settings.hpp"
@@ -74,12 +83,15 @@ int main() {
         tc::Settings display;
         display.scale = 3;
         display.anisotropy = 8;
+        display.scaling = qilin::host::Scaling::stretch;
         const std::string saved = tc::settings_text(display);
         tc::set_original_display(display, true);
         check(display.scale == 1 && display.anisotropy == 1, "Original uses native resolution and filtering");
+        check(display.scaling == qilin::host::Scaling::fit, "Original preserves the picture's aspect ratio");
         check(tc::settings_text(display) == saved, "Original does not change the saved picture settings");
         tc::set_original_display(display, false);
         check(display.scale == 3 && display.anisotropy == 8, "leaving Original restores the enhanced settings");
+        check(display.scaling == qilin::host::Scaling::stretch, "leaving Original restores window fill");
     }
     using tc::Binding;
     namespace host = qilin::host;
@@ -175,6 +187,14 @@ int main() {
         x = 0.05f, y = 0.0f;
         tc::apply_stick_deadzone(x, y, 0);
         check(x == 0.05f, "no dead zone: the stick as the pad gives it");
+        x = 0.2f;
+        y = std::numeric_limits<float>::quiet_NaN();
+        tc::apply_stick_deadzone(x, y, 0);
+        check(x == 0.0f && y == 0.0f, "invalid stick coordinates are neutral even with no dead zone");
+        x = std::numeric_limits<float>::infinity();
+        y = 0.5f;
+        tc::apply_stick_deadzone(x, y, 20);
+        check(x == 0.0f && y == 0.0f, "an infinite stick position cannot propagate to the game");
     }
     check(error_of("[controls]\nstick_deadzone = 51\n").rfind("line 2: stick_deadzone is a whole number from 0 to 50", 0) == 0, "a dead zone out of range");
     check(error_of("[display]\ninternal_scale = 9\n").rfind("line 2: internal_scale is a whole number from 1 to 8", 0) == 0, "a scale out of range");
@@ -295,6 +315,12 @@ int main() {
         const tc::Settings corrected = tc::parse_settings_keeping_going("[controls]\na = bad\na = key:W\n", errors);
         check(errors.size() == 1 && corrected.controls[tc::kCtlA].size() == 1 && corrected.controls[tc::kCtlA][0].key == "W",
               "an invalid binding does not hide a later valid one");
+        std::string binary = "[display]\ngpu = Radeon";
+        binary.push_back('\0');
+        binary += "ignored\n[controls]\nvolume = 67\n";
+        check(error_of(binary).starts_with("line 2: a settings line contains a NUL byte"), "NUL in a settings value is rejected with its line");
+        const tc::Settings recovered = tc::parse_settings_keeping_going(binary, errors);
+        check(recovered.gpu == d.gpu && recovered.volume == 67 && errors.size() == 1, "recovery skips a binary setting and keeps later valid lines");
     }
     {
         // The file with mistakes: the game starts, the file as it was is kept beside it, and a clean one written.
@@ -304,6 +330,10 @@ int main() {
         const std::string ini = QILIN_APP ".ini";
         const std::string broken = "[display]\nlook = crt\nvsync = maybe\n[controls]\nvolume = 40\nstart = key:F1\n";
         { std::ofstream(dir / ini, std::ios::binary) << broken; }
+        const auto outside = dir / "independent.txt";
+        { std::ofstream(outside, std::ios::binary) << "independent"; }
+        std::error_code link_error;
+        std::filesystem::create_hard_link(outside, dir / (ini + ".bad"), link_error);
         std::vector<std::string> problems;
         const tc::Settings kept = tc::load_settings(dir, &problems);
         check(kept.look == host::Look::crt && kept.vsync == d.vsync && kept.volume == 40 &&
@@ -316,6 +346,10 @@ int main() {
                   return std::string(std::istreambuf_iterator<char>(in), {}) == broken;
               }(),
               "the file as it was is kept as <game>.ini.bad");
+        if (!link_error) {
+            std::ifstream in(outside, std::ios::binary);
+            check(std::string(std::istreambuf_iterator<char>(in), {}) == "independent", "a replacement recovery file preserves an existing hard link's original");
+        }
         std::string e;
         tc::Settings reread;
         check([&] {
@@ -323,6 +357,22 @@ int main() {
                   return tc::parse_settings(std::string(std::istreambuf_iterator<char>(in), {}), reread, e) && same(reread, kept);
               }(),
               "and <game>.ini is written back clean");
+#if defined(_WIN32)
+        { std::ofstream(dir / ini, std::ios::binary) << broken; }
+        const HANDLE locked = CreateFileW((dir / ini).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(locked != INVALID_HANDLE_VALUE, "fixture cannot replace the open settings file");
+        if (locked != INVALID_HANDLE_VALUE) {
+            problems.clear();
+            tc::load_settings(dir, &problems);
+            CloseHandle(locked);
+            std::ifstream original(dir / ini, std::ios::binary);
+            check(std::string(std::istreambuf_iterator<char>(original), {}) == broken &&
+                  problems.size() >= 2 && problems[0].find(ini + ".bad") != std::string::npos &&
+                  problems[1].find("could not be repaired on disk") != std::string::npos,
+                  "failed repair preserves the original and accurately reports the backup");
+        }
+#endif
         // A folder nothing can be written in (here: one that isn't there): the defaults, and the game goes on.
         problems.clear();
         const tc::Settings unwritable = tc::load_settings(dir / "no-such-folder", &problems);

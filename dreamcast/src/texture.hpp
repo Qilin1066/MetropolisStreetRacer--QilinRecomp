@@ -30,8 +30,10 @@ constexpr bool vq(uint32_t tcw) { return (tcw >> 30) & 1u; }
 // Paletted textures are always twiddled (the bit is part of their palette selector).
 constexpr bool twiddled(uint32_t tcw) { return paletted(tcw) || !((tcw >> 26) & 1u); }
 constexpr bool stride_select(uint32_t tcw) { return !paletted(tcw) && ((tcw >> 25) & 1u) && ((tcw >> 26) & 1u); }
-// Where the texture is in video memory (the 64-bit view).
-constexpr uint32_t address(uint32_t tcw) { return (tcw & 0x1FFFFFu) << 3; }
+// The TCW has 21 address bits, but the Dreamcast has 8 MiB of VRAM in
+// the 64-bit view. The top address bit mirrors the same physical memory.
+inline constexpr uint32_t kMirroredAddressBit = 1u << 20;
+constexpr uint32_t address(uint32_t tcw) { return (tcw & (kMirroredAddressBit - 1u)) << 3; }
 // The palette entries a paletted texture uses: the first, and how many.
 constexpr uint32_t palette_base(uint32_t tcw) {
     return format(tcw) == kPalette4 ? ((tcw >> 21) & 0x3Fu) << 4 : ((tcw >> 25) & 3u) << 8;
