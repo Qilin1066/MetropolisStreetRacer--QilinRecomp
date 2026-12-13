@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-13
+
 ### Changed
 
 - **The lifted code keeps RAM's base in a register** (as Toy Commander's lifter does): each function copies `rt::g_mem` into a local at its start (`QILIN_MEM`) and passes it to the memory accessors (`rt::ld32(mem, a)`), where the global was loaded again after every store and call (a four-push prologue loaded it four times). The game's program is 1.5% smaller (26.8 to 26.4 MB), and the scripted first race (docs/runtime.md, 176 s) used 28.2 s of the game thread's CPU instead of 31.0 (two runs each); the physics log and car states are byte for byte the same.
