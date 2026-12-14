@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <new>
 #include <iterator>
 #include <optional>
 #include <sstream>
@@ -569,7 +570,7 @@ bool GdRom::is_image(const std::filesystem::path& path) {
     return ext == ".cue" || ext == ".gdi" || ext == ".chd";
 }
 
-std::expected<GdRom, std::string> GdRom::open(const std::filesystem::path& image) {
+std::expected<GdRom, std::string> GdRom::open(const std::filesystem::path& image) try {
     const std::string ext = lower_extension(image);
     if (!is_image(image)) return fail(utf8_path(image) + ": not a .cue, .gdi or .chd disc image");
     std::expected<GdRom, std::string> disc = ext == ".cue" ? open_cue(image) : ext == ".gdi" ? open_gdi(image) : open_chd(image);
@@ -583,6 +584,8 @@ std::expected<GdRom, std::string> GdRom::open(const std::filesystem::path& image
         return fail(where + ": tracks 1 and 2 aren't the single-density area: not a GD-ROM");
     if (disc->tracks[1].end() > first.start) return fail(where + ": density areas overlap");
     return disc;
+} catch (const std::bad_alloc&) {
+    return fail("out of memory");
 }
 
 namespace {
@@ -694,7 +697,7 @@ std::expected<std::vector<int16_t>, std::string> GdRom::read_audio(uint32_t sect
     return out;
 }
 
-std::expected<void, std::string> GdRom::read_audio(uint32_t sector, uint32_t count, std::vector<int16_t>& out) const {
+std::expected<void, std::string> GdRom::read_audio(uint32_t sector, uint32_t count, std::vector<int16_t>& out) const try {
     // Validate the whole request before reserving samples: guest counts can be malformed.
     if (auto range = check_range(*this, sector, count, false); !range) return range;
     constexpr uint32_t kSamples = kRawSector / sizeof(int16_t);
@@ -734,9 +737,12 @@ std::expected<void, std::string> GdRom::read_audio(uint32_t sector, uint32_t cou
         i += run;
     }
     return {};
+} catch (const std::bad_alloc&) {
+    audio_.close();
+    return fail("out of memory");
 }
 
-std::expected<void, std::string> GdRom::read(uint32_t sector, uint32_t count, std::span<uint8_t> out) const {
+std::expected<void, std::string> GdRom::read(uint32_t sector, uint32_t count, std::span<uint8_t> out) const try {
     if (out.size() != uint64_t(count) * kSectorData) return fail("GdRom::read: buffer size doesn't match the count");
     if (count > 1)
         if (auto range = check_range(*this, sector, count, true); !range) return std::unexpected(range.error());
@@ -796,15 +802,20 @@ std::expected<void, std::string> GdRom::read(uint32_t sector, uint32_t count, st
         i += run;
     }
     return {};
+} catch (const std::bad_alloc&) {
+    data_.close();
+    return fail("out of memory");
 }
 
-std::expected<std::vector<uint8_t>, std::string> GdRom::system_area() const {
+std::expected<std::vector<uint8_t>, std::string> GdRom::system_area() const try {
     std::vector<uint8_t> ip(size_t(kSystemAreaSectors) * kSectorData);
     if (auto ok = read(kHighDensityStart, kSystemAreaSectors, ip); !ok) return std::unexpected(ok.error());
     return ip;
+} catch (const std::bad_alloc&) {
+    return fail("out of memory");
 }
 
-std::expected<std::vector<GdFile>, std::string> GdRom::files() const {
+std::expected<std::vector<GdFile>, std::string> GdRom::files() const try {
     std::array<uint8_t, kSectorData> pvd;
     // A boot record or another descriptor may precede the primary one.
     for (uint32_t sector = kHighDensityStart + kIsoFirstDescriptor;; ++sector) {
@@ -833,9 +844,11 @@ std::expected<std::vector<GdFile>, std::string> GdRom::files() const {
     for (size_t i = 1; i < out.size(); ++i)
         if (out[i].path == out[i - 1].path) return fail("ISO 9660: two files are named " + out[i].path);
     return out;
+} catch (const std::bad_alloc&) {
+    return fail("out of memory");
 }
 
-std::expected<std::vector<uint8_t>, std::string> GdRom::read_file(const GdFile& file) const {
+std::expected<std::vector<uint8_t>, std::string> GdRom::read_file(const GdFile& file) const try {
     const auto sectors = file_sector_count(file);
     if (auto range = check_range(*this, file.sector, sectors, true); !range)
         return fail(range.error() + " (" + file.path + ")");
@@ -844,6 +857,8 @@ std::expected<std::vector<uint8_t>, std::string> GdRom::read_file(const GdFile& 
         if (auto ok = read(file.sector, sectors, data); !ok) return std::unexpected(ok.error() + " (" + file.path + ")");
     data.resize(file.size);
     return data;
+} catch (const std::bad_alloc&) {
+    return fail("out of memory");
 }
 
 }  // namespace qilin
