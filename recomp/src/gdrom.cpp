@@ -206,6 +206,8 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             if (entry->number == 1) {
                 track.pregap = entry->sector;
                 have_index1 = true;
+            } else if (entry->number > 1) {
+                track.sub_indexes.push_back(entry->sector);
             }
             continue;
         }
