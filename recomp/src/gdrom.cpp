@@ -103,7 +103,8 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     const std::string where = utf8_path(image);
     GdRom disc;
     bool have_area = false, high_density = false, file_used = true;
-    bool have_index0 = false, have_index1 = false;
+    bool have_index1 = false;
+    std::optional<CueIndex> last_index;
     std::filesystem::path file;
     const auto missing_index = [&] {
         return !disc.tracks.empty() && !have_index1;
@@ -163,7 +164,8 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             if (uint64_t(t.start) + t.sectors > kMaxDiscSectors) return fail(where + ": track runs past the disc's end");
             disc.tracks.push_back(std::move(t));
             file_used = true;
-            have_index0 = have_index1 = false;
+            have_index1 = false;
+            last_index.reset();
             continue;
         }
         if (word == "INDEX") {
@@ -172,13 +174,13 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             if (!entry) return fail(where + ": " + entry.error());
             auto& track = disc.tracks.back();
             if (entry->sector >= track.sectors) return fail(where + ": INDEX lies outside track " + std::to_string(track.number));
-            if (entry->number == 0) {
-                if (have_index0) return fail(where + ": duplicate INDEX 00");
-                if (have_index1) return fail(where + ": INDEX 00 must precede INDEX 01");
-                have_index0 = true;
-            }
+            if ((!last_index && entry->number > 1) ||
+                (last_index && entry->number != last_index->number + 1))
+                return fail(where + ": INDEX numbers are out of order in track " + std::to_string(track.number));
+            if (last_index && entry->sector < last_index->sector)
+                return fail(where + ": INDEX positions go backwards in track " + std::to_string(track.number));
+            last_index = *entry;
             if (entry->number == 1) {
-                if (have_index1) return fail(where + ": duplicate INDEX 01");
                 track.pregap = entry->sector;
                 have_index1 = true;
             }

@@ -152,6 +152,17 @@ int main(int argc,char** argv) {
     const auto audio_index = pregap.find("INDEX 01", pregap.find("TRACK 02"));
     pregap.replace(audio_index, 17, "INDEX 00 00:00:00\nINDEX 01 00:00:01");
     check("pregap.cue", pregap, true);
+    const auto indexes = [&](std::string_view marks) {
+        std::string sheet = pregap;
+        const auto end = sheet.find("REM HIGH-DENSITY AREA", audio_index);
+        return sheet.replace(audio_index, end - audio_index, marks);
+    };
+    check("sub-index.cue", indexes("INDEX 01 00:00:00\nINDEX 02 00:00:01\n"), true);
+    check("backward-pregap.cue", indexes("INDEX 00 00:00:01\nINDEX 01 00:00:00\n"), false);
+    check("sub-index-before-start.cue", indexes("INDEX 02 00:00:00\nINDEX 01 00:00:01\n"), false);
+    check("skipped-sub-index.cue", indexes("INDEX 01 00:00:00\nINDEX 03 00:00:01\n"), false);
+    check("duplicate-sub-index.cue", indexes("INDEX 01 00:00:00\nINDEX 02 00:00:01\nINDEX 02 00:00:01\n"), false);
+    check("backward-sub-index.cue", indexes("INDEX 01 00:00:01\nINDEX 02 00:00:00\n"), false);
     if (const auto disc = qilin::GdRom::open(root / "pregap.cue")) {
         const auto audio = disc->read_audio(1, 2);
         if (disc->tracks[1].index1() != 2 || !audio || audio->size() != 2352 ||
