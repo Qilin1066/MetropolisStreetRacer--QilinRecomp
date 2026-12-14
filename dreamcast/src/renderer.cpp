@@ -23,6 +23,7 @@
 #include <chrono>
 #include <deque>
 #include <iterator>
+#include <list>
 #include <map>
 #include <mutex>
 #include <set>
@@ -233,6 +234,12 @@ struct PackKeyHash {
     }
 };
 
+constexpr uint32_t kTextureSetsPerPool = 1024;
+struct TextureSetPool {
+    VkDescriptorPool handle = VK_NULL_HANDLE;
+    uint32_t live = 0;
+};
+
 struct Texture {
     Image image;
     uint64_t generation = 0;
@@ -244,7 +251,7 @@ struct Texture {
     struct Set {
         uint32_t bits;  // the sampler's
         VkDescriptorSet set;
-        VkDescriptorPool pool;  // the one it came from, to give it back
+        TextureSetPool* pool;  // the one it came from, to give it back
     };
     std::vector<Set> sets;
 };
@@ -530,7 +537,7 @@ struct Renderer::Impl {
     VkDescriptorPool volume_pool = VK_NULL_HANDLE;
     VkDescriptorSet volume_set = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
-    std::vector<VkDescriptorPool> set_pools;
+    std::list<TextureSetPool> set_pools;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE, frag_punch = VK_NULL_HANDLE, frag_sorted = VK_NULL_HANDLE;
     VkShaderModule frag_sorted_msaa = VK_NULL_HANDLE;
@@ -979,15 +986,17 @@ struct Renderer::Impl {
         // Nothing outlives a render in them: transient.
         if (!depth.image || depth.width < w || depth.height < h) {
             wait();  // only this renderer's work uses them
+            const uint32_t grown_w = std::max(w, depth.width), grown_h = std::max(h, depth.height);
             depth.destroy(gpu);
-            depth = Image::create(gpu, std::max(w, depth.width), std::max(h, depth.height), depth_format,
+            depth = Image::create(gpu, grown_w, grown_h, depth_format,
                                   VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, 1, samples);
         }
         if (samples > 1 && (!multisampled.image || multisampled.width < w || multisampled.height < h)) {
             wait();
             ++remade;
+            const uint32_t grown_w = std::max(w, multisampled.width), grown_h = std::max(h, multisampled.height);
             multisampled.destroy(gpu);
-            multisampled = Image::create(gpu, std::max(w, multisampled.width), std::max(h, multisampled.height), kColourFormat,
+            multisampled = Image::create(gpu, grown_w, grown_h, kColourFormat,
                                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | ((sorting && (sort_sample_counts & samples)) ? VK_IMAGE_USAGE_SAMPLED_BIT : VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT), 1, samples);
         }
         return t;
@@ -1192,29 +1201,33 @@ struct Renderer::Impl {
         for (const Texture::Set& s : t.sets)
             if (s.bits == bits) return s.set;
         VkDescriptorSet set = VK_NULL_HANDLE;
-        VkDescriptorPool from = VK_NULL_HANDLE;
-        const auto allocate = [&](VkDescriptorPool p) {
+        TextureSetPool* from = nullptr;
+        const auto allocate = [&](TextureSetPool& pool) {
+            if (pool.live == kTextureSetsPerPool) return false;
             VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-            ai.descriptorPool = p;
+            ai.descriptorPool = pool.handle;
             ai.descriptorSetCount = 1;
             ai.pSetLayouts = &set_layout;
-            if (vkAllocateDescriptorSets(gpu.device, &ai, &set) != VK_SUCCESS) return false;
-            from = p;
+            const auto result = vkAllocateDescriptorSets(gpu.device, &ai, &set);
+            if (result == VK_ERROR_OUT_OF_POOL_MEMORY || result == VK_ERROR_FRAGMENTED_POOL) return false;
+            check(result, "vkAllocateDescriptorSets");
+            ++pool.live;
+            from = &pool;
             return true;
         };
         bool found = false;
         for (auto p = set_pools.rbegin(); p != set_pools.rend() && !found; ++p) found = allocate(*p);
         if (!found) {
-            const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1024};
+            const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kTextureSetsPerPool};
             VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
             pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-            pci.maxSets = 1024;
+            pci.maxSets = kTextureSetsPerPool;
             pci.poolSizeCount = 1;
             pci.pPoolSizes = &size;
             VkDescriptorPool p;
             check(vkCreateDescriptorPool(gpu.device, &pci, nullptr, &p), "vkCreateDescriptorPool");
-            set_pools.push_back(p);
-            if (!allocate(p)) qilin::host::die("no descriptor set from a new pool");
+            set_pools.push_back({p});
+            if (!allocate(set_pools.back())) qilin::host::die("no descriptor set from a new pool");
         }
         const VkDescriptorImageInfo info{sampler(bits), t.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -1227,6 +1240,30 @@ struct Renderer::Impl {
         return set;
     }
 
+    void release_texture_sets(Texture& texture) {
+        for (const Texture::Set& s : texture.sets) {
+            check(vkFreeDescriptorSets(gpu.device, s.pool->handle, 1, &s.set), "vkFreeDescriptorSets");
+            --s.pool->live;
+        }
+        texture.sets.clear();
+    }
+
+    // Only after the render fence. Keep one empty pool for the next scene.
+    void trim_set_pools() {
+        bool kept_empty = false;
+        for (auto it = set_pools.begin(); it != set_pools.end();) {
+            if (it->live) {
+                ++it;
+            } else if (!kept_empty) {
+                kept_empty = true;
+                ++it;
+            } else {
+                vkDestroyDescriptorPool(gpu.device, it->handle, nullptr);
+                it = set_pools.erase(it);
+            }
+        }
+    }
+
     // The textures no render has used for kTextureAge renders, let go. Only
     // after wait(): no work in flight can be using them.
     void evict_textures() {
@@ -1236,7 +1273,7 @@ struct Renderer::Impl {
                 ++it;
                 continue;
             }
-            for (const Texture::Set& s : t.sets) check(vkFreeDescriptorSets(gpu.device, s.pool, 1, &s.set), "vkFreeDescriptorSets");
+            release_texture_sets(t);
             t.image.destroy(gpu);
             it = textures.erase(it);
             ++stats.evicted;
@@ -1246,7 +1283,7 @@ struct Renderer::Impl {
     // What texture packs' replacements took the place of: after wait().
     void free_retired() {
         for (Texture& t : retired) {
-            for (const Texture::Set& s : t.sets) check(vkFreeDescriptorSets(gpu.device, s.pool, 1, &s.set), "vkFreeDescriptorSets");
+            release_texture_sets(t);
             t.image.destroy(gpu);
         }
         retired.clear();
@@ -2139,8 +2176,11 @@ struct Renderer::Impl {
         wait();
         const TimingClock::time_point waited = timing ? TimingClock::now() : TimingClock::time_point{};
         submitted_target.destroy(gpu);
-        if (frame % kEvictEvery == 0) evict_textures();  // keeps what this scene uses (used == frame)
         free_retired();
+        if (frame % kEvictEvery == 0) {
+            evict_textures();  // keeps what this scene uses (used == frame)
+            trim_set_pools();
+        }
         // The translucent list in auto-sort mode: sorted for each pixel where
         // the device can (each draw onto the per-pixel lists, with its blend
         // factors and its place in the order sent), else triangle by triangle.
@@ -2398,7 +2438,9 @@ struct Renderer::Impl {
         // free_retired would otherwise free them a second time.)
         for (Texture& t : retired) t.sets.clear();
         white.sets.clear();
-        for (VkDescriptorPool p : set_pools) check(vkResetDescriptorPool(gpu.device, p, 0), "vkResetDescriptorPool");
+        for (auto& pool : set_pools) pool.live = 0;
+        trim_set_pools();
+        if (!set_pools.empty()) check(vkResetDescriptorPool(gpu.device, set_pools.front().handle, 0), "vkResetDescriptorPool");
         anisotropy = a;
     }
 
@@ -2468,7 +2510,7 @@ struct Renderer::Impl {
         white.image.destroy(gpu);
         for (auto& [k, p] : pipelines) vkDestroyPipeline(gpu.device, p, nullptr);
         for (auto& [k, s] : samplers) vkDestroySampler(gpu.device, s, nullptr);
-        for (VkDescriptorPool p : set_pools) vkDestroyDescriptorPool(gpu.device, p, nullptr);
+        for (const auto& pool : set_pools) vkDestroyDescriptorPool(gpu.device, pool.handle, nullptr);
         vkDestroyShaderModule(gpu.device, vert, nullptr);
         vkDestroyShaderModule(gpu.device, frag, nullptr);
         vkDestroyShaderModule(gpu.device, frag_punch, nullptr);
