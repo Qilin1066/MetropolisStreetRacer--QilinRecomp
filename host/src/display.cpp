@@ -1065,6 +1065,7 @@ bool Display::poll() {
         const int rt = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
         Display::PadState& r = pad.state;
         r.connected = true;
+        r.controller_instance = pad.id;
         r.lx = unit(x), r.ly = unit(y);
         r.rx = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX));
         r.ry = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY));

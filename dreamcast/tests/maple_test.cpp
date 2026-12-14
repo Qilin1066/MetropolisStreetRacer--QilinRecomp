@@ -10,6 +10,7 @@
 #include <string>
 #include <system_error>
 
+#include "clock.hpp"
 #include "guest.hpp"
 #include "maple.hpp"
 #include "memory.hpp"
@@ -26,6 +27,7 @@ constexpr uint32_t kDmaTable = 0x8C000000u, kReply = 0x8C000100u;
 uint32_t dma_status = 0, interrupt = 0;
 uint32_t table = kDmaTable, trigger = 0, enabled = 1, system_control = 0, native_words = 1;
 fs::path data_folder;
+uint32_t controller_instance = 123;
 
 bool expect(bool condition, const char* what) {
     if (!condition) std::fprintf(stderr, "maple_test: %s\n", what);
@@ -79,6 +81,7 @@ namespace dreamcast::video {
 maple::Controls controls(unsigned port) {
     maple::Controls state;
     state.connected = port == 0;
+    state.controller_instance = state.connected ? controller_instance : 0;
     return state;
 }
 }  // namespace dreamcast::video
@@ -205,6 +208,30 @@ int main() {
     passed &= expect(send(0x02, 14, get_condition) == 0x000200FEu, "Jump Packs report unsupported functions in a reply");
     const uint32_t bad_source[] = {0x00010000u, 0};
     passed &= expect(send(0x02, 14, bad_source) == 0x000200FCu, "Jump Packs request retry for invalid source data");
+
+    // Freeze the hold timer while simulating controller changes.
+    dreamcast::pause_guest_time(true);
+    const uint32_t start_rumble[] = {0x00010000u, 0x7010u};
+    using dreamcast::maple::vibration;
+    passed &= expect(send(0x02, 14, start_rumble) == 0x00020007u && vibration(0, controller_instance) == 1.0f,
+                     "Jump Pack vibrates on the controller that received the command");
+    passed &= expect(vibration(4, controller_instance) == 0.0f, "an invalid vibration port cannot alias port A");
+    passed &= expect(vibration(0, 0) == 0.0f && vibration(0, controller_instance) == 0.0f,
+                     "disconnect clears the command, even if the same connection returns to the slot");
+    send(0x02, 14, start_rumble);
+    ++controller_instance;
+    passed &= expect(vibration(0, controller_instance) == 0.0f,
+                     "a replacement controller cannot inherit the previous controller's vibration");
+    passed &= expect(send(0x02, 14, start_rumble) == 0x00020007u && vibration(0, controller_instance) == 1.0f,
+                     "a replacement controller can receive a new vibration command");
+    passed &= expect(send(0x02, 3) == 0x00020007u && vibration(0, controller_instance) == 0.0f,
+                     "Jump Pack reset stops vibration");
+    controller_instance = 0;
+    send(0x02, 14, start_rumble);
+    controller_instance = 789;
+    passed &= expect(vibration(0, controller_instance) == 0.0f,
+                     "vibration sent while using keyboard does not activate a newly joined controller");
+    dreamcast::pause_guest_time(false);
 
     trigger = 1;
     system_control = 1u << 12;

@@ -528,7 +528,10 @@ void vblank() {
     sound::set_volume(g_settings.volume, g_settings.mute_unfocused && g_display->sdl_window() && !g_display->focused());
     game::set_frame_rate(g_settings.frame_rate, g_settings.frame_rate == kFrameRateDisplay ? g_display->refresh_rate() : 0.0);
     const float strength = g_settings.rumble ? float(g_settings.rumble_strength) / 100.0f : 0.0f;
-    for (unsigned port = 0; port < 4; ++port) g_display->rumble(port, strength * maple::vibration(port));
+    for (unsigned port = 0; port < 4; ++port) {
+        const auto pad = g_display->pad_state(port);
+        g_display->rumble(port, strength * maple::vibration(port, pad.controller_instance));
+    }
     log_presentation();
     if (!g_drawn && !g_present_pending) return;
     uint32_t address = pvr_register(kFbRSof1) & 0x00FFFFFCu;
@@ -627,6 +630,7 @@ void look_up_controls() {
 maple::Controls pad_controls(unsigned port) {
     maple::Controls c;
     const auto p = g_display->pad_state(port);
+    c.controller_instance = p.controller_instance;
     c.connected = port == 0 || (p.connected && (!g_menu || !g_menu->is_open()));
     if (!c.connected || (g_menu && g_menu->is_open())) return c;
     if (!g_inputs_ready || (g_menu && g_menu->take_controls_changed())) look_up_controls();

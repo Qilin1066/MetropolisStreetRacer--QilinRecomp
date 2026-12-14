@@ -20,6 +20,7 @@ struct Controls {
     bool connected = false;
     uint16_t buttons = 0;
     uint8_t lt = 0, rt = 0, x = 128, y = 128;
+    uint32_t controller_instance = 0;  // no physical pad
 };
 enum Button : uint16_t {
     kC = 1u << 0, kB = 1u << 1, kA = 1u << 2, kStart = 1u << 3, kUp = 1u << 4, kDown = 1u << 5, kLeft = 1u << 6, kRight = 1u << 7,
@@ -27,7 +28,7 @@ enum Button : uint16_t {
 };
 
 // How hard the Jump Pack in a port's controller vibrates, 0 to 1.
-float vibration(unsigned port);
+float vibration(unsigned port, uint32_t controller_instance);
 
 // MDST written with 1.
 void start();

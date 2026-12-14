@@ -18,13 +18,13 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <mutex>
 #include <vector>
 
 #include "clock.hpp"
@@ -379,12 +379,19 @@ constexpr uint32_t kVibration = 0x00010000u;
 constexpr uint64_t kVibrationHold = 100'000'000u;  // ns
 
 struct Pack {
-    std::atomic<uint8_t> power{0};  // 0-7
-    std::atomic<uint64_t> until{0};  // guest ns
+    uint32_t controller_instance = 0;
+    uint32_t power = 0;  // 0-7
+    uint64_t until = 0;  // guest ns
 };
-Pack g_packs[4];
+std::mutex g_pack_mutex;
+std::array<Pack, 4> g_packs;
 
-void jump_pack(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
+void set_pack(unsigned port, Pack pack) {
+    const std::lock_guard lock(g_pack_mutex);
+    g_packs[port] = pack;
+}
+
+void jump_pack(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to, uint32_t controller_instance) {
     const uint32_t command = header & 0xFFu, recipient = (header >> 8) & 0xFFu, sender = (header >> 16) & 0xFFu, words = header >> 24;
     const uint32_t me = recipient;
     switch (command) {
@@ -406,7 +413,7 @@ void jump_pack(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
     }
     case kReset:
     case kShutdown:
-        g_packs[port].power.store(0);
+        set_pack(port, {});
         reply(to, kOk, sender, me, nullptr, 0);
         return;
     case kSetCondition: {
@@ -421,8 +428,7 @@ void jump_pack(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
             return;
         }
         if (g_trace) std::fprintf(stderr, "maple: port %u vibration %08X: power %u\n", port, w, power);
-        g_packs[port].power.store(static_cast<uint8_t>(power));
-        g_packs[port].until.store(guest_ns() + kVibrationHold);
+        set_pack(port, {controller_instance, power, guest_ns() + kVibrationHold});
         reply(to, kOk, sender, me, nullptr, 0);
         return;
     }
@@ -445,7 +451,7 @@ void frame(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to) {
         return;
     }
     if (in.connected && (recipient & 0x3Fu) == 0x02u) {  // a Jump Pack in the second slot
-        jump_pack(port, header, data_at, to);
+        jump_pack(port, header, data_at, to, in.controller_instance);
         return;
     }
     if (!in.connected || (recipient & 0x3Fu) != 0x20u) {
@@ -515,10 +521,16 @@ void run() {
 
 void start() { run(); }
 
-float vibration(unsigned port) {
-    const Pack& p = g_packs[port & 3u];
-    const uint8_t power = p.power.load();
-    return power && guest_ns() < p.until.load() ? float(power) / 7.0f : 0.0f;
+float vibration(unsigned port, uint32_t controller_instance) {
+    if (port >= g_packs.size()) return 0.0f;
+    const std::lock_guard lock(g_pack_mutex);
+    Pack& pack = g_packs[port];
+    // Disconnects, reconnects and port reassignment cancel the old command.
+    if (!controller_instance || pack.controller_instance != controller_instance) {
+        pack = {};
+        return 0.0f;
+    }
+    return pack.power && guest_ns() < pack.until ? float(pack.power) / 7.0f : 0.0f;
 }
 
 void vblank() {
