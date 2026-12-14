@@ -139,6 +139,19 @@ int main(int argc,char** argv) {
         if(bool(disc)!=valid){++failed;std::fprintf(stderr,"FAIL %s: %s\n",name,disc?"accepted":disc.error().c_str());}
     };
     check("plain.gdi",gdi,true);check("plain.cue",cue,true);
+    const std::string mixed_cue = "rem single-density area\nfile \"one.bin\" binary\ntrack 01 mode1/2352\nindex 01 00:00:00\n"
+        "FiLe \"two.bin\" BiNaRy\nTrAcK 02 AuDiO\nInDeX 01 00:00:00\nReM HiGh-DeNsItY ArEa\n"
+        "file \"three.bin\" binary\ntrack 03 mode1/2352\nindex 01 00:00:00\n";
+    check("mixed-keywords.cue", mixed_cue, true);
+    check("metadata.cue", "TITLE \"Test disc\"\nPERFORMER \"Test artist\"\nSONGWRITER \"Test writer\"\n"
+          "CDTEXTFILE \"test.cdt\"\n" + cue, true);
+    check("density-order.cue", cue + "REM SINGLE-DENSITY AREA\nFILE \"one.bin\" BINARY\n"
+          "TRACK 04 AUDIO\nINDEX 01 00:00:00\n", false);
+    fs::copy_file(root / "one.bin", root / "track one.bin");
+    const auto name_at = gdi.find("one.bin");
+    check("unquoted-spaces.gdi", std::string(gdi).replace(name_at, 7, "track one.bin"), true);
+    check("quoted-spaces.gdi", std::string(gdi).replace(name_at, 7, "\"track one.bin\""), true);
+    check("bad-adjacent-offset.gdi", std::string(gdi).replace(name_at, 9, "\"one.bin\"0"), false);
     check("bom.gdi","\xEF\xBB\xBF"+gdi,true);check("bom.cue","\xEF\xBB\xBF"+cue,true);
     check("inner.gdi","\n\xEF\xBB\xBF"+gdi,false);check("inner.cue","\n\xEF\xBB\xBF"+cue,false);
     check("far.gdi","4"+gdi.substr(1) + "4 4294967295 4 2352 one.bin 0\n",false);

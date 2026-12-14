@@ -39,6 +39,18 @@ std::string trim(std::string s) {
     return s.substr(i);
 }
 
+std::string ascii_upper(std::string text) {
+    for (char& c : text)
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    return text;
+}
+
+// Descriptive CUE fields carry no sector layout information.
+bool cue_metadata(std::string_view keyword) {
+    return keyword == "TITLE" || keyword == "PERFORMER" || keyword == "SONGWRITER" ||
+           keyword == "CDTEXTFILE";
+}
+
 template <typename UInt = uint32_t>
 std::expected<UInt, std::string> number(const std::string& s, const std::string& what) {
     UInt v = 0;
@@ -92,9 +104,10 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     std::filesystem::path file;
     for (const std::string& line : *lines) {
         if (line.empty()) continue;
-        const std::string_view word = std::string_view(line).substr(0, line.find_first_of(" \t"));
+        const auto word = ascii_upper(line.substr(0, line.find_first_of(" \t")));
+        if (cue_metadata(word)) continue;
         if (word == "REM") {
-            const std::string remark = trim(line.substr(3));
+            const std::string remark = ascii_upper(trim(line.substr(3)));
             if (remark == "SINGLE-DENSITY AREA") have_area = true, high_density = false;
             else if (remark == "HIGH-DENSITY AREA") have_area = true, high_density = true;
             continue;
@@ -103,7 +116,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             const size_t open = line.find('"'), close = line.rfind('"');
             if (open == std::string::npos || close <= open + 1 || !trim(line.substr(4, open - 4)).empty())
                 return fail(where + ": FILE without a quoted name");
-            if (trim(line.substr(close + 1)) != "BINARY") return fail(where + ": only BINARY files are supported");
+            if (ascii_upper(trim(line.substr(close + 1))) != "BINARY") return fail(where + ": only BINARY files are supported");
             if (!file_used) return fail(where + ": a FILE without a TRACK");
             file = image.parent_path() / native_path(line.substr(open + 1, close - open - 1));
             file_used = false;
@@ -117,6 +130,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             std::istringstream words(line);
             std::string keyword, num, mode, extra;
             if (!(words >> keyword >> num >> mode) || (words >> extra)) return fail(where + ": malformed TRACK line");
+            mode = ascii_upper(std::move(mode));
             GdTrack t;
             auto n = number(num, where + ": track number");
             if (!n) return std::unexpected(n.error());
