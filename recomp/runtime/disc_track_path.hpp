@@ -108,6 +108,41 @@ inline std::expected<std::filesystem::path, std::string> resolve_disc_track_refe
 }
 
 
+struct GdiTrackFields {
+    std::string_view number, start, type, sector_size, name, offset;
+};
+
+inline std::expected<GdiTrackFields, std::string> parse_gdi_track(std::string_view line) {
+    constexpr std::string_view whitespace = " \t\r\n\f\v";
+    GdiTrackFields fields;
+    for (auto* field : {&fields.number, &fields.start, &fields.type, &fields.sector_size}) {
+        line.remove_prefix(std::min(line.find_first_not_of(whitespace), line.size()));
+        const auto end = line.find_first_of(whitespace);
+        if (line.empty() || end == std::string_view::npos)
+            return std::unexpected("a track line needs a number, sector, type, sector size, file and offset");
+        *field = line.substr(0, end);
+        line.remove_prefix(end);
+    }
+    line.remove_prefix(std::min(line.find_first_not_of(whitespace), line.size()));
+    if (line.empty()) return std::unexpected("a track line needs a file name and offset");
+    line = line.substr(0, line.find_last_not_of(whitespace) + 1);
+    const auto separator = line.find_last_of(" \t");
+    if (separator == std::string_view::npos) return std::unexpected("a track line needs a file name and offset");
+    fields.offset = line.substr(separator + 1);
+    fields.name = line.substr(0, separator);
+    const auto first = fields.name.find_first_not_of(whitespace);
+    if (first == std::string_view::npos) return std::unexpected("malformed track file name");
+    fields.name = fields.name.substr(first, fields.name.find_last_not_of(whitespace) - first + 1);
+    if (fields.name.size() >= 2 && fields.name.front() == '"' && fields.name.back() == '"') {
+        fields.name.remove_prefix(1);
+        fields.name.remove_suffix(1);
+    }
+    if (fields.name.empty() || fields.name.find('"') != std::string_view::npos ||
+        fields.name.find('\0') != std::string_view::npos)
+        return std::unexpected("malformed track file name");
+    return fields;
+}
+
 struct CueIndex {
     uint32_t number, sector;
 };

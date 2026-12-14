@@ -54,10 +54,10 @@ bool cue_metadata(std::string_view keyword) {
 }
 
 template <typename UInt = uint32_t>
-std::expected<UInt, std::string> number(const std::string& s, const std::string& what) {
+std::expected<UInt, std::string> number(std::string_view s, const std::string& what) {
     UInt v = 0;
     const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
-    if (ec != std::errc{} || end != s.data() + s.size()) return fail(what + ": \"" + s + "\" isn't a number in range");
+    if (ec != std::errc{} || end != s.data() + s.size()) return fail(what + ": \"" + std::string(s) + "\" isn't a number in range");
     return v;
 }
 
@@ -241,47 +241,34 @@ std::expected<GdRom, std::string> open_gdi(const std::filesystem::path& image) {
     if (lines->empty()) return fail(where + ": empty");
     auto count = number((*lines)[0], where + ": track count");
     if (!count) return std::unexpected(count.error());
-    if (*count > kMaxTracks) return fail(where + ": too many tracks for a GD-ROM");
+    if (*count < 3 || *count > kMaxTracks) return fail(where + ": a GD-ROM needs 3 to 99 tracks");
     if (*count != lines->size() - 1) return fail(where + ": the track count doesn't match the lines that follow");
     GdRom disc;
     for (size_t i = 1; i < lines->size(); ++i) {
         const std::string& line = (*lines)[i];
-        // The file name may be quoted and hold spaces: take four fields from
-        // the left, one from the right, and the name is what's between.
-        std::istringstream words(line);
-        std::string num, start, type, sector_size;
-        words >> num >> start >> type >> sector_size;
-        std::string rest;
-        std::getline(words, rest);
-        rest = trim(std::move(rest));
-        const size_t last_space = rest.find_last_of(" \t");
-        if (last_space == std::string::npos) return fail(where + ": malformed track line \"" + line + "\"");
-        std::string name = trim(rest.substr(0, last_space));
-        const std::string offset = rest.substr(last_space + 1);
-        if (name.size() >= 2 && name.front() == '"' && name.back() == '"') name = name.substr(1, name.size() - 2);
-        if (name.empty() || name.find('"') != std::string::npos || name.find('\0') != std::string::npos)
-            return fail(where + ": malformed track file name");
+        const auto fields = parse_gdi_track(line);
+        if (!fields) return fail(where + ": " + fields.error());
 
         GdTrack t;
-        const auto n = number(num, where + ": track number");
-        const auto s = number(start, where + ": track start");
-        const auto ty = number(type, where + ": track type");
-        const auto ss = number(sector_size, where + ": sector size");
-        const auto off = number<uint64_t>(offset, where + ": file offset");
+        const auto n = number(fields->number, where + ": track number");
+        const auto s = number(fields->start, where + ": track start");
+        const auto ty = number(fields->type, where + ": track type");
+        const auto ss = number(fields->sector_size, where + ": sector size");
+        const auto off = number<uint64_t>(fields->offset, where + ": file offset");
         for (const auto* v : {&n, &s, &ty, &ss})
             if (!*v) return std::unexpected(v->error());
         if (!off) return std::unexpected(off.error());
         t.number = *n;
         if (t.number != disc.tracks.size() + 1) return fail(where + ": tracks out of order");
         t.start = *s;
-        if (*ty != 0 && *ty != 4) return fail(where + ": track " + num + " has unknown type " + type);
+        if (*ty != 0 && *ty != 4) return fail(where + ": track " + std::string(fields->number) + " has unknown type " + std::string(fields->type));
         t.data = *ty == 4;
         if (*ss != kRawSector && *ss != kSectorData)
-            return fail(where + ": track " + num + " has unsupported sector size " + sector_size);
-        if (!t.data && *ss != kRawSector) return fail(where + ": audio track " + num + " isn't 2352 bytes a sector");
+            return fail(where + ": track " + std::string(fields->number) + " has unsupported sector size " + std::string(fields->sector_size));
+        if (!t.data && *ss != kRawSector) return fail(where + ": audio track " + std::string(fields->number) + " isn't 2352 bytes a sector");
         t.sector_size = *ss;
         t.file_offset = *off;
-        auto track_file = resolve_disc_track_reference(image.parent_path(), name);
+        auto track_file = resolve_disc_track_reference(image.parent_path(), fields->name);
         if (!track_file) return fail(where + ": " + track_file.error());
         t.file = std::move(*track_file);
         t.high_density = t.start >= kHighDensityStart;
