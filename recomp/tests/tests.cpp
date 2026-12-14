@@ -1463,11 +1463,11 @@ void write_synthetic_chd(const std::filesystem::path& path, const SyntheticDisc&
 constexpr std::string_view kCue =
     "REM SINGLE-DENSITY AREA\r\n"
     "FILE \"disc (Track 1).bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n"
-    "FILE \"disc (Track 2).bin\" BINARY\r\n  TRACK 02 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:02:00\r\n"
+    "FILE \"disc (Track 2).bin\" BINARY\r\n  TRACK 02 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:00:02\r\n"
     "REM HIGH-DENSITY AREA\r\n"
     "FILE \"disc (Track 3).bin\" BINARY\r\n  TRACK 03 MODE1/2352\r\n    INDEX 01 00:00:00\r\n"
-    "FILE \"disc (Track 4).bin\" BINARY\r\n  TRACK 04 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:02:00\r\n"
-    "FILE \"disc (Track 5).bin\" BINARY\r\n  TRACK 05 MODE1/2352\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:03:00\r\n";
+    "FILE \"disc (Track 4).bin\" BINARY\r\n  TRACK 04 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:00:02\r\n"
+    "FILE \"disc (Track 5).bin\" BINARY\r\n  TRACK 05 MODE1/2352\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:00:03\r\n";
 
 // Minimal uncompressed CHDv5 with CHGD metadata. Its first two tracks
 // require alignment, and track 2 has a gap counted in its FRAMES field.
@@ -1721,7 +1721,8 @@ void test_gdrom() {
     cue = kCue;
     CHECK(refused("no-hd.cue", without("REM HIGH-DENSITY AREA\r\n")));
     CHECK(refused("missing-file.cue", "REM SINGLE-DENSITY AREA\nFILE \"nope.bin\" BINARY\n  TRACK 01 MODE1/2352\n"));
-    CHECK(refused("junk.cue", std::string(kCue) + "SONGWRITER \"x\"\n"));
+    CHECK(!refused("metadata.cue", std::string(kCue) + "SONGWRITER \"x\"\n"));
+    CHECK(refused("junk.cue", std::string(kCue) + "NOT_A_CUE_COMMAND \"x\"\n"));
     CHECK(refused("short.gdi", "3\n1 0 4 2352 \"disc (Track 1).bin\" 0\n"));
     CHECK(refused("two-tracks.gdi", "2\n1 0 4 2352 \"disc (Track 1).bin\" 0\n2 4 0 2352 \"disc (Track 2).bin\" 0\n"));
     CHECK(!GdRom::open(dir / "disc.iso").has_value());
