@@ -157,7 +157,7 @@ int main() {
               "restore retry: replacing the current save is refused while it is locked");
         CloseHandle(locked);
     }
-    check(fs::exists(dir / "restore-save.txt") && read(card) == image("save 7") &&
+    check(dreamcast::save_restore_pending(dir) && read(card) == image("save 7") &&
               read(list[4].file) == image("save 2") && dreamcast::save_backups(dir).size() == 5,
           "restore retry: request, current save and all five snapshots remain");
 #endif
