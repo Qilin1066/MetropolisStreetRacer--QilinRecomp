@@ -139,6 +139,31 @@ int main(int argc,char** argv) {
         if(bool(disc)!=valid){++failed;std::fprintf(stderr,"FAIL %s: %s\n",name,disc?"accepted":disc.error().c_str());}
     };
     check("plain.gdi",gdi,true);check("plain.cue",cue,true);
+    {
+        std::ofstream audio(root / "pregap.bin", std::ios::binary);
+        audio.put(11);
+        audio.seekp(2352);
+        audio.put(22);
+        audio.seekp(4703);
+        audio.put(0);
+    }
+    std::string pregap = cue;
+    pregap.replace(pregap.find("two.bin"), 7, "pregap.bin");
+    const auto audio_index = pregap.find("INDEX 01", pregap.find("TRACK 02"));
+    pregap.replace(audio_index, 17, "INDEX 00 00:00:00\nINDEX 01 00:00:01");
+    check("pregap.cue", pregap, true);
+    if (const auto disc = qilin::GdRom::open(root / "pregap.cue")) {
+        const auto audio = disc->read_audio(1, 2);
+        if (disc->tracks[1].index1() != 2 || !audio || audio->size() != 2352 ||
+            (*audio)[0] != 11 || (*audio)[1176] != 22) {
+            ++failed;
+            std::fprintf(stderr, "FAIL pregap.cue: track start or stored pregap samples\n");
+        }
+    }
+    check("duplicate-index.cue", std::string(cue).insert(cue.find("INDEX 01"), "INDEX 01 00:00:00\n"), false);
+    check("bad-index-time.cue", std::string(cue).replace(cue.find("00:00:00"), 8, "00:00:75"), false);
+    check("index-outside-track.cue", std::string(cue).replace(cue.find("00:00:00"), 8, "00:00:01"), false);
+    check("extra-index-field.cue", std::string(cue).replace(cue.find("00:00:00"), 8, "00:00:00 extra"), false);
     fs::copy_file(root / "one.bin", root / "Track One.bin");
     const auto first_track = cue.find("\"one.bin\"");
     check("unquoted.cue", std::string(cue).replace(first_track, 9, "one.bin"), true);

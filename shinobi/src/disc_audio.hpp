@@ -28,7 +28,7 @@ public:
     std::vector<dreamcast::CdTrack> tracks() const override {
         std::vector<dreamcast::CdTrack> out;
         out.reserve(disc_.tracks.size());
-        for (const qilin::GdTrack& t : disc_.tracks) out.push_back({t.number, !t.data, t.start, t.end()});
+        for (const qilin::GdTrack& t : disc_.tracks) out.push_back({t.number, !t.data, t.index1(), t.end()});
         return out;
     }
 

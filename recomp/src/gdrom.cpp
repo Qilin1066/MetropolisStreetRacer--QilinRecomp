@@ -102,6 +102,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     const std::string where = utf8_path(image);
     GdRom disc;
     bool have_area = false, high_density = false, file_used = true;
+    bool have_index1 = false;
     std::filesystem::path file;
     for (const std::string& line : *lines) {
         if (line.empty()) continue;
@@ -154,10 +155,24 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             if (uint64_t(t.start) + t.sectors > kMaxDiscSectors) return fail(where + ": track runs past the disc's end");
             disc.tracks.push_back(std::move(t));
             file_used = true;
+            have_index1 = false;
             continue;
         }
-        if (word == "INDEX" || word == "PREGAP" || word == "POSTGAP" || word == "FLAGS" || word == "CATALOG" || word == "ISRC")
-            continue;  // positions inside a track: not needed, the file holds the whole track
+        if (word == "INDEX") {
+            if (disc.tracks.empty() || !file_used) return fail(where + ": INDEX before its TRACK");
+            const auto entry = parse_cue_index(std::string_view(line).substr(5));
+            if (!entry) return fail(where + ": " + entry.error());
+            auto& track = disc.tracks.back();
+            if (entry->sector >= track.sectors) return fail(where + ": INDEX lies outside track " + std::to_string(track.number));
+            if (entry->number == 1) {
+                if (have_index1) return fail(where + ": duplicate INDEX 01");
+                track.pregap = entry->sector;
+                have_index1 = true;
+            }
+            continue;
+        }
+        if (word == "PREGAP" || word == "POSTGAP" || word == "FLAGS" || word == "CATALOG" || word == "ISRC")
+            continue;  // Redump stores the whole track in the BIN
         return fail(where + ": unexpected line \"" + line + "\"");
     }
     if (!file_used) return fail(where + ": a FILE without a TRACK");

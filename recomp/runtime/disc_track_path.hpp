@@ -1,7 +1,10 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
+#include <cstdint>
 #include <expected>
+#include <limits>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -101,6 +104,42 @@ inline std::expected<std::filesystem::path, std::string> resolve_disc_track_refe
     // On a filesystem where backslashes are literal, try the path spelling
     // used by disc sheets created on Windows after checking the original.
     return resolve_disc_track(folder / native_path(portable_disc_track_name(name)));
+}
+
+
+struct CueIndex {
+    uint32_t number, sector;
+};
+
+inline std::expected<CueIndex, std::string> parse_cue_index(std::string_view fields) {
+    const auto read_number = [](std::string_view field, uint32_t& out) {
+        if (field.empty()) return false;
+        const auto [end, ec] = std::from_chars(field.data(), field.data() + field.size(), out);
+        return ec == std::errc{} && end == field.data() + field.size();
+    };
+    fields.remove_prefix(std::min(fields.find_first_not_of(" \t"), fields.size()));
+    const auto split = fields.find_first_of(" \t");
+    uint32_t number = 0;
+    if (split == std::string_view::npos || !read_number(fields.substr(0, split), number) || number > 99)
+        return std::unexpected("invalid CUE INDEX number");
+    fields.remove_prefix(split);
+    fields.remove_prefix(std::min(fields.find_first_not_of(" \t"), fields.size()));
+    const auto end_time = fields.find_first_of(" \t");
+    const bool extra = end_time != std::string_view::npos &&
+                       fields.find_first_not_of(" \t", end_time) != std::string_view::npos;
+    fields = fields.substr(0, end_time);
+    const auto bad_time = [] { return std::unexpected("invalid CUE INDEX time (expected MM:SS:FF)"); };
+    if (extra) return bad_time();
+    uint32_t parts[3]{};
+    for (size_t i = 0; i < 3; ++i) {
+        const size_t separator = i == 2 ? fields.size() : fields.find(':');
+        if (separator == std::string_view::npos || !read_number(fields.substr(0, separator), parts[i]))
+            return bad_time();
+        fields.remove_prefix(std::min(separator + 1, fields.size()));
+    }
+    const uint64_t sector = (uint64_t{parts[0]} * 60 + parts[1]) * 75 + parts[2];
+    if (parts[1] >= 60 || parts[2] >= 75 || sector > std::numeric_limits<uint32_t>::max()) return bad_time();
+    return CueIndex{number, static_cast<uint32_t>(sector)};
 }
 
 } // namespace qilin
