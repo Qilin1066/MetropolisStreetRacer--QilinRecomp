@@ -2391,12 +2391,15 @@ struct Renderer::Impl {
     std::vector<uint8_t> read_back(uint32_t frame_buffer) { return read_back(picture(frame_buffer)); }
 
     std::vector<uint8_t> read_back(const Picture& picture) {
-        if (!picture.image) return {};
+        const uint32_t limit = gpu.properties.limits.maxImageDimension2D;
+        if (!picture.image || !picture.width || !picture.height || picture.width > limit || picture.height > limit)
+            return {};
+        if (uint64_t{picture.width} * picture.height > std::vector<uint8_t>{}.max_size() / 4) return {};
         wait();
         const VkDeviceSize bytes = VkDeviceSize{picture.width} * picture.height * 4;
         if (readback_buffer.size < bytes) {
             readback_buffer.destroy(gpu);
-            readback_buffer = Buffer::host_visible(gpu, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            readback_buffer = Buffer::readback(gpu, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         }
         check(vkResetFences(gpu.device, 1, &fence), "vkResetFences");
         check(vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
@@ -2406,6 +2409,8 @@ struct Renderer::Impl {
         region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.imageExtent = {picture.width, picture.height, 1};
         vkCmdCopyImageToBuffer(cmd, picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_buffer.buffer, 1, &region);
+        memory_barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
         check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
         VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         cbi.commandBuffer = cmd;
@@ -2414,6 +2419,7 @@ struct Renderer::Impl {
         si.pCommandBufferInfos = &cbi;
         check(vkQueueSubmit2(gpu.queue, 1, &si, fence), "vkQueueSubmit2");
         wait();
+        readback_buffer.invalidate(gpu, 0, bytes);
         const auto* p = static_cast<const uint8_t*>(readback_buffer.mapped);
         return {p, p + bytes};
     }
