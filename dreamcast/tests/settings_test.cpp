@@ -341,11 +341,12 @@ int main() {
               "a file with mistakes doesn't stop the start: its good lines are kept");
         check(!problems.empty() && problems[0].find("2 lines") != std::string::npos && problems[0].find(ini + ".bad") != std::string::npos,
               "and the problems are told: two of them");
-        check(std::filesystem::exists(dir / (ini + ".bad")) && [&] {
-                  std::ifstream in(dir / (ini + ".bad"), std::ios::binary);
+        const auto recovered = dir / (ini + (link_error ? ".bad" : ".bad.1"));
+        check(std::filesystem::exists(recovered) && [&] {
+                  std::ifstream in(recovered, std::ios::binary);
                   return std::string(std::istreambuf_iterator<char>(in), {}) == broken;
               }(),
-              "the file as it was is kept as <game>.ini.bad");
+              "the file as it was is kept without replacing an existing recovery copy");
         if (!link_error) {
             std::ifstream in(outside, std::ios::binary);
             check(std::string(std::istreambuf_iterator<char>(in), {}) == "independent", "a replacement recovery file preserves an existing hard link's original");

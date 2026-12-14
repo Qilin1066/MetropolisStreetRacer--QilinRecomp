@@ -1,5 +1,6 @@
 // The settings file (settings.hpp), from Punch-Out's, kept in step.
 #include "settings.hpp"
+#include "qilin/host/settings_storage.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -668,7 +669,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     const std::string shown = qilin::utf8_path(file), name = qilin::utf8_path(file.filename());
     std::string text;
     bool missing = false;
-    if (qilin::host::read_file(file, text, &missing)) {
+    if (qilin::settings_io::read_text(file, text, missing)) {
         Settings s;
         std::string error;
         if (parse_settings(text, s, error)) {
@@ -681,11 +682,10 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         // written, and the caller is told.
         std::vector<std::string> errors;
         s = parse_settings_keeping_going(text, errors);
-        std::filesystem::path bad = file;
-        bad += ".bad";
-        const bool backed_up = qilin::host::atomic_write(bad, text);
+        const auto bad = qilin::settings_io::keep_bad_copy(file, text);
+        const bool backed_up = !bad.empty();
         if (!backed_up)
-            qilin::rt::log("settings: cannot keep the original in %s; the settings file is left unchanged", qilin::utf8_path(bad).c_str());
+            qilin::rt::log("settings: cannot keep a backup of %s; the settings file is left unchanged", shown.c_str());
         const bool kept = backed_up && save_settings(folder, s);
         if (backed_up && !kept)
             qilin::rt::log("settings: cannot write repaired settings to %s; the original is kept in %s",
@@ -695,7 +695,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
                        kept ? " (the file as it was is kept beside it; the rest is kept)" : "");
         if (problems) {
             problems->push_back(name + ": " + std::to_string(errors.size()) + (errors.size() == 1 ? " line" : " lines") +
-                                " didn't read and went back to the default" + (backed_up ? " (the old file is " + name + ".bad)" : "") + ":");
+                                " didn't read and went back to the default" + (backed_up ? " (the old file is " + qilin::utf8_path(bad.filename()) + ")" : "") + ":");
             if (!kept) problems->push_back("  The settings file could not be repaired on disk.");
             for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
             if (errors.size() > 3) problems->push_back("  ... (the game's messages have the rest)");
