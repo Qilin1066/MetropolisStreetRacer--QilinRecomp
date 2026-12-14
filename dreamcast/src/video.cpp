@@ -317,6 +317,7 @@ void start() {
     o.fullscreen = g_settings.fullscreen;
     o.monitor = g_settings.monitor;
     o.picture = picture_of(g_settings);
+    o.wait_for_right_stick_release = false;
     qilin::host::Gpu::prefer(g_settings.gpu);
     g_display = std::make_unique<qilin::host::Display>(o);
     g_display->set_stick_deadzone(g_settings.stick_deadzone);
