@@ -103,7 +103,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     const std::string where = utf8_path(image);
     GdRom disc;
     bool have_area = false, high_density = false, file_used = true;
-    bool have_index1 = false, have_pregap = false;
+    bool have_index1 = false, have_pregap = false, have_postgap = false;
     std::optional<CueIndex> last_index;
     std::filesystem::path file;
     const auto missing_index = [&] {
@@ -157,14 +157,14 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             if (auto ok = measure(t); !ok) return std::unexpected(ok.error());
             // Files of an area follow one another on the disc.
             const GdTrack* previous = disc.tracks.empty() ? nullptr : &disc.tracks.back();
-            if (previous && previous->high_density == high_density) t.start = previous->end();
+            if (previous && previous->high_density == high_density) t.start = previous->end_with_postgap();
             else t.start = high_density ? kHighDensityStart : 0;
             if (previous && previous->high_density && !high_density)
                 return fail(where + ": single-density track after the high-density area");
             if (uint64_t(t.start) + t.sectors > kMaxDiscSectors) return fail(where + ": track runs past the disc's end");
             disc.tracks.push_back(std::move(t));
             file_used = true;
-            have_index1 = have_pregap = false;
+            have_index1 = have_pregap = have_postgap = false;
             last_index.reset();
             continue;
         }
@@ -183,7 +183,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
                         return fail(where + ": track runs past the disc's end");
                     track.start += *gap;
                     if (!track.data) track.silent_pregap = *gap;
-                } else if (uint64_t(previous.end()) + *gap > kHighDensityStart) {
+                } else if (uint64_t(previous.end_with_postgap()) + *gap > kHighDensityStart) {
                     return fail(where + ": high-density pregap overlaps the single-density area");
                 }
             }
@@ -192,6 +192,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
         }
         if (word == "INDEX") {
             if (disc.tracks.empty() || !file_used) return fail(where + ": INDEX before its TRACK");
+            if (have_postgap) return fail(where + ": INDEX after POSTGAP");
             const auto entry = parse_cue_index(std::string_view(line).substr(5));
             if (!entry) return fail(where + ": " + entry.error());
             auto& track = disc.tracks.back();
@@ -208,7 +209,19 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             }
             continue;
         }
-        if (word == "POSTGAP" || word == "FLAGS" || word == "CATALOG" || word == "ISRC")
+        if (word == "POSTGAP") {
+            if (disc.tracks.empty() || !file_used || !have_index1 || have_postgap)
+                return fail(where + ": POSTGAP must appear once per track after INDEX");
+            const auto gap = parse_cue_time(std::string_view(line).substr(7));
+            if (!gap) return fail(where + ": invalid CUE POSTGAP time (expected MM:SS:FF)");
+            auto& track = disc.tracks.back();
+            if (uint64_t(track.end()) + *gap > kMaxDiscSectors)
+                return fail(where + ": track runs past the disc's end");
+            track.postgap = *gap;
+            have_postgap = true;
+            continue;
+        }
+        if (word == "FLAGS" || word == "CATALOG" || word == "ISRC")
             continue;
         return fail(where + ": unexpected line \"" + line + "\"");
     }
@@ -626,7 +639,7 @@ std::expected<GdRom, std::string> GdRom::open(const std::filesystem::path& image
         return fail(where + ": track 3 isn't a data track at sector 45000: not a GD-ROM");
     if (disc->tracks[0].high_density || disc->tracks[1].high_density)
         return fail(where + ": tracks 1 and 2 aren't the single-density area: not a GD-ROM");
-    if (disc->tracks[1].end() > first.start) return fail(where + ": density areas overlap");
+    if (disc->tracks[1].end_with_postgap() > first.start) return fail(where + ": density areas overlap");
     return disc;
 } catch (const std::bad_alloc&) {
     return fail("out of memory");
@@ -641,7 +654,8 @@ const GdTrack* track_at(const std::vector<GdTrack>& tracks, uint64_t sector, boo
         [](uint64_t s, const GdTrack& track) { return s < track.start; });
     if (after != tracks.begin()) {
         const auto& track = *std::prev(after);
-        if (sector < uint64_t(track.start) + track.sectors) return &track;
+        const uint32_t postgap = audio_gaps && !track.data ? track.postgap : 0;
+        if (sector < uint64_t(track.start) + track.sectors + postgap) return &track;
     }
     // An unstored CHD pregap is silence belonging to the next audio track.
     if (audio_gaps && after != tracks.end() &&
@@ -659,7 +673,8 @@ std::expected<void, std::string> check_range(const GdRom& disc, uint32_t sector,
         if (track->data != data)
             return fail("sector " + std::to_string(at) + " is in " + (track->data ? "data" : "audio") +
                         " track " + std::to_string(track->number));
-        at = std::min(end, uint64_t(track->start) + track->sectors);
+        const uint32_t postgap = data ? 0 : track->postgap;
+        at = std::min(end, uint64_t(track->start) + track->sectors + postgap);
     }
     return {};
 }
@@ -754,8 +769,10 @@ std::expected<void, std::string> GdRom::read_audio(uint32_t sector, uint32_t cou
     out.resize(size_t{count} * kSamples);
     for (uint32_t i = 0; i < count;) {
         const uint32_t sector_at = sector + i;
-        if (const auto* gap = track_at(tracks, sector_at, true); gap && sector_at < gap->start) {
-            const uint32_t run = std::min(count - i, gap->start - sector_at);
+        const auto* gap = track_at(tracks, sector_at, true);
+        if (gap && (sector_at < gap->start || sector_at >= gap->end())) {
+            const uint32_t boundary = sector_at < gap->start ? gap->start : gap->end_with_postgap();
+            const uint32_t run = std::min(count - i, boundary - sector_at);
             std::fill_n(out.data() + size_t{i} * kSamples, size_t{run} * kSamples, int16_t{0});
             i += run;
             continue;

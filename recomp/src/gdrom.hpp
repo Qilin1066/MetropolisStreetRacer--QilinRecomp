@@ -54,9 +54,11 @@ struct GdTrack {
     bool swapped = false;       // .chd: audio samples stored big-endian
     uint32_t pregap = 0;        // stored sectors before INDEX 01 (CUE or CHD)
 
-    uint32_t silent_pregap = 0;  // unstored CHD sectors before the audio file begins
+    uint32_t silent_pregap = 0;  // unstored sectors before the audio file begins
+    uint32_t postgap = 0;        // unstored sectors after the track's file
     uint32_t index1() const { return start + pregap; }
     uint32_t end() const { return start + sectors; }
+    uint32_t end_with_postgap() const { return end() + postgap; }
 };
 
 struct GdChd;  // a .chd open for reading (gdrom.cpp)
