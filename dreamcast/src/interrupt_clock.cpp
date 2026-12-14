@@ -41,11 +41,16 @@ void InterruptClock::run() {
     std::unique_lock held(mutex_);
     while (!stopping_) {
         const uint64_t deadline = std::min(blank_, timer_);
-        if (deadline == no_deadline || guest_clock_paused()) {
+        if (deadline == no_deadline) {
             changed_.wait(held);
             continue;
         }
-        const uint64_t now = guest_ns();
+        const auto running = running_guest_ns();
+        if (!running) {
+            changed_.wait(held);
+            continue;
+        }
+        const uint64_t now = *running;
         if (deadline > now) {
             // Limit the duration before converting to the host clock's signed type.
             const uint64_t interval = std::min<uint64_t>(deadline - now, nanoseconds(hours(24)).count());

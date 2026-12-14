@@ -4,10 +4,13 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 namespace dreamcast {
 
 uint64_t guest_ns();
+// Deadline consumers need an active timestamp and pause flag from the same clock read.
+std::optional<uint64_t> running_guest_ns();
 // Convert without overflowing the intermediate product after days of uptime.
 // Rates are samples/second; audio-rate results fit across the timestamp range.
 constexpr uint64_t samples_at(uint64_t nanoseconds, uint32_t rate) {

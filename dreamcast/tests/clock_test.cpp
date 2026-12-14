@@ -56,8 +56,10 @@ int main() {
     dreamcast::pause_guest_time(true);  // idempotent
     std::this_thread::sleep_for(2ms);
     check(dreamcast::guest_ns() == frozen, "clock stays frozen");
+    check(!dreamcast::running_guest_ns(), "paused time cannot be used for a running deadline");
     dreamcast::pause_guest_time(false);
     dreamcast::pause_guest_time(false);
+    check(dreamcast::running_guest_ns().value_or(0) >= frozen, "resume publishes a running timestamp");
     check(dreamcast::guest_ns() >= frozen, "resume stays monotonic");
 
     std::atomic<bool> start{false};
