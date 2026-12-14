@@ -65,7 +65,7 @@ bool commit(std::vector<uint8_t>& image) {
         rt::log("flash: a write refused: the last save to %s failed", qilin::utf8_path(g_file).c_str());
         return false;
     }
-    if (image == g_flash) return true;
+    if (image.empty()) return true;  // The operation did not change any flash bytes.
     g_flash.swap(image);
     g_writer.post(g_flash.data(), g_flash.size());
     return true;
@@ -82,27 +82,39 @@ bool info(uint32_t partition, uint32_t& offset, uint32_t& size) {
 }
 
 int32_t read(uint32_t offset, uint32_t to, uint32_t n) {
-    load();
     if (!inside(offset, n)) return -1;
+    if (!n) return 0;
+    load();
     for (uint32_t k = 0; k < n; ++k) rt::st8(to + k, g_flash[offset + k]);
     return static_cast<int32_t>(n);
 }
 
 int32_t write(uint32_t offset, uint32_t from, uint32_t n) {
-    load();
     if (!inside(offset, n)) return -1;
     if (!n) return 0;
-    auto image = g_flash;
-    for (uint32_t k = 0; k < n; ++k) image[offset + k] &= static_cast<uint8_t>(rt::ld8(from + k));
+    load();
+    std::vector<uint8_t> image;
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint32_t index = offset + k;
+        const auto value = static_cast<uint8_t>(g_flash[index] & rt::ld8(from + k));
+        if (value == g_flash[index]) continue;
+        // Finish reading the guest's input before changing the accepted image.
+        if (image.empty()) image = g_flash;
+        image[index] = value;
+    }
     return commit(image) ? static_cast<int32_t>(n) : -1;
 }
 
 int32_t erase(uint32_t offset) {
-    load();
     for (const auto& p : kPartitions)
         if (p.offset == offset) {
-            auto image = g_flash;
-            std::fill_n(image.begin() + p.offset, p.size, uint8_t{0xFF});
+            load();
+            std::vector<uint8_t> image;
+            const auto start = g_flash.begin() + p.offset;
+            if (std::any_of(start, start + p.size, [](uint8_t value) { return value != 0xFF; })) {
+                image = g_flash;
+                std::fill_n(image.begin() + p.offset, p.size, uint8_t{0xFF});
+            }
             return commit(image) ? 0 : -1;
         }
     return -1;
