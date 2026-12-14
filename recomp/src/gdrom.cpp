@@ -16,6 +16,7 @@
 #include <libchdr/chd.h>
 
 #include "bootfile.hpp"
+#include "disc_track_path.hpp"
 #include "path.hpp"
 
 namespace qilin {
@@ -118,7 +119,9 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
                 return fail(where + ": FILE without a quoted name");
             if (ascii_upper(trim(line.substr(close + 1))) != "BINARY") return fail(where + ": only BINARY files are supported");
             if (!file_used) return fail(where + ": a FILE without a TRACK");
-            file = image.parent_path() / native_path(line.substr(open + 1, close - open - 1));
+            auto track_file = resolve_disc_track(image.parent_path() / native_path(line.substr(open + 1, close - open - 1)));
+            if (!track_file) return fail(where + ": " + track_file.error());
+            file = std::move(*track_file);
             file_used = false;
             continue;
         }
@@ -211,7 +214,9 @@ std::expected<GdRom, std::string> open_gdi(const std::filesystem::path& image) {
         if (!t.data && *ss != kRawSector) return fail(where + ": audio track " + num + " isn't 2352 bytes a sector");
         t.sector_size = *ss;
         t.file_offset = *off;
-        t.file = (image.parent_path() / native_path(name)).lexically_normal();
+        auto track_file = resolve_disc_track(image.parent_path() / native_path(name));
+        if (!track_file) return fail(where + ": " + track_file.error());
+        t.file = std::move(*track_file);
         t.high_density = t.start >= kHighDensityStart;
         disc.tracks.push_back(std::move(t));
     }

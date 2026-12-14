@@ -20,6 +20,7 @@
 #endif
 
 #include "disc_files.hpp"
+#include "../../../recomp/runtime/disc_track_path.hpp"
 #include "hash.hpp"
 #include "input.hpp"
 #include "kit_text.hpp"
@@ -118,9 +119,9 @@ std::expected<std::string, std::string> build_input_identity(const fs::path& inp
             if (ec) return std::unexpected("Can't resolve " + show(input) + ": " + ec.message() + ".");
             for (std::size_t i = 1; i < files->size(); ++i) {
                 const auto track = directory / from_utf8((*files)[i]);
-                const auto resolved = fs::canonical(long_path(track), ec);
-                if (ec) return std::unexpected("Can't resolve track " + show(track) + ": " + ec.message() + ".");
-                if (auto added = add_file(show(resolved), resolved); !added) return std::unexpected(added.error());
+                const auto resolved = resolve_disc_track(long_path(track));
+                if (!resolved) return std::unexpected(resolved.error());
+                if (auto added = add_file(show(*resolved), *resolved); !added) return std::unexpected(added.error());
             }
         } else if (auto added = add_file({}, root); !added) {
             return std::unexpected(added.error());

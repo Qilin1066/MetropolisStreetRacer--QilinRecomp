@@ -139,6 +139,15 @@ int main(int argc,char** argv) {
         if(bool(disc)!=valid){++failed;std::fprintf(stderr,"FAIL %s: %s\n",name,disc?"accepted":disc.error().c_str());}
     };
     check("plain.gdi",gdi,true);check("plain.cue",cue,true);
+    fs::create_directory(root / "Tracks");
+    fs::copy_file(root / "three.bin", root / "Tracks" / "Data.Bin");
+    check("case-path.gdi", std::string(gdi).replace(gdi.find("three.bin"), 9, "tracks/DATA.bin"), true);
+    check("case-path.cue", std::string(cue).replace(cue.find("three.bin"), 9, "tracks/DATA.bin"), true);
+    if (!fs::exists(root / "Tracks" / "data.bin")) {
+        fs::copy_file(root / "three.bin", root / "Tracks" / "data.bin");
+        check("ambiguous.gdi", std::string(gdi).replace(gdi.find("three.bin"), 9, "Tracks/DATA.BIN"), false);
+        check("exact.gdi", std::string(gdi).replace(gdi.find("three.bin"), 9, "Tracks/Data.Bin"), true);
+    }
     const std::string mixed_cue = "rem single-density area\nfile \"one.bin\" binary\ntrack 01 mode1/2352\nindex 01 00:00:00\n"
         "FiLe \"two.bin\" BiNaRy\nTrAcK 02 AuDiO\nInDeX 01 00:00:00\nReM HiGh-DeNsItY ArEa\n"
         "file \"three.bin\" binary\ntrack 03 mode1/2352\nindex 01 00:00:00\n";
@@ -168,7 +177,7 @@ int main(int argc,char** argv) {
         shared.seekp(4703);
         shared.put(0);
     }
-    check("shared.gdi","3\n1 0 4 2352 shared.bin 0\n2 1 0 2352 shared.bin 2352\n3 45000 4 2352 three.bin 0\n",true);
+    check("shared.gdi","3\n1 0 4 2352 shared.bin 0\n2 1 0 2352 ./SHARED.BIN 2352\n3 45000 4 2352 three.bin 0\n",true);
     if (const auto shared = qilin::GdRom::open(root/"shared.gdi")) {
         if (shared->tracks[0].sectors != 1 || shared->tracks[1].sectors != 1) ++failed;
         const auto track = shared->read_audio(1, 1);
