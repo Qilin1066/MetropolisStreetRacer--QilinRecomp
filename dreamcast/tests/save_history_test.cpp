@@ -93,9 +93,25 @@ int main() {
     std::vector<dreamcast::SaveBackup> list = dreamcast::save_backups(dir);
     check(list.size() == 5, "five copies kept");
     check(list.size() == 5 && read(list[0].file) == image("save 6") && read(list[4].file) == image("save 2"), "the newest first, the oldest two gone");
-    check(!list.empty() && list[0].label.rfind("Memory card / ", 0) == 0 && list[0].label.size() == sizeof "Memory card / 2026-11-22 10:41:07" - 1 && !list[0].label.ends_with(" UTC"),
+    check(!list.empty() && list[0].label.rfind("Memory card / ", 0) == 0 && list[0].label.size() >= sizeof "Memory card / 2026-11-22 10:41:07" - 1 && !list[0].label.ends_with(" UTC"),
           "labelled with the save and the computer's own time");
 
+    {
+        const auto folder = dir / "labels";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        fs::create_directories(history);
+        constexpr const char* older = "00001700000000000000-000001.bak";
+        constexpr const char* newer = "00001700000000000000-000002.bak";
+        constexpr const char* unique = "00001700000005000000-000000.bak";
+        check(write(history / older, image("older")) && write(history / newer, image("newer")) &&
+              write(history / unique, image("unique")), "create same-second backup fixtures");
+        const auto choices = dreamcast::save_backups(folder);
+        check(choices.size() == 3 && choices[0].file.filename() == unique &&
+              choices[0].label.size() == sizeof "Memory card / 2026-11-22 10:41:07" - 1 &&
+              choices[1].file.filename() == newer && choices[1].label.ends_with(" (1 of 2)") &&
+              choices[2].file.filename() == older && choices[2].label.ends_with(" (2 of 2)"),
+              "same-second backup labels distinguish newer and older choices");
+    }
     {
         const auto folder = dir / "unchanged";
         fs::create_directories(folder);
@@ -387,6 +403,33 @@ int main() {
             check(dreamcast::backup_save(folder, "memory_card_a1.bin", error) &&
                   dreamcast::save_backups(folder).size() == 5 && !fs::exists(expired),
                   "pruning retries at the next save once the lock is released");
+        }
+    }
+    {
+        const auto folder = dir / "restore-prune-locked";
+        const auto current = folder / "memory_card_a1.bin";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        fs::create_directories(history);
+        check(write(current, "live before restore"), "create a live save for restore retention");
+        for (int i = 0; i < 5; ++i)
+            check(write(history / ("00000000000000000002-00000" + std::to_string(i) + ".bak"), image("restore target")),
+                  "create a backup for restore retention");
+        const auto expired = history / "00000000000000000002-000000.bak";
+        const auto selected = history / "00000000000000000002-000004.bak";
+        const HANDLE held = CreateFileW(expired.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(held != INVALID_HANDLE_VALUE, "hold an expired backup open during restore");
+        if (held != INVALID_HANDLE_VALUE) {
+            check(dreamcast::request_save_restore(folder, selected, error), "queue a restore while the expired backup is locked");
+            check(dreamcast::apply_save_restore(folder, error) && error.empty(),
+                  "a locked expired backup does not report a completed restore as failed");
+            const auto restored = dreamcast::save_backups(folder);
+            check(read(current) == image("restore target") && !dreamcast::save_restore_pending(folder) &&
+                  restored.size() == 6 && read(restored.front().file) == image("live before restore"),
+                  "the committed restore retains the prior live image and clears its request");
+            CloseHandle(held);
+            check(dreamcast::backup_save(folder, "memory_card_a1.bin", error) &&
+                  dreamcast::save_backups(folder).size() == 5 && !fs::exists(expired),
+                  "backup retention retries when the restore lock clears");
         }
     }
 #endif

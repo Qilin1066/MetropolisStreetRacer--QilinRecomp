@@ -12,6 +12,7 @@
 #include <exception>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -448,6 +449,20 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
         }
     }
     std::sort(out.begin(), out.end(), [](const SaveBackup& a, const SaveBackup& b) { return a.file.filename() > b.file.filename(); });
+    // Separate choices that have the same local time, including unknown dates.
+    struct Position {
+        size_t total = 0;
+        size_t newest_first = 0;
+    };
+    std::map<std::string, Position> labels;
+    for (const auto& backup : out) ++labels[backup.label].total;
+    for (auto& backup : out) {
+        auto& position = labels.at(backup.label);
+        if (position.total > 1) {
+            backup.label += " (" + std::to_string(++position.newest_first) + " of " +
+                            std::to_string(position.total) + ")";
+        }
+    }
     return out;
 }
 
@@ -561,7 +576,7 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
         qilin::rt::log("saves: %s restored from %s", name.c_str(), relative.c_str());
         if (!clear_restore_stage(folder, error)) return false;
         if (fs::is_directory(backup.parent_path(), ec) && !retain_backups(folder, backup.parent_path(), error))
-            return false;
+            qilin::rt::log("saves: %s", error.c_str());
         error.clear();
         return true;
     };
