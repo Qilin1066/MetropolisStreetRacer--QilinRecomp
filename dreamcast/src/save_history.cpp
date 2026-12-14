@@ -322,6 +322,7 @@ bool snapshot_save(const fs::path& folder, const std::string& name, Snapshot& sn
 struct RestorePreparation {
     bool prepared = false;
     bool had_save = false;
+    bool has_expected = false;
 };
 
 bool read_restore_selection(const fs::path& folder, const fs::path& request, fs::path& backup,
@@ -340,10 +341,13 @@ bool read_restore_selection(const fs::path& folder, const fs::path& request, fs:
     if (relative.ends_with('\n')) relative.pop_back();
     if (relative.ends_with('\r')) relative.pop_back();
     if (const auto delimiter = relative.find('\n'); delimiter != std::string::npos) {
-        const auto record = std::string_view(relative).substr(delimiter + 1);
+        auto record = std::string_view(relative).substr(delimiter + 1);
+        constexpr std::string_view image_record = " image";
+        const bool has_expected = record.ends_with(image_record);
+        if (has_expected) record.remove_suffix(image_record.size());
         if (!applying || (record != "prepared 0" && record != "prepared 1"))
             return fail(error, "invalid prepared restore request");
-        if (preparation) *preparation = {true, record.back() == '1'};
+        if (preparation) *preparation = {true, record.back() == '1', has_expected};
         relative.resize(delimiter);
     }
     if (relative.empty() || relative.size() > 1024 || relative.find('\r') != std::string::npos ||
@@ -363,7 +367,7 @@ bool clear_restore_stage(const fs::path& folder, std::string& error) {
     const auto status = fs::symlink_status(stage, ec);
     if (status.type() == fs::file_type::not_found) return true;
     if (ec || !fs::is_directory(status)) return fail(error, "invalid restore staging directory", ec);
-    for (const char* name : {"save", "before", "before-info"}) {
+    for (const char* name : {"save", "before", "before-info", "expected"}) {
         fs::remove(stage / name, ec);
         if (ec) return fail(error, "cannot clear the restore staging file", ec);
     }
@@ -452,6 +456,12 @@ bool request_save_restore(const fs::path& folder, const fs::path& backup, std::s
     std::string name;
     {
         const std::lock_guard lock(history_mutex);
+        std::error_code ec;
+        const auto applying = fs::symlink_status(folder / kApplying, ec);
+        if (applying.type() != fs::file_type::not_found) {
+            if (ec) return fail(error, "Cannot inspect the previous restore request", ec);
+            return fail(error, "Cancel the unfinished restore before choosing another backup.");
+        }
         if (!backup_path(folder, backup, name, error)) return false;
         preparing_restore = backup.lexically_normal();
     }
@@ -482,7 +492,8 @@ bool cancel_save_restore(const fs::path& folder, std::string& error) {
     const std::lock_guard request_lock(restore_request_mutex);
     const std::lock_guard lock(history_mutex);
     std::error_code ec;
-    for (const char* filename : {kApplying, kRequest}) {
+    // Remove any second request first so it cannot come back after canceling.
+    for (const char* filename : {kRequest, kApplying}) {
         const auto request = folder / filename;
         const auto status = fs::symlink_status(request, ec);
         if (status.type() == fs::file_type::not_found) continue;
@@ -491,7 +502,6 @@ bool cancel_save_restore(const fs::path& folder, std::string& error) {
         fs::remove(request, ec);
         if (ec) return fail(error, "Cannot cancel the restore request", ec);
         if (filename == kApplying && !clear_restore_stage(folder, error)) return false;
-        break;
     }
     error.clear();
     return true;
@@ -524,6 +534,7 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
     }
     const auto target = folder / name;
     const auto staged = stage / "save";
+    const auto expected_path = stage / "expected";
     const auto before = stage / "before";
     const auto before_info = stage / "before-info";
     const auto invalid_save_identity = [&](std::string& identity) {
@@ -545,15 +556,34 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
         return true;
     };
 
+    const auto read_complete_image = [&](const fs::path& file, std::string& image) {
+        return fs::is_regular_file(fs::symlink_status(file, ec)) &&
+               qilin::host::read_file(file, image, nullptr, kSaveBytes) && image.size() == kSaveBytes;
+    };
     if (preparation.prepared) {
         if (!fs::is_directory(fs::symlink_status(stage, ec)))
             return fail(error, "the prepared restore directory is missing or invalid", ec);
+        std::string expected;
+        if (preparation.has_expected && !read_complete_image(expected_path, expected))
+            return fail(error, "cannot read the expected restored save");
         const auto status = fs::symlink_status(staged, ec);
-        if (status.type() == fs::file_type::not_found) return finish();  // The atomic replacement consumed it.
+        if (status.type() == fs::file_type::not_found) {
+            // An earlier atomic replacement may have consumed the staged file.
+            // Verify the live image so a missing file cannot hide a lost restore.
+            if (!preparation.has_expected &&
+                (!backup_path(folder, backup, name, error) || !read_complete_image(backup, expected)))
+                return fail(error, "cannot verify the completed restore against the original backup");
+            std::string live;
+            if (!read_complete_image(target, live) || live != expected)
+                return fail(error, "the staged save is missing and the live save doesn't match the restore");
+            return finish();
+        }
         if (ec || !fs::is_regular_file(status)) return fail(error, "invalid staged save", ec);
         std::string image;
         if (!qilin::host::read_file(staged, image, nullptr, kSaveBytes) || image.size() != kSaveBytes)
             return fail(error, "cannot read a complete staged save");
+        if (preparation.has_expected && image != expected)
+            return fail(error, "the staged save no longer matches the selected backup");
     } else {
         std::string image;
         if (!qilin::host::read_file(backup, image, nullptr, kSaveBytes) || image.size() != kSaveBytes)
@@ -575,12 +605,13 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
         }
         if (!fs::create_directory(stage, ec)) return fail(error, "cannot prepare a new save restore directory", ec);
         if (!qilin::host::atomic_write(staged, image)) return fail(error, "cannot stage the save restore");
+        if (!qilin::host::atomic_write(expected_path, image)) return fail(error, "cannot record the expected restored save");
         if (preparation.had_save) {
             const auto& comparison = invalid_identity.empty() ? before : before_info;
             const auto& contents = invalid_identity.empty() ? current : invalid_identity;
             if (!qilin::host::atomic_write(comparison, contents)) return fail(error, "cannot stage the live save comparison");
         }
-        const std::string record = relative + (preparation.had_save ? "\nprepared 1\n" : "\nprepared 0\n");
+        const std::string record = relative + (preparation.had_save ? "\nprepared 1 image\n" : "\nprepared 0 image\n");
         if (!qilin::host::atomic_write(request, record)) return fail(error, "cannot record the prepared save restore");
     }
 

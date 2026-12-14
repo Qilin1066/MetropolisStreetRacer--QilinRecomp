@@ -34,6 +34,7 @@ bool backup_save(const std::filesystem::path& folder, const std::string& name, s
 // Every copy, the newest first.
 std::vector<SaveBackup> save_backups(const std::filesystem::path& folder);
 // Flush outstanding saves, then ask for a copy to be restored at the next start.
+// An unfinished restore must be canceled before choosing another backup.
 bool request_save_restore(const std::filesystem::path& folder, const std::filesystem::path& backup, std::string& error);
 // At start-up, before the saves are read: the restore asked for, if any.
 // False, with `error`, if one was asked for and couldn't be done (the request

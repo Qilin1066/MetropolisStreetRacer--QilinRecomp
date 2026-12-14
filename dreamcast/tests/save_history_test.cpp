@@ -167,6 +167,88 @@ int main() {
     check(list.size() == 5 && read(list[0].file) == image("save 7"), "the save it replaced is kept, so the restore can be undone");
     check(dreamcast::apply_save_restore(dir, error), "no request: nothing to do");
 
+    {
+        const auto folder = dir / "two-restore-requests";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        fs::create_directories(history);
+        const auto selection = history / "00000000000000000001-000000.bak";
+        const auto queued = folder / "restore-save.txt";
+        const auto applying = folder / "restore-save.applying.txt";
+        const auto stage = folder / ".qilin-restore";
+        const std::string request = "memory_card_a1.bin.history/00000000000000000001-000000.bak\n";
+        fs::create_directories(stage);
+        write(selection, image("selected backup"));
+        write(applying, request + "prepared 0\n");
+        write(stage / "save", image("selected backup"));
+        check(!dreamcast::request_save_restore(folder, selection, error) && !fs::exists(queued) &&
+              read(applying) == request + "prepared 0\n",
+              "an unfinished restore cannot be bypassed by queueing another backup");
+
+        // Older launchers could leave both requests in the same game folder.
+        write(queued, request);
+        check(dreamcast::cancel_save_restore(folder, error) && !dreamcast::save_restore_pending(folder) &&
+              !fs::exists(queued) && !fs::exists(applying) && !fs::exists(stage) &&
+              dreamcast::apply_save_restore(folder, error) &&
+              !fs::exists(folder / "memory_card_a1.bin"),
+              "cancel clears both restore requests without restoring either one later");
+    }
+    {
+        const auto folder = dir / "missing-staged-image";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        fs::create_directories(history);
+        const auto selection = history / "00000000000000000001-000000.bak";
+        const auto target = folder / "memory_card_a1.bin";
+        const auto applying = folder / "restore-save.applying.txt";
+        const auto stage = folder / ".qilin-restore";
+        fs::create_directories(stage);
+        write(selection, image("selected backup"));
+        write(target, "unrelated live progress");
+        write(applying, "memory_card_a1.bin.history/00000000000000000001-000000.bak\nprepared 1\n");
+        check(!dreamcast::apply_save_restore(folder, error) && fs::exists(applying) &&
+              read(target) == image("unrelated live progress"),
+              "missing staged image with different live data leaves the restore unresolved");
+        write(target, "selected backup");
+        check(dreamcast::apply_save_restore(folder, error) && !dreamcast::save_restore_pending(folder) &&
+              !fs::exists(stage) && read(target) == image("selected backup"),
+              "legacy completed restore is recognized by comparing live data with the backup");
+    }
+#if defined(_WIN32)
+    {
+        const auto folder = dir / "verify-staged-image";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        fs::create_directories(history);
+        const auto selection = history / "00000000000000000001-000000.bak";
+        const auto target = folder / "memory_card_a1.bin";
+        const auto stage = folder / ".qilin-restore";
+        const auto staged = stage / "save";
+        write(selection, image("selected backup"));
+        write(target, "live before restore");
+        check(dreamcast::request_save_restore(folder, selection, error), "queue restore validation fixture");
+        const HANDLE held = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(held != INVALID_HANDLE_VALUE, "hold the live save until the restore is prepared");
+        if (held != INVALID_HANDLE_VALUE) {
+            const bool prepared = !dreamcast::apply_save_restore(folder, error) && fs::exists(staged);
+            CloseHandle(held);
+            check(prepared, "the interrupted restore left a complete staged image");
+            if (prepared) {
+                write(staged, image("different but complete staged data"));
+                check(!dreamcast::apply_save_restore(folder, error) && dreamcast::save_restore_pending(folder) &&
+                      read(target) == image("live before restore"),
+                      "changed staged data cannot replace the live save");
+
+                // Model a completed rename followed by interruption before journal cleanup.
+                write(target, "selected backup");
+                fs::remove(staged);
+                fs::remove(selection);
+                check(dreamcast::apply_save_restore(folder, error) && !fs::exists(stage) &&
+                      !dreamcast::save_restore_pending(folder) && read(target) == image("selected backup"),
+                      "new journal proves a completed restore after its original backup disappears");
+            }
+        }
+    }
+#endif
+
     // What isn't a copy in the history is refused, asked for or written by hand.
     check(!dreamcast::request_save_restore(dir, card, error), "the save itself isn't a copy");
     check(!dreamcast::request_save_restore(dir, dir / "save-backups" / "memory_card_a1.bin.history" / ".." / ".." / "x.bak", error),
