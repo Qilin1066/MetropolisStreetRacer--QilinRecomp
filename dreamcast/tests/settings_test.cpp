@@ -273,11 +273,21 @@ int main() {
         const auto file = tc::settings_file(dir);
         std::filesystem::remove(file);
         std::filesystem::create_directory(file);
-        bool refused = false;
-        std::string why;
-        try { (void)tc::load_settings(dir); } catch (const std::runtime_error& error) { refused = true, why = error.what(); }
-        check(refused && std::filesystem::is_directory(file), "unreadable existing settings are not replaced with defaults");
-        check(why.find(QILIN_APP ".ini") != std::string::npos, "and the error names the file");
+        std::vector<std::string> problems;
+        const auto recovered = tc::load_settings(dir, &problems);
+        check(recovered.volume == tc::default_settings().volume && !recovered.save_allowed &&
+              !tc::save_settings(dir, recovered) && std::filesystem::is_directory(file),
+              "an unreadable settings path uses defaults and remains untouched");
+        check(!problems.empty() && problems.front().find(QILIN_APP ".ini") != std::string::npos,
+              "the warning names the unreadable file");
+
+        std::filesystem::remove(file);
+        const auto defaults = tc::default_settings();
+        auto oversized = defaults;
+        oversized.sound_device.assign(1024 * 1024, 'a');
+        check(tc::save_settings(dir, defaults) && !tc::save_settings(dir, oversized) &&
+              tc::load_settings(dir).sound_device == defaults.sound_device,
+              "an oversized write leaves existing settings readable");
         std::filesystem::remove_all(dir);
     }
     {
