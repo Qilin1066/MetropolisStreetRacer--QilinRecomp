@@ -477,6 +477,8 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
         t.pregap = stored ? pregap : 0;
         if (!stored && !t.data) t.silent_pregap = pregap;
         t.sectors = frames - pad;
+        t.postgap = postgap;
+        t.postgap_padding = postgap ? pad : 0;
         t.chd_frame = static_cast<uint32_t>(frame);
         frame += (uint64_t{frames} + 3) & ~uint64_t{3};
         if (frame > chd.frame_count) return fail(name + ": its tracks run beyond its data");
@@ -499,9 +501,9 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
     for (size_t i = 1; i < disc.tracks.size(); ++i) {
         const GdTrack& a = disc.tracks[i - 1];
         const GdTrack& b = disc.tracks[i];
-        if (b.start < a.end())
+        if (b.start < a.end_with_postgap())
             return fail(name + ": tracks " + std::to_string(a.number) + " and " + std::to_string(b.number) + " overlap");
-        if (b.end() > kMaxDiscSectors) return fail(name + ": track " + std::to_string(b.number) + " runs past a GD-ROM's end");
+        if (b.end_with_postgap() > kMaxDiscSectors) return fail(name + ": track " + std::to_string(b.number) + " runs past a GD-ROM's end");
     }
     return disc;
 }
@@ -654,10 +656,12 @@ const GdTrack* track_at(const std::vector<GdTrack>& tracks, uint64_t sector, boo
         [](uint64_t s, const GdTrack& track) { return s < track.start; });
     if (after != tracks.begin()) {
         const auto& track = *std::prev(after);
-        const uint32_t postgap = audio_gaps && !track.data ? track.postgap : 0;
-        if (sector < uint64_t(track.start) + track.sectors + postgap) return &track;
+        const uint64_t end = uint64_t{track.start} + track.sectors;
+        const uint64_t postgap_start = end + track.postgap_padding;
+        if (sector < end || (audio_gaps && !track.data && sector >= postgap_start &&
+                            sector < postgap_start + track.postgap)) return &track;
     }
-    // An unstored CHD pregap is silence belonging to the next audio track.
+    // An unstored pregap is silence belonging to the next audio track.
     if (audio_gaps && after != tracks.end() &&
         after->high_density == (sector >= kHighDensityStart) && after->start - sector <= after->silent_pregap)
         return &*after;
@@ -673,8 +677,10 @@ std::expected<void, std::string> check_range(const GdRom& disc, uint32_t sector,
         if (track->data != data)
             return fail("sector " + std::to_string(at) + " is in " + (track->data ? "data" : "audio") +
                         " track " + std::to_string(track->number));
-        const uint32_t postgap = data ? 0 : track->postgap;
-        at = std::min(end, uint64_t(track->start) + track->sectors + postgap);
+        const uint64_t stored_end = uint64_t{track->start} + track->sectors;
+        const uint64_t postgap_start = stored_end + track->postgap_padding;
+        const bool contiguous = track->postgap_padding == 0 || at >= postgap_start;
+        at = std::min(end, !data && contiguous ? postgap_start + track->postgap : stored_end);
     }
     return {};
 }
