@@ -9,10 +9,13 @@
 // Runtime code: no std::format (macOS 10.15).
 #pragma once
 
+#include <chrono>
+
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -78,6 +81,8 @@ private:
     mutable std::mutex m_;
     std::condition_variable wake_, idle_;
     std::vector<uint8_t> next_;
+    std::optional<std::chrono::steady_clock::time_point> last_post_;
+    bool backup_pending_ = false;
     bool pending_ = false, busy_ = false, failed_ = false, started_ = false;
 };
 // Drain every writer and retry any final failed image once before quit or restart.

@@ -172,6 +172,25 @@ int main() {
                      "VMU reports formatted media metadata from the card");
     passed &= expect(send(0x01u, 3) == 0x00010007u && send(0x01u, 10, media_info) == 0x07010008u && rt::ld32(kReply + 20) == 13u,
                      "reset cancels an unfinished root-block update");
+    // First write a different block, including bytes deliberately different from the root's layout.
+    const uint32_t read_root[] = {storage, 0xFF000000u};
+    std::array<uint32_t, 34> other_phase{storage, 0x0A000000u};
+    other_phase[18] = 0xC0FFEE00u;
+    passed &= expect(send(0x01u, 12, other_phase) == 0x00010007u, "VMU accepts a different block");
+    // A fresh part zero really contains the layout sector; later parts must not change that sector.
+    passed &= expect(send(0x01u, 12, root_phase) == 0x00010007u, "VMU accepts root phase zero");
+    const uint32_t early_done[] = {storage, 0xFF000400u}, other_done[] = {storage, 0x0A000400u};
+    passed &= expect(send(0x01u, 13, other_done) == 0x000100FBu && send(0x01u, 13, early_done) == 0x000100FBu,
+                     "VMU rejects unrelated and incomplete completion requests");
+    passed &= expect(send(0x01u, 11, read_root) == 0x82010008u && rt::ld32(kReply + 12 + 0x4C) == 0x0023000Du,
+                     "failed completion leaves received VMU phases readable");
+    const uint32_t bad_read[] = {storage, 0x00010000u}, bad_part[] = {storage, 0x00000001u};
+    passed &= expect(send(0x01u, 11, bad_read) == 0x000100FCu &&
+                     send(0x01u, 10, std::span(media_info).first(1)) == 0x000100FCu &&
+                     send(0x01u, 11, bad_part) == 0x000100FCu &&
+                     send(0x01u, 12, std::span(root_phase).first(33)) == 0x000100FCu &&
+                     send(0x01u, 13, read_root) == 0x000100FCu, "malformed VMU storage packets request retry");
+    passed &= expect(send(0x01u, 3) == 0x00010007u, "cancel the fixture's partial write");
 
     constexpr uint32_t controller = 0x01000000u;
     const uint32_t get_condition[] = {controller};

@@ -130,6 +130,7 @@ struct PendingWrite {
     std::array<uint8_t, kBlockBytes> data{};
     uint32_t block = 0;
     uint32_t phases = 0;
+    bool rejected = false;
 } g_pending_write;
 
 // A block written is saved off the game's thread (SaveWriter: the whole
@@ -208,18 +209,32 @@ void load_card() {
     g_card.assign(kBlocks * kBlockBytes, 0);
     std::string bytes;
     bool missing = false;
-    if (qilin::host::read_file(g_card_file, bytes, &missing, g_card.size())) {
-        if (bytes.size() != g_card.size())
-            rt::fatal("the memory card %s is %zu bytes, not %zu: it has been left unchanged", qilin::utf8_path(g_card_file).c_str(),
-                      bytes.size(), g_card.size());
-        std::memcpy(g_card.data(), bytes.data(), bytes.size());
-    } else if (missing) {
+    if (!qilin::host::read_file(g_card_file, bytes, &missing, g_card.size())) {
+        if (!missing)
+            rt::fatal("cannot read the existing memory card %s; it has been left unchanged", qilin::utf8_path(g_card_file).c_str());
         format_card();
-        std::string error;
-        if (!write_file_safely(g_card_file, g_card.data(), g_card.size(), error)) rt::fatal("cannot create the memory card %s: %s", qilin::utf8_path(g_card_file).c_str(), error.c_str());
-    } else {
-        rt::fatal("cannot read the existing memory card %s; it has been left unchanged", qilin::utf8_path(g_card_file).c_str());
+        if (qilin::host::atomic_create(g_card_file, [](std::FILE* output) {
+                return std::fwrite(g_card.data(), 1, g_card.size(), output) == g_card.size();
+            })) return;
+        // A card may have appeared after the first read. Use it without replacing it.
+        if (!qilin::host::read_file(g_card_file, bytes, &missing, g_card.size()))
+            rt::fatal("cannot create or read the memory card %s", qilin::utf8_path(g_card_file).c_str());
     }
+    if (bytes.size() != g_card.size())
+        rt::fatal("the memory card %s is %zu bytes, not %zu: it has been left unchanged", qilin::utf8_path(g_card_file).c_str(),
+                  bytes.size(), g_card.size());
+    std::memcpy(g_card.data(), bytes.data(), bytes.size());
+}
+
+// A read sees accepted data and any phases received for the same block. After
+// a failed completion, the previous accepted contents remain visible until a retry succeeds.
+const uint8_t* readable_block(uint32_t block, std::array<uint8_t, kBlockBytes>& scratch) {
+    const auto* accepted = g_card.data() + block * kBlockBytes;
+    const auto& pending = g_pending_write;
+    if (pending.block != block || !pending.phases || pending.rejected) return accepted;
+    std::memcpy(scratch.data(), accepted, scratch.size());
+    std::memcpy(scratch.data(), pending.data.data(), pending.phases * (kBlockBytes / kWriteParts));
+    return scratch.data();
 }
 
 void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
@@ -293,15 +308,22 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
     // The location: [0] the partition, [1] the part of the block, [2] the block, high byte first.
     const uint32_t location = words >= 2 ? read_frame_word(data_at + 4) : 0;
     const uint32_t partition = location & 0xFFu, part = (location >> 8) & 0xFFu, block = (location >> 24) | ((location >> 8) & 0xFF00u);
-    if (partition != 0) throw rt::Stop{rt::Stop::Unsupported, 0, location};
+    if (partition != 0) {
+        reply(to, kRetry, sender, me, nullptr, 0);
+        return;
+    }
     switch (command) {
     case kMediaInfo: {
         // In 16-bit fields: the last block, the partition, the system area
         // (the root block), the FAT's block and its size, the directory's
         // first block and its size, the icon, the save area's first block
         // and its size, the area reserved for a game.
-        const auto& pending = g_pending_write;
-        const uint8_t* root = pending.phases && pending.block == kRoot ? pending.data.data() : g_card.data() + kRoot * kBlockBytes;
+        if (words != 2) {
+            reply(to, kRetry, sender, me, nullptr, 0);
+            return;
+        }
+        std::array<uint8_t, kBlockBytes> scratch;
+        const uint8_t* root = readable_block(kRoot, scratch);
         uint32_t data[7] = {kStorage};
         if (std::all_of(root, root + 16, [](uint8_t byte) { return byte == 0x55; }))
             std::memcpy(data + 1, root + 0x40, sizeof kDefaultLayout);
@@ -311,23 +333,27 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
         return;
     }
     case kBlockRead: {
-        if (block >= kBlocks || part != 0 || words != 2) throw rt::Stop{rt::Stop::Unsupported, 0, location};
+        if (block >= kBlocks || part != 0 || words != 2) {
+            reply(to, kRetry, sender, me, nullptr, 0);
+            return;
+        }
         uint32_t data[2 + kBlockBytes / 4] = {kStorage, location};
-        std::memcpy(data + 2, g_card.data() + block * kBlockBytes, kBlockBytes);
-        // A VMU writes each part of a block as it arrives (write done only reports how it
-        // went): a read before write done sees the parts written so far.
-        if (g_pending_write.phases && g_pending_write.block == block)
-            std::memcpy(data + 2, g_pending_write.data.data(), g_pending_write.phases * (kBlockBytes / kWriteParts));
+        std::array<uint8_t, kBlockBytes> scratch;
+        std::memcpy(data + 2, readable_block(block, scratch), kBlockBytes);
         reply(to, kDataReply, sender, me, data, 2 + kBlockBytes / 4);
         return;
     }
     case kBlockWrite: {
         constexpr uint32_t part_bytes = kBlockBytes / kWriteParts;
-        if (block >= kBlocks || part >= kWriteParts || words != 2 + part_bytes / 4) throw rt::Stop{rt::Stop::Unsupported, 0, location};
+        if (block >= kBlocks || part >= kWriteParts || words != 2 + part_bytes / 4) {
+            reply(to, kRetry, sender, me, nullptr, 0);
+            return;
+        }
         auto& pending = g_pending_write;
         if (part == 0) {
             pending.block = block;
             pending.phases = 0;
+            pending.rejected = false;
         }
         if (block != pending.block || part > pending.phases) {
             reply(to, kFileError, sender, me, nullptr, 0);
@@ -342,15 +368,18 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
         return;
     }
     case kWriteDone: {
-        if (block >= kBlocks || part != kWriteParts || words != 2) throw rt::Stop{rt::Stop::Unsupported, 0, location};
+        if (block >= kBlocks || part != kWriteParts || words != 2) {
+            reply(to, kRetry, sender, me, nullptr, 0);
+            return;
+        }
         auto& pending = g_pending_write;
         if (pending.phases) {
             if (block != pending.block || pending.phases != kWriteParts) {
-                pending.phases = 0;
                 reply(to, kFileError, sender, me, nullptr, 0);
                 return;
             }
             if (!commit_block()) {
+                pending.rejected = true;
                 reply(to, kFileError, sender, me, nullptr, 0);
                 return;
             }

@@ -126,6 +126,8 @@ void SaveWriter::set_file(const fs::path& file) {
     file_ = file;
     next_.clear();
     failed_ = false;
+    last_post_.reset();
+    backup_pending_ = false;
 }
 
 void SaveWriter::post(const uint8_t* data, size_t n) {
@@ -144,6 +146,9 @@ void SaveWriter::post(const uint8_t* data, size_t n) {
             }
             started_ = true;
         }
+        const auto posted = std::chrono::steady_clock::now();
+        if (!last_post_ || posted - *last_post_ > std::chrono::seconds(2)) backup_pending_ = true;
+        last_post_ = posted;
         pending_ = true;
     }
     wake_.notify_one();
@@ -166,12 +171,11 @@ void SaveWriter::finish(bool retry_failed) {
 
 void SaveWriter::run() {
     std::vector<uint8_t> bytes;
-    std::chrono::steady_clock::time_point last_write{};
-    fs::path last_file;
     std::unique_lock lock(m_);
     for (;;) {
         wake_.wait(lock, [&] { return pending_; });
         bytes.swap(next_);
+        const bool backup = std::exchange(backup_pending_, false);
         pending_ = false, busy_ = true;
         // set_file waits for busy_ to clear, so the destination stays valid.
         const fs::path& file = file_;
@@ -179,14 +183,9 @@ void SaveWriter::run() {
         bool ok = false;
         try {
             std::string error;
-            const auto now = std::chrono::steady_clock::now();
-            const bool first = file != last_file || now - last_write > std::chrono::seconds(2);
-            ok = (!first || backup_save(file.parent_path(), qilin::utf8_path(file.filename()), error)) &&
+            ok = (!backup || backup_save(file.parent_path(), qilin::utf8_path(file.filename()), error)) &&
                  write_file_safely(file, bytes.data(), bytes.size(), error);
-            if (ok) {
-                last_file = file;
-                last_write = now;
-            } else {
+            if (!ok) {
                 qilin::rt::log("saves: cannot save %s to %s: %s", what_, qilin::utf8_path(file).c_str(), error.c_str());
             }
         } catch (const std::exception& error) {
@@ -197,7 +196,10 @@ void SaveWriter::run() {
         lock.lock();
         // Keep the failed image available for shutdown, unless the game
         // posted a newer complete image while this write was running.
-        if (!ok && !pending_) bytes.swap(next_);
+        if (!ok) {
+            if (!pending_) bytes.swap(next_);
+            if (backup) backup_pending_ = true;
+        }
         failed_ = !ok;
         busy_ = false;
         if (!pending_) idle_.notify_all();
@@ -468,11 +470,16 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
     if (!qilin::host::read_file(backup, image, nullptr, kSaveBytes) || image.size() != kSaveBytes)
         return fail(error, "cannot read a complete 128 KB backup image");
     const fs::path target = folder / name;
-    Snapshot snapshot;
-    if (!snapshot_save(folder, name, snapshot, error)) return false;
-    if (!qilin::host::atomic_write(target, image)) {
-        if (!snapshot.created.empty()) fs::remove(snapshot.created, ec);
-        return fail(error, "cannot restore " + qilin::utf8_path(target));
+    std::string current;
+    const bool already_restored = fs::is_regular_file(fs::symlink_status(target, ec)) &&
+                                  qilin::host::read_file(target, current, nullptr, kSaveBytes) && current == image;
+    if (!already_restored) {
+        Snapshot snapshot;
+        if (!snapshot_save(folder, name, snapshot, error)) return false;
+        if (!qilin::host::atomic_write(target, image)) {
+            if (!snapshot.created.empty()) fs::remove(snapshot.created, ec);
+            return fail(error, "cannot restore " + qilin::utf8_path(target));
+        }
     }
     fs::remove(request, ec);
     if (ec) return fail(error, "the save was restored, but the request couldn't be removed", ec);
@@ -481,6 +488,7 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
         error = "the save was restored, but " + error;
         return false;
     }
+    error.clear();
     return true;
 }
 
