@@ -13,6 +13,7 @@
 #include "arm_guest.hpp"
 #include "bus.hpp"
 #include "clock.hpp"
+#include "game.hpp"
 #include "disc_audio.hpp"
 #include "gdrom.hpp"
 #include "guest.hpp"

@@ -173,7 +173,9 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
 # The disk image: the app, a link to /Applications to drag it onto, the readme.
-cp "$root/recomplauncher.json" "$image/recomplauncher.json"
+manifest="$root/recomplauncher.json"
+if [ "$game" = toyracer ]; then manifest="$here/recomplauncher-toyracer.json"; fi
+cp "$manifest" "$image/recomplauncher.json"
 ln -s /Applications "$image/Applications"
 if [ -d "$out" ]; then
     echo "Archive output path must be a file: $out" >&2
