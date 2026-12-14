@@ -474,6 +474,7 @@ void run_menu() {
     if (!g_menu || std::this_thread::get_id() != g_thread) return;
     g_menu->tick();
     if (!g_menu->wants_pause()) return;
+    g_display->wait_for_gameplay_release();
     pause_guest_time(true);
     g_menu->set_parked(true);
     while (g_menu->wants_pause()) {
@@ -494,6 +495,7 @@ void run_menu() {
             g_display->present_again();
         if (!g_settings.vsync) SDL_Delay(8);  // without vsync the menu needn't spin
     }
+    g_display->wait_for_gameplay_release();
     g_menu->set_parked(false);
     pause_guest_time(false);
 }
@@ -531,7 +533,7 @@ void vblank() {
     if (g_menu && g_menu->take_reload_textures()) g_renderer->reload_texture_packs();
     sound::set_volume(g_settings.volume, g_settings.mute_unfocused && g_display->sdl_window() && !g_display->focused());
     game::set_frame_rate(g_settings.frame_rate, g_settings.frame_rate == kFrameRateDisplay ? g_display->refresh_rate() : 0.0);
-    const float strength = g_settings.rumble ? float(g_settings.rumble_strength) / 100.0f : 0.0f;
+    const float strength = g_settings.rumble && !g_display->gameplay_input_blocked() ? float(g_settings.rumble_strength) / 100.0f : 0.0f;
     for (unsigned port = 0; port < 4; ++port) {
         const auto pad = g_display->pad_state(port);
         g_display->rumble(port, strength * maple::vibration(port, pad.controller_instance));
@@ -629,14 +631,13 @@ void look_up_controls() {
 
 // A port's controller through the bindings (settings.hpp). Port A always has a
 // controller, with keyboard and mouse fallbacks; the others are the host's other
-// pads. While the menu is open it has the input: port A stays connected with
-// nothing pressed, the others are disconnected.
+// pads. While the menu owns input, connected controllers report neutral controls.
 maple::Controls pad_controls(unsigned port) {
     maple::Controls c;
     const auto p = g_display->pad_state(port);
     c.controller_instance = p.controller_instance;
-    c.connected = port == 0 || (p.connected && (!g_menu || !g_menu->is_open()));
-    if (!c.connected || (g_menu && g_menu->is_open())) return c;
+    c.connected = port == 0 || p.connected;
+    if (!c.connected || g_display->gameplay_input_blocked() || (g_menu && g_menu->wants_pause())) return c;
     if (!g_inputs_ready || (g_menu && g_menu->take_controls_changed())) look_up_controls();
     using namespace qilin::host;
     const uint32_t held = p.buttons | (p.lt > 0.5f ? uint32_t{kPadLT} : 0u) | (p.rt > 0.5f ? uint32_t{kPadRT} : 0u);
