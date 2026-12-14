@@ -319,6 +319,7 @@ void start() {
     o.picture = picture_of(g_settings);
     qilin::host::Gpu::prefer(g_settings.gpu);
     g_display = std::make_unique<qilin::host::Display>(o);
+    g_display->set_stick_deadzone(g_settings.stick_deadzone);
     g_target_width = o.width, g_target_height = o.height;
     const char* screen_too = std::getenv("QILIN_SHOT_SCREEN");
     g_shot_screen = o.headless && !g_shots.folder.empty() && screen_too && *screen_too && *screen_too != '0';
@@ -526,6 +527,7 @@ void run_menu() {
             g_display->present_again();
         if (!g_settings.vsync) SDL_Delay(8);  // without vsync the menu needn't spin
     }
+    g_display->set_stick_deadzone(g_settings.stick_deadzone);
     g_display->wait_for_gameplay_release();
     g_menu->set_parked(false);
     pause_guest_time(false);
