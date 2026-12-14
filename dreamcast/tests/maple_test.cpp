@@ -155,11 +155,30 @@ int main() {
     bitmap.back() = 0xA5A55A5Au;
     passed &= expect(send(0x01u, 12, bitmap) == 0x00010007u, "VMU LCD acknowledges a complete bitmap");
     passed &= expect(send(0x01u, 12, std::span(bitmap).first(49)) == 0x000100FCu, "VMU LCD requests a retry for a short bitmap");
+    const auto request_without_stop = [&](uint32_t command, std::span<const uint32_t> request, uint32_t expected) {
+        try {
+            return send(0x01u, command, request) == expected && dma_status == 0 && interrupt == 12;
+        } catch (const rt::Stop&) {
+            return false;
+        }
+    };
+    const uint32_t unknown_vmu_function[] = {0x00010000u, 0};
+    passed &= expect(request_without_stop(11, unknown_vmu_function, 0x000100FEu),
+                     "unsupported VMU functions reply without stopping the guest");
+    passed &= expect(request_without_stop(12, {}, 0x000100FCu) &&
+                     request_without_stop(14, std::span(query_clock).first(1), 0x000100FCu),
+                     "incomplete VMU requests ask for a retry");
     constexpr uint32_t storage = 0x02000000u;
+    const uint32_t invalid_partition[] = {storage, 1};
+    passed &= expect(send(0x01u, 11, invalid_partition) == 0x000100FCu &&
+                     !fs::exists(data_folder / "memory_card_a1.bin"),
+                     "VMU discovery, clock, screen, and rejected packets leave card storage untouched");
     const uint32_t media_info[] = {storage, 0};
     passed &= expect(send(0x01u, 10, media_info) == 0x07010008u && rt::ld32(kReply + 4) == storage &&
                          rt::ld32(kReply + 20) == 13u,
                      "a fresh VMU reports the default media layout");
+    passed &= expect(fs::file_size(data_folder / "memory_card_a1.bin") == 256u * 512u,
+                     "the first storage read initializes the card");
     std::array<uint32_t, 34> root_phase{storage, 0xFF000000u};  // block 255, phase 0
     root_phase[2] = root_phase[3] = root_phase[4] = root_phase[5] = 0x55555555u;
     root_phase[18] = 0x000000FFu;

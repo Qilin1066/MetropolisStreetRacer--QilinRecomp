@@ -240,7 +240,6 @@ const uint8_t* readable_block(uint32_t block, std::array<uint8_t, kBlockBytes>& 
 void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
     const uint32_t command = header & 0xFFu, recipient = (header >> 8) & 0xFFu, sender = (header >> 16) & 0xFFu, words = header >> 24;
     const uint32_t me = recipient;
-    load_card();
     switch (command) {
     case kDeviceInfo:
     case kAllInfo: {
@@ -296,14 +295,13 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
     }
     // The clock's set condition, one word: the buzzer's tone (Metropolis Street Racer sends one
     // once the player's name is confirmed). The port has no buzzer: the card answers that it's done.
-    if (command == kSetCondition && function == kClock && words == 2) {
-        reply(to, kOk, sender, me, nullptr, 0);
+    if (command == kSetCondition && function == kClock) {
+        reply(to, words == 2 ? kOk : kRetry, sender, me, nullptr, 0);
         return;
     }
     if (function != kStorage) {
-        rt::log("maple: the memory card was sent command %u for function %08X, %u words (the second %08X)", command, function, words,
-                words >= 2 ? read_frame_word(data_at + 4) : 0u);
-        throw rt::Stop{rt::Stop::Unsupported, 0, header};
+        reply(to, words ? kUnsupported : kRetry, sender, me, nullptr, 0);
+        return;
     }
     // The location: [0] the partition, [1] the part of the block, [2] the block, high byte first.
     const uint32_t location = words >= 2 ? read_frame_word(data_at + 4) : 0;
@@ -323,6 +321,7 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
             return;
         }
         std::array<uint8_t, kBlockBytes> scratch;
+        load_card();
         const uint8_t* root = readable_block(kRoot, scratch);
         uint32_t data[7] = {kStorage};
         if (std::all_of(root, root + 16, [](uint8_t byte) { return byte == 0x55; }))
@@ -337,6 +336,7 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
             reply(to, kRetry, sender, me, nullptr, 0);
             return;
         }
+        load_card();
         uint32_t data[2 + kBlockBytes / 4] = {kStorage, location};
         std::array<uint8_t, kBlockBytes> scratch;
         std::memcpy(data + 2, readable_block(block, scratch), kBlockBytes);
@@ -359,6 +359,7 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
             reply(to, kFileError, sender, me, nullptr, 0);
             return;
         }
+        load_card();
         for (uint32_t k = 0; k < part_bytes; k += 4) {
             const uint32_t w = read_frame_word(data_at + 8 + k);
             std::memcpy(pending.data.data() + part * part_bytes + k, &w, 4);
