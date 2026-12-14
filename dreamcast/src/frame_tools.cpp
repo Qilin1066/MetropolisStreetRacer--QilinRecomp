@@ -121,9 +121,10 @@ std::string InputScript::load_ports(const std::array<std::string_view, 4>& texts
     return {};
 }
 
-void InputScript::apply(unsigned port, uint64_t picture, maple::Controls& controls) const {
+void InputScript::apply(unsigned port, uint64_t picture, maple::Controls& controls, bool accepts_input) const {
     if (port >= ports_.size() || ports_[port].empty()) return;
     controls.connected = true;
+    if (!accepts_input) return;
     for (const Press& press : ports_[port]) {
         if (picture < press.first) continue;
         const uint64_t elapsed = picture - press.first;

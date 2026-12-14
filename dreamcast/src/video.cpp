@@ -628,7 +628,7 @@ namespace {
 // read at the first use: the Maple driver's first look for controllers can
 // come before the window (Toy Commander's). A scripted port is connected
 // without a pad, so a headless run takes the real Maple and multiplayer paths.
-void apply_scripted(maple::Controls& c, unsigned port) {
+void apply_scripted(maple::Controls& c, unsigned port, bool accepts_input = true) {
     static const frame_tools::InputScript script = [] {
         const auto text = [](const char* name) {
             const char* value = std::getenv(name);
@@ -640,7 +640,7 @@ void apply_scripted(maple::Controls& c, unsigned port) {
         if (!error.empty()) rt::fatal("QILIN_PRESS: %s", error.c_str());
         return loaded;
     }();
-    script.apply(port, g_pictures, c);
+    script.apply(port, g_pictures, c, accepts_input);
 }
 
 // The bindings (settings.hpp) with each key's code looked up once, again
@@ -675,12 +675,12 @@ void look_up_controls() {
 // A port's controller through the bindings (settings.hpp). Port A always has a
 // controller, with keyboard and mouse fallbacks; the others are the host's other
 // pads. While the menu owns input, connected controllers report neutral controls.
-maple::Controls pad_controls(unsigned port) {
+maple::Controls pad_controls(unsigned port, bool accepts_input) {
     maple::Controls c;
     const auto p = g_display->pad_state(port);
     c.controller_instance = p.controller_instance;
     c.connected = port == 0 || p.connected;
-    if (!c.connected || g_display->gameplay_input_blocked() || (g_menu && g_menu->wants_pause())) return c;
+    if (!c.connected || !accepts_input) return c;
     if (!g_inputs_ready || (g_menu && g_menu->take_controls_changed())) look_up_controls();
     using namespace qilin::host;
     const uint32_t held = p.buttons | (p.lt > 0.5f ? uint32_t{kPadLT} : 0u) | (p.rt > 0.5f ? uint32_t{kPadRT} : 0u);
@@ -737,8 +737,9 @@ maple::Controls controls(unsigned port) {
         apply_scripted(c, port);
         return c;
     }
-    c = pad_controls(port);
-    if (!(g_menu && g_menu->is_open())) apply_scripted(c, port);
+    const bool accepts_input = !g_display->gameplay_input_blocked() && !(g_menu && g_menu->wants_pause());
+    c = pad_controls(port, accepts_input);
+    apply_scripted(c, port, accepts_input);
     return c;
 }
 
