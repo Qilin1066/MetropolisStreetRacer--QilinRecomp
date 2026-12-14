@@ -440,6 +440,7 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
             return fail(name + ": track " + std::to_string(n) + " runs past the disc's end");
         t.start = static_cast<uint32_t>(start);
         t.pregap = stored ? pregap : 0;
+        if (!stored && !t.data) t.silent_pregap = pregap;
         t.sectors = frames - pad;
         t.chd_frame = static_cast<uint32_t>(frame);
         frame += (uint64_t{frames} + 3) & ~uint64_t{3};
@@ -613,19 +614,25 @@ namespace {
 // Positions `r` at sector `s` of the track holding it, opening the track's file only when it is
 // another file and seeking only when the read isn't of the next sector.
 enum class Seek { ok, nowhere, wrong_kind, cannot_open };
-const GdTrack* track_at(const std::vector<GdTrack>& tracks, uint64_t sector) {
+const GdTrack* track_at(const std::vector<GdTrack>& tracks, uint64_t sector, bool audio_gaps = false) {
     const auto after = std::upper_bound(tracks.begin(), tracks.end(), sector,
         [](uint64_t s, const GdTrack& track) { return s < track.start; });
-    if (after == tracks.begin()) return nullptr;
-    const GdTrack& track = *std::prev(after);
-    return sector < uint64_t(track.start) + track.sectors ? &track : nullptr;
+    if (after != tracks.begin()) {
+        const auto& track = *std::prev(after);
+        if (sector < uint64_t(track.start) + track.sectors) return &track;
+    }
+    // An unstored CHD pregap is silence belonging to the next audio track.
+    if (audio_gaps && after != tracks.end() &&
+        after->high_density == (sector >= kHighDensityStart) && after->start - sector <= after->silent_pregap)
+        return &*after;
+    return nullptr;
 }
 
 std::expected<void, std::string> check_range(const GdRom& disc, uint32_t sector, uint32_t count, bool data) {
     const uint64_t end = uint64_t(sector) + count;
     if (end > (uint64_t{1} << 32)) return fail("read crosses the sector address space");
     for (uint64_t at = sector; at < end;) {
-        const GdTrack* track = track_at(disc.tracks, at);
+        const GdTrack* track = track_at(disc.tracks, at, !data);
         if (!track) return fail("sector " + std::to_string(at) + " is not on the disc");
         if (track->data != data)
             return fail("sector " + std::to_string(at) + " is in " + (track->data ? "data" : "audio") +
@@ -725,6 +732,12 @@ std::expected<void, std::string> GdRom::read_audio(uint32_t sector, uint32_t cou
     out.resize(size_t{count} * kSamples);
     for (uint32_t i = 0; i < count;) {
         const uint32_t sector_at = sector + i;
+        if (const auto* gap = track_at(tracks, sector_at, true); gap && sector_at < gap->start) {
+            const uint32_t run = std::min(count - i, gap->start - sector_at);
+            std::fill_n(out.data() + size_t{i} * kSamples, size_t{run} * kSamples, int16_t{0});
+            i += run;
+            continue;
+        }
         std::string why;
         switch (seek(*this, audio_, sector_at, false, why)) {
         case Seek::ok: break;
