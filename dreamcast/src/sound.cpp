@@ -227,6 +227,7 @@ struct Cd {
     // running, the lock's holder uses it.
     std::unique_ptr<CdAudioReader> reader;
     std::vector<int16_t> ahead;
+    std::vector<int16_t> recovery; // Reused while retrying smaller reads on demand.
     uint32_t ahead_from = 0, ahead_count = 0;
     bool read_error_reported = false;
     bool read_ahead_unavailable = false;
@@ -234,12 +235,13 @@ struct Cd {
     std::future<bool> reading;
 } g_cd;
 constexpr uint32_t kFrameOffset = 150, kFramesPerSector = 588, kReadAhead = 16;
+constexpr size_t kSamplesPerSector = 2 * kFramesPerSector;
 
 std::expected<void, std::string> read_cd_samples(uint32_t sector, uint32_t count, std::vector<int16_t>& samples) {
     try {
         if (!g_cd.reader) g_cd.reader = g_disc->reader();
         if (auto read = g_cd.reader->read(sector, count, samples); !read) return read;
-        if (samples.size() != size_t{count} * kFramesPerSector * 2)
+        if (samples.size() != count * kSamplesPerSector)
             return std::unexpected("the disc reader returned an incomplete PCM buffer");
         return {};
     } catch (const std::exception& e) {
@@ -247,29 +249,59 @@ std::expected<void, std::string> read_cd_samples(uint32_t sector, uint32_t count
     }
 }
 
-// Prefer a completed read-ahead for these sectors. Retry unsuccessful reads
-// on demand, and render silence for this chunk if the disc still cannot read it.
-void cd_fill(uint32_t sector) {
-    const uint32_t count = std::min(kReadAhead, g_cd.end - kFrameOffset - sector);
-    const bool prefetched = g_cd.reading.valid() && g_cd.reading.get();
-    if (prefetched && g_cd.ahead_from == sector && g_cd.ahead_count == count) {
-        g_cd.buffer.swap(g_cd.ahead);
-    } else if (auto read = read_cd_samples(sector, count, g_cd.buffer); !read) {
-        if (!g_cd.read_error_reported) {
-            rt::log("sound: CD audio at sector %u: %s; playing silence for unreadable sectors", sector, read.error().c_str());
-            g_cd.read_error_reported = true;
+// A read can cross a data track, a gap, or a damaged sector. Retry smaller
+// ranges to retain the audio on either side. A failed leaf remains silent.
+void recover_cd_range(uint32_t sector, uint32_t count, int16_t* output, bool split = false) {
+    if (!split) {
+        const auto read = read_cd_samples(sector, count, g_cd.recovery);
+        if (read) {
+            std::copy(g_cd.recovery.begin(), g_cd.recovery.end(), output);
+            return;
         }
-        g_cd.buffer.assign(size_t{count} * kFramesPerSector * 2, 0);
+        if (count == 1) {
+            if (!g_cd.read_error_reported) {
+                rt::log("sound: CD audio at sector %u: %s; playing silence for unreadable sectors", sector, read.error().c_str());
+                g_cd.read_error_reported = true;
+            }
+            return;
+        }
     }
-    g_cd.buffered = sector;
+    const uint32_t half = count / 2;
+    recover_cd_range(sector, half, output);
+    recover_cd_range(sector + half, count - half, output + half * kSamplesPerSector);
+}
+
+// Use completed read-ahead even if playback advanced into the middle of it.
+void cd_fill(uint32_t sector) {
+    const uint32_t end = g_cd.end - kFrameOffset;
+    const bool prefetched = g_cd.reading.valid() && g_cd.reading.get();
+    uint32_t next;
+    if (prefetched && sector >= g_cd.ahead_from && sector - g_cd.ahead_from < g_cd.ahead_count) {
+        g_cd.buffered = g_cd.ahead_from;
+        next = std::min(end, g_cd.ahead_from + g_cd.ahead_count);
+        g_cd.buffer.swap(g_cd.ahead);
+        g_cd.buffer.resize((next - g_cd.buffered) * kSamplesPerSector);
+    } else {
+        const uint32_t count = std::min(kReadAhead, end - sector);
+        g_cd.buffered = sector;
+        next = sector + count;
+        if (auto read = read_cd_samples(sector, count, g_cd.buffer); !read) {
+            g_cd.buffer.assign(count * kSamplesPerSector, 0);
+            if (count > 1) {
+                recover_cd_range(sector, count, g_cd.buffer.data(), true);
+            } else if (!g_cd.read_error_reported) {
+                rt::log("sound: CD audio at sector %u: %s; playing silence for unreadable sectors", sector, read.error().c_str());
+                g_cd.read_error_reported = true;
+            }
+        }
+    }
     if (g_cd.read_ahead_unavailable || !g_cd.reader) return;
     // What plays next, as far as the play is known now.
-    uint32_t next = sector + count;
-    if (next >= g_cd.end - kFrameOffset) {
+    if (next >= end) {
         if (g_cd.repeats == 0) return;
         next = g_cd.start - kFrameOffset;
     }
-    g_cd.ahead_from = next, g_cd.ahead_count = std::min(kReadAhead, g_cd.end - kFrameOffset - next);
+    g_cd.ahead_from = next, g_cd.ahead_count = std::min(kReadAhead, end - next);
     try {
         g_cd.reading = std::async(std::launch::async, [from = next, n = g_cd.ahead_count] {
             return read_cd_samples(from, n, g_cd.ahead).has_value();
@@ -322,7 +354,7 @@ struct Stereo {
 void mix_cd(Stereo* out, size_t frames, const float (&left)[2], const float (&right)[2]) {
     while (frames && g_cd.playing) {
         const uint32_t sector = g_cd.at - kFrameOffset;
-        const size_t buffered_sectors = g_cd.buffer.size() / (2 * kFramesPerSector);
+        const size_t buffered_sectors = g_cd.buffer.size() / kSamplesPerSector;
         if (sector < g_cd.buffered || sector - g_cd.buffered >= buffered_sectors) cd_fill(sector);
 
         const size_t first = size_t{sector - g_cd.buffered} * kFramesPerSector + g_cd.frame;

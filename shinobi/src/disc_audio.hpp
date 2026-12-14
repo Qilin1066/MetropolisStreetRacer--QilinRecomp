@@ -38,12 +38,12 @@ private:
     struct Reader final : dreamcast::CdAudioReader {
         explicit Reader(const qilin::GdRom& d) : disc(d) {}
         std::expected<void, std::string> read(uint32_t sector, uint32_t count, std::vector<int16_t>& out) override {
-            auto pcm = disc.read_audio(sector, count);
-            if (!pcm) return std::unexpected(std::move(pcm.error()));
-            out = std::move(*pcm);
+            if (auto read = disc.read_audio(sector, count, staging); !read) return read;
+            out.swap(staging);
             return {};
         }
         const qilin::GdRom& disc;
+        std::vector<int16_t> staging;
     };
 
     const qilin::GdRom& disc_;

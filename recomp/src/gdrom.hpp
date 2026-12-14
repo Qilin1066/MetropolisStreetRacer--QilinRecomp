@@ -106,6 +106,8 @@ public:
     // 16-bit left and right samples (interleaved, CD audio's 44.1 kHz). An
     // error for a sector outside an audio track.
     std::expected<std::vector<int16_t>, std::string> read_audio(uint32_t sector, uint32_t count) const;
+    // Reuses out's capacity. Its contents may be incomplete if I/O fails.
+    std::expected<void, std::string> read_audio(uint32_t sector, uint32_t count, std::vector<int16_t>& out) const;
 
     // IP.BIN: the 16 sectors at the start of the high-density area.
     std::expected<std::vector<uint8_t>, std::string> system_area() const;

@@ -689,10 +689,16 @@ std::expected<void, std::string> read_file_sectors(const GdRom& disc, GdReader& 
 }  // namespace
 
 std::expected<std::vector<int16_t>, std::string> GdRom::read_audio(uint32_t sector, uint32_t count) const {
+    std::vector<int16_t> out;
+    if (auto read = read_audio(sector, count, out); !read) return std::unexpected(read.error());
+    return out;
+}
+
+std::expected<void, std::string> GdRom::read_audio(uint32_t sector, uint32_t count, std::vector<int16_t>& out) const {
     // Validate the whole request before reserving samples: guest counts can be malformed.
-    if (auto range = check_range(*this, sector, count, false); !range) return std::unexpected(range.error());
+    if (auto range = check_range(*this, sector, count, false); !range) return range;
     constexpr uint32_t kSamples = kRawSector / sizeof(int16_t);
-    std::vector<int16_t> out(size_t{count} * kSamples);
+    out.resize(size_t{count} * kSamples);
     for (uint32_t i = 0; i < count;) {
         const uint32_t sector_at = sector + i;
         std::string why;
@@ -727,7 +733,7 @@ std::expected<std::vector<int16_t>, std::string> GdRom::read_audio(uint32_t sect
         }
         i += run;
     }
-    return out;
+    return {};
 }
 
 std::expected<void, std::string> GdRom::read(uint32_t sector, uint32_t count, std::span<uint8_t> out) const {
