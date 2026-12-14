@@ -1373,9 +1373,10 @@ struct Renderer::Impl {
             }
             if (!dump_file.empty()) {
                 std::string error;
-                if (qilin::host::save_png(dump_file, p.width, p.height, decoded, error)) {
+                const auto result = qilin::host::save_new_png(dump_file, p.width, p.height, decoded, error);
+                if (result != qilin::host::NewPng::failed) {
                     dumped.insert(hash);
-                    ++stats.dumped;
+                    if (result == qilin::host::NewPng::written) ++stats.dumped;
                 } else {
                     std::fprintf(stderr, "texture pack: cannot dump %s: %s\n", qilin::utf8_path(dump_file).c_str(), error.c_str());
                 }
