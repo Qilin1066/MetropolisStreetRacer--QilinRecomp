@@ -514,7 +514,10 @@ void run() {
     if (!(pvr_register(kMden) & 1u)) return;
     // Check the whole descriptor chain before executing any command. A bad
     // trailing descriptor must not leave earlier save or controller actions applied.
-    struct Request { uint32_t port, header, data, reply; };
+    struct Request {
+        uint32_t port, header, data, reply;
+        bool reset = false;
+    };
     std::array<Request, 64> requests;
     size_t count = 0;
     uint32_t at = ram(pvr_register(kMdstar));
@@ -529,7 +532,10 @@ void run() {
             if ((header >> 24) != length) throw rt::Stop{rt::Stop::Unsupported, 0, control};
             requests[count++] = {port, header, at + 12, to};
             at += bytes;
-        } else if (pattern == 3 || pattern == 7) {  // bus reset or NOP: neither has a frame payload
+        } else if (pattern == 3) {  // bus reset on the selected port
+            requests[count++] = {port, 0, 0, 0, true};
+            at += 4;
+        } else if (pattern == 7) {  // NOP
             at += 4;
         } else {
             throw rt::Stop{rt::Stop::Unsupported, 0, control};
@@ -537,7 +543,12 @@ void run() {
         if (control >> 31) {
             for (size_t i = 0; i < count; ++i) {
                 const Request& request = requests[i];
-                frame(request.port, request.header, request.data, request.reply);
+                if (request.reset) {
+                    set_pack(request.port, {});
+                    if (request.port == 0) g_pending_write = {};
+                } else {
+                    frame(request.port, request.header, request.data, request.reply);
+                }
             }
             set_pvr_register(kMdst, 0);
             raise_event(kDmaEnd);

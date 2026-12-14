@@ -28,6 +28,7 @@ uint32_t dma_status = 0, interrupt = 0;
 uint32_t table = kDmaTable, trigger = 0, enabled = 1, system_control = 0, native_words = 1;
 fs::path data_folder;
 uint32_t controller_instance = 123;
+bool second_controller = false;
 
 bool expect(bool condition, const char* what) {
     if (!condition) std::fprintf(stderr, "maple_test: %s\n", what);
@@ -80,8 +81,8 @@ void raise_event(unsigned event) { interrupt = event; }
 namespace dreamcast::video {
 maple::Controls controls(unsigned port) {
     maple::Controls state;
-    state.connected = port == 0;
-    state.controller_instance = state.connected ? controller_instance : 0;
+    state.connected = port == 0 || (port == 1 && second_controller);
+    state.controller_instance = state.connected ? controller_instance + port : 0;
     return state;
 }
 }  // namespace dreamcast::video
@@ -102,11 +103,11 @@ int main() {
     if (!expect(memory.ok(), "guest RAM is available")) return 1;
     rt::g_mem = memory.base();
 
-    const auto send = [](uint32_t unit, uint32_t command, std::span<const uint32_t> data = {}) {
+    const auto send = [](uint32_t unit, uint32_t command, std::span<const uint32_t> data = {}, uint32_t port = 0) {
         dma_status = 1;
         interrupt = 0;
         const uint32_t words = static_cast<uint32_t>(data.size());
-        rt::st32(kDmaTable, 0x80000000u | words);
+        rt::st32(kDmaTable, 0x80000000u | port << 16 | words);
         rt::st32(kDmaTable + 4, kReply & 0x1FFFFFFFu);
         rt::st32(kDmaTable + 8, words << 24 | unit << 8 | command);
         uint32_t address = kDmaTable + 12;
@@ -269,6 +270,30 @@ int main() {
     controller_instance = 789;
     passed &= expect(vibration(0, controller_instance) == 0.0f,
                      "vibration sent while using keyboard does not activate a newly joined controller");
+    second_controller = true;
+    send(0x02, 14, start_rumble);
+    send(0x42, 14, start_rumble, 1);
+    const auto reset_bus = [](uint32_t port) {
+        rt::st32(kDmaTable, 0x80000300u | port << 16);
+        interrupt = 0;
+        dma_status = 1;
+        dreamcast::maple::start();
+        return dma_status == 0 && interrupt == 12;
+    };
+    passed &= expect(reset_bus(1) && vibration(0, controller_instance) == 1.0f &&
+                     vibration(1, controller_instance + 1) == 0.0f, "a Maple reset clears rumble only on the selected port");
+    send(0x42, 14, start_rumble, 1);
+    const uint32_t vm_location[] = {storage, 0x10000000u};
+    const auto before_reset = send(0x01, 11, vm_location);
+    const auto original_word = rt::ld32(kReply + 12);
+    std::array<uint32_t, 34> staged_phase{storage, vm_location[1], original_word ^ 0xffffffffu};
+    const auto staged_reply = send(0x01, 12, staged_phase);
+    const bool reset_a = reset_bus(0);
+    passed &= expect(reset_a && vibration(0, controller_instance) == 0.0f &&
+                     vibration(1, controller_instance + 1) == 1.0f, "reset on port A preserves another controller's rumble");
+    passed &= expect(staged_reply == 0x00010007u && send(0x01, 11, vm_location) == before_reset &&
+                     rt::ld32(kReply + 12) == original_word, "reset on port A discards partial VMU writes");
+    second_controller = false;
     dreamcast::pause_guest_time(false);
 
     trigger = 1;
