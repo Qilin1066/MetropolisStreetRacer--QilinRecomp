@@ -658,9 +658,26 @@ struct Renderer::Impl {
     // Alternate staging storage after each submission so the next scene
     // can decode while that submission still reads the other slot.
     struct UploadStaging {
-        std::vector<Buffer> chunks;
+        struct Chunk {
+            Buffer buffer;
+            uint64_t last_used = 0;
+            uint64_t last_heavily_used = 0;
+        };
+        std::vector<Chunk> chunks;
         size_t chunk = 0;
         VkDeviceSize used = 0;
+
+        void begin(const Gpu& gpu, uint64_t frame) {
+            // Each slot has its own render parity. Check both over one pair.
+            if (frame % kEvictEvery < 2) {
+                while (!chunks.empty() && frame - chunks.back().last_used >= kTextureAge) {
+                    chunks.back().buffer.destroy(gpu);
+                    chunks.pop_back();
+                }
+            }
+            chunk = 0;
+            used = 0;
+        }
     } staging[2];
     unsigned frame_slot = 0;
     std::vector<uint8_t> raw;
@@ -1238,23 +1255,32 @@ struct Renderer::Impl {
     UploadMemory allocate_upload(size_t texels) {
         const VkDeviceSize bytes = VkDeviceSize{texels} * sizeof(uint32_t);
         UploadStaging& s = staging[frame_slot];
-        if (s.chunk < s.chunks.size() && bytes > s.chunks[s.chunk].size - s.used && s.used) {
+        if (s.chunk < s.chunks.size() && bytes > s.chunks[s.chunk].buffer.size - s.used && s.used) {
             ++s.chunk;
             s.used = 0;
         }
         if (s.chunk == s.chunks.size()) s.chunks.emplace_back();
-        Buffer& chunk = s.chunks[s.chunk];
-        if (chunk.size < bytes) {
-            // Grow only an untouched chunk. Already queued uploads keep
-            // their own buffer and offset for the rest of this render.
+        UploadStaging::Chunk& chunk = s.chunks[s.chunk];
+        Buffer& buffer = chunk.buffer;
+        // Resize only an untouched chunk. Already queued uploads keep their
+        // buffer and offset until this render's submission has completed.
+        if (!s.used) {
             constexpr VkDeviceSize kMiB = 1u << 20;
-            const VkDeviceSize capacity = s.chunk == 0 ? kMiB : std::min(2 * s.chunks[s.chunk - 1].size, 8 * kMiB);
-            chunk.destroy(gpu);
-            chunk = Buffer::host_visible(gpu, std::max(bytes, capacity), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+            const VkDeviceSize floor = s.chunk == 0 ? kMiB :
+                2 * std::min(s.chunks[s.chunk - 1].buffer.size, 4 * kMiB);
+            const VkDeviceSize capacity = std::max(bytes, floor);
+            const bool oversized = frame - chunk.last_heavily_used >= kTextureAge && capacity <= buffer.size / 2;
+            if (buffer.size < bytes || oversized) {
+                buffer.destroy(gpu);
+                buffer = Buffer::host_visible(gpu, capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+                chunk.last_heavily_used = frame;
+            }
         }
         const VkDeviceSize at = s.used;
         s.used += bytes;
-        return {chunk.buffer, at, static_cast<uint32_t*>(chunk.mapped) + at / sizeof(uint32_t)};
+        chunk.last_used = frame;
+        if (s.used >= buffer.size / 2) chunk.last_heavily_used = frame;
+        return {buffer.buffer, at, static_cast<uint32_t*>(buffer.mapped) + at / sizeof(uint32_t)};
     }
 
     static size_t mip_texels(uint32_t width, uint32_t height, uint32_t levels) {
@@ -2060,8 +2086,9 @@ struct Renderer::Impl {
         collect_depths = false;
         translucent_depths.clear();
         draws.clear(), uploads.clear();
-        staging[frame_slot].chunk = 0;
-        staging[frame_slot].used = 0;
+        // The previous render used the other slot. This slot's last
+        // submission was waited for before that render went to the queue.
+        staging[frame_slot].begin(gpu, frame);
         if (frame == 1) {
             const uint32_t opaque_white = 0xFFFFFFFFu;
             queue_upload(white.image, &opaque_white, true);
@@ -2460,7 +2487,7 @@ struct Renderer::Impl {
         vkDestroyDescriptorSetLayout(gpu.device, set_layout, nullptr);
         vertices.destroy(), indices.destroy(), volume_buffer.destroy(gpu);
         for (UploadStaging& slot : staging)
-            for (Buffer& chunk : slot.chunks) chunk.destroy(gpu);
+            for (auto& chunk : slot.chunks) chunk.buffer.destroy(gpu);
         readback_buffer.destroy(gpu);
         vkDestroyDescriptorPool(gpu.device, volume_pool, nullptr);
         vkDestroyDescriptorSetLayout(gpu.device, volume_layout, nullptr);
