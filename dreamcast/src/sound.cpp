@@ -23,10 +23,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <future>
 #include <initializer_list>
 #include <memory>
-#include <optional>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -225,26 +226,43 @@ struct Cd {
     // reader keeps the track's file open; only that task or, when none is
     // running, the lock's holder uses it.
     std::unique_ptr<CdAudioReader> reader;
-    std::future<std::expected<void, std::string>> reading;
     std::vector<int16_t> ahead;
     uint32_t ahead_from = 0, ahead_count = 0;
+    bool read_error_reported = false;
+    bool read_ahead_unavailable = false;
+    // Destroy the future first so the task finishes before its reader and output go away.
+    std::future<bool> reading;
 } g_cd;
 constexpr uint32_t kFrameOffset = 150, kFramesPerSector = 588, kReadAhead = 16;
 
-// Fills the buffer with the sectors from `sector` (a disc sector): what was
-// read ahead if it's those, else read now.
+std::expected<void, std::string> read_cd_samples(uint32_t sector, uint32_t count, std::vector<int16_t>& samples) {
+    try {
+        if (!g_cd.reader) g_cd.reader = g_disc->reader();
+        if (auto read = g_cd.reader->read(sector, count, samples); !read) return read;
+        if (samples.size() != size_t{count} * kFramesPerSector * 2)
+            return std::unexpected("the disc reader returned an incomplete PCM buffer");
+        return {};
+    } catch (const std::exception& e) {
+        return std::unexpected(e.what());
+    }
+}
+
+// Prefer a completed read-ahead for these sectors. Retry unsuccessful reads
+// on demand, and render silence for this chunk if the disc still cannot read it.
 void cd_fill(uint32_t sector) {
     const uint32_t count = std::min(kReadAhead, g_cd.end - kFrameOffset - sector);
-    std::optional<std::expected<void, std::string>> done;
-    if (g_cd.reading.valid()) done = g_cd.reading.get();
-    if (done && g_cd.ahead_from == sector && g_cd.ahead_count == count) {
-        if (!*done) rt::fatal("sound: CD audio: %s", done->error().c_str());
+    const bool prefetched = g_cd.reading.valid() && g_cd.reading.get();
+    if (prefetched && g_cd.ahead_from == sector && g_cd.ahead_count == count) {
         g_cd.buffer.swap(g_cd.ahead);
-    } else {
-        if (!g_cd.reader) g_cd.reader = g_disc->reader();
-        if (auto r = g_cd.reader->read(sector, count, g_cd.buffer); !r) rt::fatal("sound: CD audio: %s", r.error().c_str());
+    } else if (auto read = read_cd_samples(sector, count, g_cd.buffer); !read) {
+        if (!g_cd.read_error_reported) {
+            rt::log("sound: CD audio at sector %u: %s; playing silence for unreadable sectors", sector, read.error().c_str());
+            g_cd.read_error_reported = true;
+        }
+        g_cd.buffer.assign(size_t{count} * kFramesPerSector * 2, 0);
     }
     g_cd.buffered = sector;
+    if (g_cd.read_ahead_unavailable || !g_cd.reader) return;
     // What plays next, as far as the play is known now.
     uint32_t next = sector + count;
     if (next >= g_cd.end - kFrameOffset) {
@@ -252,7 +270,14 @@ void cd_fill(uint32_t sector) {
         next = g_cd.start - kFrameOffset;
     }
     g_cd.ahead_from = next, g_cd.ahead_count = std::min(kReadAhead, g_cd.end - kFrameOffset - next);
-    g_cd.reading = std::async(std::launch::async, [from = next, n = g_cd.ahead_count] { return g_cd.reader->read(from, n, g_cd.ahead); });
+    try {
+        g_cd.reading = std::async(std::launch::async, [from = next, n = g_cd.ahead_count] {
+            return read_cd_samples(from, n, g_cd.ahead).has_value();
+        });
+    } catch (const std::exception& e) {
+        g_cd.read_ahead_unavailable = true;
+        rt::log("sound: CD audio read-ahead unavailable (%s); reading on demand", e.what());
+    }
 }
 
 void skip_cd(uint64_t frames) {
@@ -466,6 +491,10 @@ std::unique_lock<std::mutex> lock() {
 bool lock_wanted() { return g_lock_waiters.load(std::memory_order_relaxed) != 0; }
 
 void attach(const uint8_t* registers, const uint8_t* ram, const CdAudio* disc) {
+    if (disc != g_disc) {
+        if (g_cd.reading.valid()) g_cd.reading.wait();
+        g_cd = Cd{};
+    }
     g_regs = registers, g_ram = ram, g_disc = disc;
 }
 
@@ -540,6 +569,7 @@ void cd_play(unsigned first, unsigned last, uint32_t repeats) {
     g_cd.playing = true, g_cd.repeats = repeats, g_cd.frame = 0;
     g_cd.start = from->start + kFrameOffset, g_cd.end = to->end + kFrameOffset, g_cd.at = g_cd.start;
     g_cd.buffer.clear();
+    g_cd.read_error_reported = false;
 }
 void cd_pause() {
     sync();
