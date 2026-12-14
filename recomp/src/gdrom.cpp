@@ -438,26 +438,24 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
         if (status != CHDERR_NONE)
             return fail(name + ": cannot read GD-ROM track metadata for track " + std::to_string(i + 1) + ": " + chd_error_string(status));
         if (i >= kMaxTracks || length >= sizeof meta) return fail(name + ": too many tracks or oversized track metadata");
-        meta[length] = 0;
-        unsigned n = 0, frames = 0, pad = 0, pregap = 0, postgap = 0;
-        char type[32] = {}, subtype[32] = {}, pgtype[32] = {}, pgsub[32] = {};
-        if (std::sscanf(meta, "TRACK:%u TYPE:%31s SUBTYPE:%31s FRAMES:%u PAD:%u PREGAP:%u PGTYPE:%31s PGSUB:%31s POSTGAP:%u", &n, type, subtype,
-                        &frames, &pad, &pregap, pgtype, pgsub, &postgap) != 9)
-            return fail(name + ": track " + std::to_string(i + 1) + "'s description is malformed");
+        const auto fields = parse_chd_gd_track(std::string_view(meta, length));
+        if (!fields) return fail(name + ": track " + std::to_string(i + 1) + "'s description is malformed");
+        const uint32_t n = fields->number, frames = fields->frames, pad = fields->pad;
+        const uint32_t pregap = fields->pregap, postgap = fields->postgap;
         if (n != i + 1) return fail(name + ": tracks are not numbered in order");
         GdTrack t;
         t.number = n;
-        const std::string_view kind = type;
+        const auto kind = fields->type;
         if (kind == "AUDIO") t.data = false, t.swapped = true, t.sector_size = kRawSector;  // CD audio is kept big-endian in a CHD
         else if (kind == "MODE1") t.data = true, t.sector_size = kSectorData;
         else if (kind == "MODE1_RAW") t.data = true, t.sector_size = kRawSector;
-        else return fail(name + ": track " + std::to_string(n) + " is " + type + ", which is not supported");
+        else return fail(name + ": track " + std::to_string(n) + " is " + std::string(kind) + ", which is not supported");
         if (frames == 0 || frames > kMaxDiscSectors) return fail(name + ": track " + std::to_string(n) + " has " + std::to_string(frames) + " frames");
         if (pad >= frames) return fail(name + ": track " + std::to_string(n) + "'s padding leaves no sectors");
         t.high_density = n >= 3;
         if (n == 3) next = kHighDensityStart;
         // A pregap is either in the track's frames ('V' types) or not stored.
-        const bool stored = pgtype[0] == 'V';
+        const bool stored = fields->pregap_type.starts_with('V');
         if (stored && pregap >= frames - pad) return fail(name + ": track " + std::to_string(n) + "'s pregap is longer than it");
         const uint64_t start = next + (stored ? 0 : pregap);
         if (start + frames + postgap > kMaxDiscSectors || frame > UINT32_MAX)

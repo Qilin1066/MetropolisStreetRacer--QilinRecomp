@@ -147,10 +147,48 @@ struct CueIndex {
     uint32_t number, sector;
 };
 
-inline bool cue_number(std::string_view field, uint32_t& out) {
+inline bool parse_disc_number(std::string_view field, uint32_t& out) {
     if (field.empty()) return false;
     const auto [end, ec] = std::from_chars(field.data(), field.data() + field.size(), out);
     return ec == std::errc{} && end == field.data() + field.size();
+}
+
+struct ChdGdTrackFields {
+    uint32_t number = 0, frames = 0, pad = 0, pregap = 0, postgap = 0;
+    std::string_view type, pregap_type;
+};
+
+inline std::optional<ChdGdTrackFields> parse_chd_gd_track(std::string_view text) {
+    constexpr std::string_view whitespace = " \t\r\n\f\v";
+    // The metadata length may include the string terminator.
+    if (text.ends_with('\0')) text.remove_suffix(1);
+    if (text.find('\0') != std::string_view::npos) return std::nullopt;
+
+    const auto field = [&](std::string_view key) -> std::string_view {
+        if (!text.starts_with(key)) return {};
+        text.remove_prefix(key.size());
+        const auto value = text.substr(0, text.find_first_of(whitespace));
+        text.remove_prefix(value.size());
+        text.remove_prefix(std::min(text.find_first_not_of(whitespace), text.size()));
+        return value;
+    };
+    const auto type_field = [&](std::string_view key, std::string_view& value) {
+        value = field(key);
+        return !value.empty() && value.size() <= 31;
+    };
+    ChdGdTrackFields fields;
+    std::string_view subtype;
+    if (!parse_disc_number(field("TRACK:"), fields.number) ||
+        !type_field("TYPE:", fields.type) ||
+        !type_field("SUBTYPE:", subtype) ||
+        !parse_disc_number(field("FRAMES:"), fields.frames) ||
+        !parse_disc_number(field("PAD:"), fields.pad) ||
+        !parse_disc_number(field("PREGAP:"), fields.pregap) ||
+        !type_field("PGTYPE:", fields.pregap_type) ||
+        !type_field("PGSUB:", subtype) ||
+        !parse_disc_number(field("POSTGAP:"), fields.postgap) || !text.empty())
+        return std::nullopt;
+    return fields;
 }
 
 inline std::optional<uint32_t> parse_cue_time(std::string_view fields) {
@@ -162,7 +200,7 @@ inline std::optional<uint32_t> parse_cue_time(std::string_view fields) {
     uint32_t parts[3]{};
     for (size_t i = 0; i < 3; ++i) {
         const size_t separator = i == 2 ? fields.size() : fields.find(':');
-        if (separator == std::string_view::npos || !cue_number(fields.substr(0, separator), parts[i]))
+        if (separator == std::string_view::npos || !parse_disc_number(fields.substr(0, separator), parts[i]))
             return std::nullopt;
         fields.remove_prefix(std::min(separator + 1, fields.size()));
     }
@@ -175,7 +213,7 @@ inline std::expected<CueIndex, std::string> parse_cue_index(std::string_view fie
     fields.remove_prefix(std::min(fields.find_first_not_of(" \t"), fields.size()));
     const auto split = fields.find_first_of(" \t");
     uint32_t number = 0;
-    if (split == std::string_view::npos || !cue_number(fields.substr(0, split), number) || number > 99)
+    if (split == std::string_view::npos || !parse_disc_number(fields.substr(0, split), number) || number > 99)
         return std::unexpected("invalid CUE INDEX number");
     const auto sector = parse_cue_time(fields.substr(split));
     if (!sector) return std::unexpected("invalid CUE INDEX time (expected MM:SS:FF)");
