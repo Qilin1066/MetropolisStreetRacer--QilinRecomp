@@ -22,6 +22,7 @@
 
 #include "clock.hpp"
 #include "frame_tools.hpp"
+#include "qilin/host/file_store.hpp"
 #include "game.hpp"
 #include "guest.hpp"
 #include "menu.hpp"
@@ -205,11 +206,11 @@ void shot(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, const char* 
     const std::string path = g_shots.folder + "/" + name + std::to_string(g_pictures) + ".ppm";
     static std::vector<uint8_t> rgb;
     if (!frame_tools::ppm_pixels(rgba, w, h, rgb)) rt::fatal("QILIN_SHOT: no valid %ux%u image for %s", w, h, path.c_str());
-    std::FILE* f = qilin::open_utf8(path, "wb");
-    if (!f) rt::fatal("can't write %s: %s", path.c_str(), std::strerror(errno));
-    const bool written = std::fprintf(f, "P6\n%u %u\n255\n", w, h) > 0 &&
-                         std::fwrite(rgb.data(), 1, rgb.size(), f) == rgb.size();
-    if (std::fclose(f) != 0 || !written) rt::fatal("can't write %s", path.c_str());
+    const auto published = qilin::host::atomic_write_unique(qilin::native_path(path), [&](std::FILE* f) {
+        return std::fprintf(f, "P6\n%u %u\n255\n", w, h) > 0 &&
+               std::fwrite(rgb.data(), 1, rgb.size(), f) == rgb.size();
+    });
+    if (published.empty()) rt::fatal("can't write %s", path.c_str());
 }
 
 void prepare_capture_folder(const frame_tools::Captures& captures, const char* option) {
