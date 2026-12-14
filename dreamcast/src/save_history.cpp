@@ -59,24 +59,6 @@ bool fail(std::string& error, const std::string& text, const std::error_code& ec
     return false;
 }
 
-// A rename over an existing file; on Windows the file may still be open in
-// a process that is closing (a restart's old one), so it's tried again.
-void replace_file(const fs::path& from, const fs::path& to, std::error_code& ec) {
-    fs::rename(from, to, ec);
-#if defined(_WIN32)
-    for (int attempt = 0; ec && attempt < 25; ++attempt) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        fs::rename(from, to, ec);
-    }
-#endif
-}
-
-bool copy_flushed(const fs::path& from, const fs::path& to, std::string& error) {
-    if (!qilin::host::atomic_copy(from, to)) return fail(error, "cannot copy and flush the save");
-    error.clear();
-    return true;
-}
-
 // A copy in the history: save-backups/<save>.history/<time>-<sequence>.bak,
 // nothing else (no other folder, no link). Its save's name in `name`.
 bool backup_path(const fs::path& folder, const fs::path& backup, std::string& name, std::string& error, int64_t* saved_at = nullptr, unsigned* saved_sequence = nullptr) {
@@ -301,6 +283,23 @@ bool snapshot_save(const fs::path& folder, const std::string& name, Snapshot& sn
     }
 }
 
+bool read_restore_selection(const fs::path& folder, const fs::path& request, fs::path& backup,
+                            std::string& relative, bool& missing, std::string& error) {
+    if (!qilin::host::read_file(request, relative, &missing, 1024))
+        return missing ? true : fail(error, "cannot read the restore request (maximum 1024 bytes)");
+    if (relative.starts_with("\xEF\xBB\xBF")) relative.erase(0, 3);
+    if (relative.ends_with('\n')) relative.pop_back();
+    if (relative.ends_with('\r')) relative.pop_back();
+    if (relative.empty() || relative.find_first_of("\r\n") != std::string::npos || relative.find('\0') != std::string::npos)
+        return fail(error, "the restore request isn't one line");
+    try {
+        backup = folder / kHistory / qilin::native_path(relative);
+    } catch (const std::system_error& e) {
+        return fail(error, "cannot decode the restore request path", e.code());
+    }
+    return true;
+}
+
 bool retain_backups(const fs::path& folder, const fs::path& dir, std::string& error) {
     std::error_code ec;
     std::vector<fs::path> copies;
@@ -311,7 +310,15 @@ bool retain_backups(const fs::path& folder, const fs::path& dir, std::string& er
     if (ec) return fail(error, "cannot list snapshots for retention", ec);
     std::sort(copies.begin(), copies.end());
     std::error_code first_error;
+    // A final save during shutdown can rotate the history after the player
+    // has selected a restore point. Keep that selection until it is consumed.
+    fs::path selected;
+    std::string relative, ignored;
+    bool missing = false;
+    if (!read_restore_selection(folder, folder / kRequest, selected, relative, missing, ignored))
+        selected.clear();
     for (size_t i = 0; i + kKeep < copies.size(); ++i) {
+        if (!selected.empty() && copies[i].lexically_normal() == selected.lexically_normal()) continue;
         fs::remove(copies[i], ec);
         if (ec && !first_error) first_error = ec;
     }
@@ -378,40 +385,32 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
     const std::lock_guard lock(history_mutex);
     const fs::path request = folder / kRequest;
     std::error_code ec;
+    fs::path backup;
     std::string relative;
     bool missing = false;
-    if (!qilin::host::read_file(request, relative, &missing, 1024))
-        return missing ? (error.clear(), true) : fail(error, "cannot read the restore request (maximum 1024 bytes)");
-    if (relative.starts_with("\xEF\xBB\xBF")) relative.erase(0, 3);
-    if (relative.ends_with('\n')) relative.pop_back();
-    if (relative.ends_with('\r')) relative.pop_back();
-    if (relative.empty() || relative.find_first_of("\r\n") != std::string::npos || relative.find('\0') != std::string::npos)
-        return fail(error, "the restore request isn't one line");
-    const fs::path backup = folder / kHistory / qilin::native_path(relative);
+    if (!read_restore_selection(folder, request, backup, relative, missing, error)) return false;
+    if (missing) {
+        error.clear();
+        return true;
+    }
     std::string name;
     if (!backup_path(folder, backup, name, error)) return false;
-    // Delay retention until replacement succeeds. The requested snapshot
-    // must remain available for a retry if the current save is locked.
+    // Validate the bytes that will actually replace the current save. A
+    // backup can change after its path and size were initially checked.
+    std::string image;
+    if (!qilin::host::read_file(backup, image, nullptr, kSaveBytes) || image.size() != kSaveBytes)
+        return fail(error, "cannot read a complete 128 KB backup image");
     const fs::path target = folder / name;
-    fs::path temporary = target;
-    temporary += ".restore.tmp";
-    if (!copy_flushed(backup, temporary, error)) return false;
     Snapshot snapshot;
-    if (!snapshot_save(folder, name, snapshot, error)) {
-        fs::remove(temporary, ec);
-        return false;
-    }
-    replace_file(temporary, target, ec);
-    if (ec) {
-        const auto reason = ec;
-        fs::remove(temporary, ec);
+    if (!snapshot_save(folder, name, snapshot, error)) return false;
+    if (!qilin::host::atomic_write(target, image)) {
         if (!snapshot.created.empty()) fs::remove(snapshot.created, ec);
-        return fail(error, "cannot restore " + qilin::utf8_path(target), reason);
+        return fail(error, "cannot restore " + qilin::utf8_path(target));
     }
     fs::remove(request, ec);
     if (ec) return fail(error, "the save was restored, but the request couldn't be removed", ec);
     qilin::rt::log("saves: %s restored from %s", name.c_str(), relative.c_str());
-    if (!snapshot.created.empty() && !retain_backups(folder, snapshot.directory, error)) {
+    if (!retain_backups(folder, backup.parent_path(), error)) {
         error = "the save was restored, but " + error;
         return false;
     }
