@@ -52,7 +52,7 @@ struct GdTrack {
     std::filesystem::path file; // empty in a .chd
     uint32_t chd_frame = 0;     // .chd: the frame holding sector `start`
     bool swapped = false;       // .chd: audio samples stored big-endian
-    uint32_t pregap = 0;        // stored sectors before INDEX 01 in a CUE track
+    uint32_t pregap = 0;        // stored sectors before INDEX 01 (CUE or CHD)
 
     uint32_t index1() const { return start + pregap; }
     uint32_t end() const { return start + sectors; }

@@ -292,6 +292,8 @@ struct GdChd {
         // A CD's units are frames: a sector's 2352 bytes and 96 of subcode.
         if (unit_bytes != kChdFrameBytes || hunk_bytes == 0 || hunk_bytes % unit_bytes)
             return fail(name + ": not a CD or GD-ROM image (its units are " + std::to_string(unit_bytes) + " bytes, not 2448)");
+        if (!h->logicalbytes || h->logicalbytes % unit_bytes || (h->logicalbytes - 1) / hunk_bytes >= hunks)
+            return fail(name + ": invalid CHD logical size for its frame and hunk counts");
         frames_per_hunk = hunk_bytes / unit_bytes;
         frame_count = h->logicalbytes / unit_bytes;
         // Allow one oversized hunk if the image requires it. Normal CD
@@ -377,7 +379,8 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
     for (uint32_t i = 0;; ++i) {
         char meta[512] = {};
         uint32_t length = 0;
-        if (chd_get_metadata(chd.chd, GDROM_TRACK_METADATA_TAG, i, meta, sizeof meta - 1, &length, nullptr, nullptr) != CHDERR_NONE) {
+        const auto status = chd_get_metadata(chd.chd, GDROM_TRACK_METADATA_TAG, i, meta, sizeof meta - 1, &length, nullptr, nullptr);
+        if (status == CHDERR_METADATA_NOT_FOUND) {
             if (i == 0) {
                 const bool cd = chd_get_metadata(chd.chd, CDROM_TRACK_METADATA2_TAG, 0, meta, sizeof meta - 1, &length, nullptr, nullptr) == CHDERR_NONE ||
                                 chd_get_metadata(chd.chd, CDROM_TRACK_METADATA_TAG, 0, meta, sizeof meta - 1, &length, nullptr, nullptr) == CHDERR_NONE;
@@ -386,6 +389,8 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
             }
             break;
         }
+        if (status != CHDERR_NONE)
+            return fail(name + ": cannot read GD-ROM track metadata for track " + std::to_string(i + 1) + ": " + chd_error_string(status));
         if (i >= kMaxTracks || length >= sizeof meta) return fail(name + ": too many tracks or oversized track metadata");
         meta[length] = 0;
         unsigned n = 0, frames = 0, pad = 0, pregap = 0, postgap = 0;
@@ -412,6 +417,7 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
         if (start + frames + postgap > kMaxDiscSectors || frame > UINT32_MAX)
             return fail(name + ": track " + std::to_string(n) + " runs past the disc's end");
         t.start = static_cast<uint32_t>(start);
+        t.pregap = stored ? pregap : 0;
         t.sectors = frames - pad;
         t.chd_frame = static_cast<uint32_t>(frame);
         frame += (uint64_t{frames} + 3) & ~uint64_t{3};

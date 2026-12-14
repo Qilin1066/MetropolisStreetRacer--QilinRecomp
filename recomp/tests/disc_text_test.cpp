@@ -164,11 +164,11 @@ int main(int argc,char** argv) {
     check("bad-index-time.cue", std::string(cue).replace(cue.find("00:00:00"), 8, "00:00:75"), false);
     check("index-outside-track.cue", std::string(cue).replace(cue.find("00:00:00"), 8, "00:00:01"), false);
     check("extra-index-field.cue", std::string(cue).replace(cue.find("00:00:00"), 8, "00:00:00 extra"), false);
-    fs::copy_file(root / "one.bin", root / "Track One.bin");
+    fs::copy_file(root / "one.bin", root / "Cue Track One.bin");
     const auto first_track = cue.find("\"one.bin\"");
     check("unquoted.cue", std::string(cue).replace(first_track, 9, "one.bin"), true);
-    check("unquoted-spaces.cue", std::string(cue).replace(first_track, 9, "Track One.bin"), true);
-    check("quoted-spaces.cue", std::string(cue).replace(first_track, 9, "\"Track One.bin\""), true);
+    check("unquoted-spaces.cue", std::string(cue).replace(first_track, 9, "Cue Track One.bin"), true);
+    check("quoted-spaces.cue", std::string(cue).replace(first_track, 9, "\"Cue Track One.bin\""), true);
     check("no-separator.cue", std::string(cue).replace(first_track, 10, "\"one.bin\""), false);
     check("unclosed-file.cue", std::string(cue).replace(first_track, 9, "\"one.bin"), false);
     check("extra-file-field.cue", std::string(cue).replace(first_track, 9, "\"one.bin\" EXTRA"), false);
