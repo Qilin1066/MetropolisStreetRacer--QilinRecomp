@@ -131,6 +131,7 @@ struct PendingWrite {
     uint32_t block = 0;
     uint32_t phases = 0;
     bool rejected = false;
+    bool completed = false;
 } g_pending_write;
 
 // A block written is saved off the game's thread (SaveWriter: the whole
@@ -262,10 +263,16 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
     }
     case kReset:
     case kShutdown:
-        g_pending_write.phases = 0;
+        g_pending_write = {};
         reply(to, kOk, sender, me, nullptr, 0);
         return;
-    default: break;
+    case kMediaInfo:
+    case kBlockRead:
+    case kBlockWrite:
+    case kWriteDone:
+    case kSetCondition:
+        break;
+    default: reply(to, kUnknownCommand, sender, me, nullptr, 0); return;
     }
     const uint32_t function = words >= 1 ? read_frame_word(data_at) : 0;
     if (function == kScreen && (command == kMediaInfo || command == kBlockWrite)) {
@@ -354,6 +361,7 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
             pending.block = block;
             pending.phases = 0;
             pending.rejected = false;
+            pending.completed = false;
         }
         if (block != pending.block || part > pending.phases) {
             reply(to, kFileError, sender, me, nullptr, 0);
@@ -374,17 +382,19 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
             return;
         }
         auto& pending = g_pending_write;
-        if (pending.phases) {
-            if (block != pending.block || pending.phases != kWriteParts) {
-                reply(to, kFileError, sender, me, nullptr, 0);
-                return;
-            }
+        // A retransmitted completion can acknowledge the same committed block.
+        if (block != pending.block || (!pending.completed && pending.phases != kWriteParts)) {
+            reply(to, kFileError, sender, me, nullptr, 0);
+            return;
+        }
+        if (!pending.completed) {
             if (!commit_block()) {
                 pending.rejected = true;
                 reply(to, kFileError, sender, me, nullptr, 0);
                 return;
             }
             pending.phases = 0;
+            pending.completed = true;
         }
         reply(to, kOk, sender, me, nullptr, 0);
         return;

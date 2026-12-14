@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <span>
 #include <string>
 #include <system_error>
@@ -15,6 +16,7 @@
 #include "maple.hpp"
 #include "memory.hpp"
 #include "pvr.hpp"
+#include "save_history.hpp"
 #include "qilin/host/paths.hpp"
 #include "system.hpp"
 #include "video.hpp"
@@ -211,6 +213,33 @@ int main() {
                      send(0x01u, 12, std::span(root_phase).first(33)) == 0x000100FCu &&
                      send(0x01u, 13, read_root) == 0x000100FCu, "malformed VMU storage packets request retry");
     passed &= expect(send(0x01u, 3) == 0x00010007u, "cancel the fixture's partial write");
+    passed &= expect(send(0x01u, 13, other_done) == 0x000100FBu,
+                     "VMU completion without a matching write returns a file error");
+    for (uint32_t part = 0; part < 4; ++part) {
+        other_phase[1] = 0x0A000000u | part << 8;
+        other_phase[2] = 100 + part;
+        passed &= expect(send(0x01u, 12, other_phase) == 0x00010007u, "VMU accepts all phases of a complete block");
+    }
+    passed &= expect(send(0x01u, 13, other_done) == 0x00010007u &&
+                     send(0x01u, 13, other_done) == 0x00010007u,
+                     "a matching VMU completion may be retransmitted");
+    passed &= expect(send(0x01u, 13, early_done) == 0x000100FBu,
+                     "a completed VMU write does not acknowledge a different block");
+    passed &= expect(dreamcast::finish_saves(), "drain the accepted VMU write");
+    {
+        std::ifstream card(data_folder / "memory_card_a1.bin", std::ios::binary);
+        for (uint32_t part = 0; part < 4; ++part) {
+            card.seekg(10 * 512 + part * 128);
+            uint32_t word = 0;
+            card.read(reinterpret_cast<char*>(&word), sizeof word);
+            passed &= expect(bool(card) && word == 100 + part, "VMU completion persists every written phase");
+        }
+    }
+    passed &= expect(send(0x01u, 3) == 0x00010007u && send(0x01u, 13, other_done) == 0x000100FBu,
+                     "VMU reset clears the previous completion");
+    passed &= expect(send(0x01u, 0x7Fu) == 0x000100FDu &&
+                     send(0x01u, 0x7Fu, unknown_vmu_function) == 0x000100FDu,
+                     "unknown VMU commands return the unknown command response");
 
     constexpr uint32_t controller = 0x01000000u;
     const uint32_t get_condition[] = {controller};
