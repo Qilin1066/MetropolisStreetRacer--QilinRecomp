@@ -69,6 +69,42 @@ unsigned check_iso(const std::filesystem::path& root) {
         std::fprintf(stderr, "FAIL boot descriptor and extended attributes: %s\n", valid ? "wrong extent" : valid.error().c_str());
     }
 
+
+    // Optional system-use bytes can follow an identifier and its padding.
+    auto* root_record = pvd + 156;
+    auto* entry = sector(21);
+    const uint8_t entry_length = entry[0];
+    entry[entry_length] = 0x53;
+    entry[0] += 2;
+    const auto with_system_use = index();
+    if (!with_system_use || with_system_use->size() != 1) {
+        ++failed;
+        std::fprintf(stderr, "FAIL directory record with system-use data\n");
+    }
+    entry[0] = entry_length;
+    entry[entry_length] = 0;
+
+    const auto reject_field = [&](uint8_t& field, uint8_t invalid, const char* label, std::string_view diagnostic) {
+        const uint8_t original = field;
+        field = invalid;
+        const auto result = index();
+        field = original;
+        if (result || !result.error().contains(diagnostic)) {
+            ++failed;
+            std::fprintf(stderr, "FAIL ISO record layout: %s\n", label);
+        }
+    };
+    constexpr auto root_error = "malformed root directory record";
+    reject_field(root_record[0], 36, "root record exceeds descriptor field", root_error);
+    reject_field(root_record[32], 2, "root identifier has wrong length", root_error);
+    reject_field(root_record[33], 1, "root identifier names parent", root_error);
+    reject_field(root_record[25], 0x82, "root uses multiple extents", root_error);
+    reject_field(root_record[25], 0x06, "root is associated data", root_error);
+    reject_field(root_record[26], 1, "root has an interleaved unit size", root_error);
+    reject_field(root_record[27], 1, "root has an interleave gap", root_error);
+    reject_field(entry[entry_length - 1], 1, "identifier padding is nonzero", "malformed record");
+    reject_field(entry[0], entry_length - 1, "identifier padding is missing", "malformed record");
+
     sector(21)[9] ^= 1;   // one byte of the big-endian extent copy
     const auto inconsistent = index();
     if (inconsistent || !inconsistent.error().contains("inconsistent endian copies")) {

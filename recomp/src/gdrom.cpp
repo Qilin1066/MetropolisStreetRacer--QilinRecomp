@@ -18,6 +18,7 @@
 
 #include "bootfile.hpp"
 #include "disc_track_path.hpp"
+#include "iso9660.hpp"
 #include "path.hpp"
 
 namespace qilin {
@@ -566,10 +567,10 @@ std::expected<void, std::string> walk(const GdRom& disc, uint32_t sector, uint32
             continue;
         }
         const size_t in_sector = kSectorData - pos % kSectorData;
-        if (length < 34 || length > in_sector) return fail("ISO 9660: malformed record in directory \"" + prefix + "\"");
         const uint8_t* r = dir.data() + pos;
+        if (!iso9660::valid_directory_record(r, in_sector))
+            return fail("ISO 9660: malformed record in directory \"" + prefix + "\"");
         const size_t name_length = r[32];
-        if (33 + name_length > length) return fail("ISO 9660: malformed record in directory \"" + prefix + "\"");
         pos += length;
         if (name_length == 1 && (r[33] == 0 || r[33] == 1)) continue;  // "." and ".."
         Record rec;
@@ -895,7 +896,7 @@ std::expected<std::vector<GdFile>, std::string> GdRom::files() const try {
     if (read_le16(pvd.data() + 128) != kSectorData || std::byteswap(read_le16(pvd.data() + 130)) != kSectorData)
         return fail("ISO 9660: logical block size must be 2048 in both endian copies");
     const uint8_t* root = pvd.data() + 156;
-    if (root[0] < 34 || !(root[25] & 2)) return fail("ISO 9660: malformed root directory record");
+    if (!iso9660::valid_root_record(root)) return fail("ISO 9660: malformed root directory record");
     const auto extent = file_extent(root);
     if (!extent) return std::unexpected(extent.error());
     std::vector<GdFile> out;
