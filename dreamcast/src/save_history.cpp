@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <system_error>
@@ -120,6 +121,8 @@ void SaveWriter::set_file(const fs::path& file) {
     if (file_ == file) return;
     idle_.wait(lock, [&] { return !pending_ && !busy_; });
     file_ = file;
+    next_.clear();
+    failed_ = false;
 }
 
 void SaveWriter::post(const uint8_t* data, size_t n) {
@@ -148,9 +151,14 @@ bool SaveWriter::failed() const {
     return failed_;
 }
 
-void SaveWriter::finish() {
+void SaveWriter::finish(bool retry_failed) {
     std::unique_lock lock(m_);
-    idle_.wait(lock, [&] { return !pending_ && !busy_; });
+    const auto idle = [&] { return !pending_ && !busy_; };
+    idle_.wait(lock, idle);
+    if (!retry_failed || !failed_) return;
+    pending_ = true;
+    wake_.notify_one();
+    idle_.wait(lock, idle);
 }
 
 void SaveWriter::run() {
@@ -162,19 +170,31 @@ void SaveWriter::run() {
         wake_.wait(lock, [&] { return pending_; });
         bytes.swap(next_);
         pending_ = false, busy_ = true;
-        const fs::path file = file_;
+        // set_file waits for busy_ to clear, so the destination stays valid.
+        const fs::path& file = file_;
         lock.unlock();
-        std::string error;
-        const auto now = std::chrono::steady_clock::now();
-        const bool first = file != last_file || now - last_write > std::chrono::seconds(2);
-        const bool ok = (!first || backup_save(file.parent_path(), qilin::utf8_path(file.filename()), error)) &&
-                        write_file_safely(file, bytes.data(), bytes.size(), error);
-        if (ok) {
-            last_file = file;
-            last_write = now;
+        bool ok = false;
+        try {
+            std::string error;
+            const auto now = std::chrono::steady_clock::now();
+            const bool first = file != last_file || now - last_write > std::chrono::seconds(2);
+            ok = (!first || backup_save(file.parent_path(), qilin::utf8_path(file.filename()), error)) &&
+                 write_file_safely(file, bytes.data(), bytes.size(), error);
+            if (ok) {
+                last_file = file;
+                last_write = now;
+            } else {
+                qilin::rt::log("saves: cannot save %s to %s: %s", what_, qilin::utf8_path(file).c_str(), error.c_str());
+            }
+        } catch (const std::exception& error) {
+            qilin::rt::log("saves: %s: %s", what_, error.what());
+        } catch (...) {
+            qilin::rt::log("saves: unexpected error saving %s", what_);
         }
-        else qilin::rt::log("saves: cannot save %s to %s: %s", what_, qilin::utf8_path(file).c_str(), error.c_str());
         lock.lock();
+        // Keep the failed image available for shutdown, unless the game
+        // posted a newer complete image while this write was running.
+        if (!ok && !pending_) bytes.swap(next_);
         failed_ = !ok;
         busy_ = false;
         if (!pending_) idle_.notify_all();
@@ -187,7 +207,7 @@ void finish_saves() {
         const std::lock_guard all(g_writers_m);
         writers = g_writers;
     }
-    for (SaveWriter* w : writers) w->finish();
+    for (SaveWriter* w : writers) w->finish(true);
 }
 
 namespace {

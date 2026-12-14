@@ -64,8 +64,9 @@ public:
     // Whether the last write failed (logged; the next post tries again with
     // its contents): the caller tells the game its save didn't go through.
     bool failed() const;
-    // Waits until everything posted is on the disk (or has failed).
-    void finish();
+    // Wait for posted writes. When requested, retry the latest failed image
+    // once so shutdown can recover even if the game never posts again.
+    void finish(bool retry_failed = false);
 
 private:
     void run();
@@ -76,8 +77,7 @@ private:
     std::vector<uint8_t> next_;
     bool pending_ = false, busy_ = false, failed_ = false, started_ = false;
 };
-// Every SaveWriter's posts on the disk: before the program ends or restarts
-// (the menu's quit, the window closed, a restart, an exception nothing caught).
+// Drain every writer and retry any final failed image once before quit or restart.
 void finish_saves();
 
 // Start this program again with its command line (the menu's "Restore and

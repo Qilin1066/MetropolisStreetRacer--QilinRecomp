@@ -302,6 +302,30 @@ int main() {
               read(linked / "memory_card_a1.bin") == image("unchanged"), "linked history refused before making an unusable backup");
     } else std::printf("directory symlink fixture unavailable: %s\n", ec.message().c_str());
 
+    // A failed final post can be recovered at shutdown without a new guest write.
+    {
+        const fs::path folder = dir / "shutdown-retry";
+        const fs::path file = folder / "memory_card_a1.bin";
+        auto& writer = *new dreamcast::SaveWriter("shutdown retry");
+        writer.set_file(file);
+        const auto pending = image("last accepted save");
+        writer.post(reinterpret_cast<const uint8_t*>(pending.data()), pending.size());
+        writer.finish();
+        check(writer.failed() && !fs::exists(file), "the initial save cannot reach a missing directory");
+        fs::create_directories(folder);
+        dreamcast::finish_saves();
+        check(!writer.failed() && read(file) == pending, "shutdown retries the last failed image");
+
+        const fs::path other = folder / "other";
+        writer.set_file(other / "memory_card_a1.bin");
+        writer.post(reinterpret_cast<const uint8_t*>(pending.data()), pending.size());
+        writer.finish();
+        const fs::path new_file = folder / "flash.bin";
+        writer.set_file(new_file);
+        dreamcast::finish_saves();
+        check(!writer.failed() && !fs::exists(new_file), "switching files clears the old destination's failure");
+    }
+
     // Saves written off the caller's thread (SaveWriter): a burst of posts
     // ends with the last one on the disk, the file as it was before the burst
     // kept in the history; a write that fails is reported, and the next post
