@@ -118,8 +118,7 @@ std::expected<std::string, std::string> build_input_identity(const fs::path& inp
             const auto directory = fs::absolute(input, ec).parent_path();
             if (ec) return std::unexpected("Can't resolve " + show(input) + ": " + ec.message() + ".");
             for (std::size_t i = 1; i < files->size(); ++i) {
-                const auto track = directory / from_utf8((*files)[i]);
-                const auto resolved = resolve_disc_track(long_path(track));
+                const auto resolved = resolve_disc_track_reference(long_path(directory), (*files)[i]);
                 if (!resolved) return std::unexpected(resolved.error());
                 if (auto added = add_file(show(*resolved), *resolved); !added) return std::unexpected(added.error());
             }

@@ -139,8 +139,19 @@ int main(int argc,char** argv) {
         if(bool(disc)!=valid){++failed;std::fprintf(stderr,"FAIL %s: %s\n",name,disc?"accepted":disc.error().c_str());}
     };
     check("plain.gdi",gdi,true);check("plain.cue",cue,true);
+    fs::copy_file(root / "one.bin", root / "Track One.bin");
+    const auto first_track = cue.find("\"one.bin\"");
+    check("unquoted.cue", std::string(cue).replace(first_track, 9, "one.bin"), true);
+    check("unquoted-spaces.cue", std::string(cue).replace(first_track, 9, "Track One.bin"), true);
+    check("quoted-spaces.cue", std::string(cue).replace(first_track, 9, "\"Track One.bin\""), true);
+    check("no-separator.cue", std::string(cue).replace(first_track, 10, "\"one.bin\""), false);
+    check("unclosed-file.cue", std::string(cue).replace(first_track, 9, "\"one.bin"), false);
+    check("extra-file-field.cue", std::string(cue).replace(first_track, 9, "\"one.bin\" EXTRA"), false);
+    check("unsupported-file.cue", std::string(cue).replace(cue.find("BINARY"), 6, "WAVE"), false);
     fs::create_directory(root / "Tracks");
     fs::copy_file(root / "three.bin", root / "Tracks" / "Data.Bin");
+    check("windows-path.gdi", std::string(gdi).replace(gdi.find("three.bin"), 9, "Tracks\\Data.Bin"), true);
+    check("windows-path.cue", std::string(cue).replace(cue.find("three.bin"), 9, "Tracks\\Data.Bin"), true);
     check("case-path.gdi", std::string(gdi).replace(gdi.find("three.bin"), 9, "tracks/DATA.bin"), true);
     check("case-path.cue", std::string(cue).replace(cue.find("three.bin"), 9, "tracks/DATA.bin"), true);
     if (!fs::exists(root / "Tracks" / "data.bin")) {

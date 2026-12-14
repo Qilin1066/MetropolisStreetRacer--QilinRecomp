@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <expected>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 #include "path.hpp"
@@ -49,6 +51,56 @@ inline std::expected<std::filesystem::path, std::string> resolve_disc_track(cons
     auto canonical = fs::canonical(resolved, ec);
     if (ec) return error();
     return canonical;
+}
+
+
+struct CueFileFields {
+    std::string_view name, type;
+};
+
+inline std::expected<CueFileFields, std::string> parse_cue_file(std::string_view fields) {
+    const auto trim = [](std::string_view text) {
+        const auto first = text.find_first_not_of(" \t");
+        if (first == std::string_view::npos) return std::string_view{};
+        return text.substr(first, text.find_last_not_of(" \t") - first + 1);
+    };
+    fields = trim(fields);
+    if (fields.empty()) return std::unexpected("a FILE line needs a track name and type");
+    CueFileFields out;
+    if (fields.front() == '"') {
+        const auto close = fields.find('"', 1);
+        if (close == std::string_view::npos) return std::unexpected("a FILE track name has no closing quote");
+        if (close + 1 == fields.size() || (fields[close + 1] != ' ' && fields[close + 1] != '\t'))
+            return std::unexpected("separate the quoted FILE track name and type with whitespace");
+        out.name = fields.substr(1, close - 1);
+        out.type = trim(fields.substr(close + 1));
+    } else {
+        const auto separator = fields.find_last_of(" \t");
+        if (separator == std::string_view::npos) return std::unexpected("a FILE line needs a track name and type");
+        out.name = trim(fields.substr(0, separator));
+        out.type = fields.substr(separator + 1);
+    }
+    if (out.type.size() >= 2 && out.type.front() == '"' && out.type.back() == '"')
+        out.type = out.type.substr(1, out.type.size() - 2);
+    if (out.name.empty() || out.name.find('"') != std::string_view::npos ||
+        out.type.empty() || out.type.find_first_of(" \t\"") != std::string_view::npos)
+        return std::unexpected("a FILE line needs a track name and type");
+    return out;
+}
+
+inline std::string portable_disc_track_name(std::string_view name) {
+    std::string portable(name);
+    std::replace(portable.begin(), portable.end(), '\\', '/');
+    return portable;
+}
+
+inline std::expected<std::filesystem::path, std::string> resolve_disc_track_reference(
+    const std::filesystem::path& folder, std::string_view name) {
+    auto original = resolve_disc_track(folder / native_path(name));
+    if (original || name.find('\\') == std::string_view::npos) return original;
+    // On a filesystem where backslashes are literal, try the path spelling
+    // used by disc sheets created on Windows after checking the original.
+    return resolve_disc_track(folder / native_path(portable_disc_track_name(name)));
 }
 
 } // namespace qilin

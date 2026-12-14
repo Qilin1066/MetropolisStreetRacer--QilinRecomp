@@ -114,12 +114,11 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             continue;
         }
         if (word == "FILE") {
-            const size_t open = line.find('"'), close = line.rfind('"');
-            if (open == std::string::npos || close <= open + 1 || !trim(line.substr(4, open - 4)).empty())
-                return fail(where + ": FILE without a quoted name");
-            if (ascii_upper(trim(line.substr(close + 1))) != "BINARY") return fail(where + ": only BINARY files are supported");
+            const auto fields = parse_cue_file(std::string_view(line).substr(4));
+            if (!fields) return fail(where + ": " + fields.error());
+            if (ascii_upper(std::string(fields->type)) != "BINARY") return fail(where + ": only BINARY files are supported");
             if (!file_used) return fail(where + ": a FILE without a TRACK");
-            auto track_file = resolve_disc_track(image.parent_path() / native_path(line.substr(open + 1, close - open - 1)));
+            auto track_file = resolve_disc_track_reference(image.parent_path(), fields->name);
             if (!track_file) return fail(where + ": " + track_file.error());
             file = std::move(*track_file);
             file_used = false;
@@ -214,7 +213,7 @@ std::expected<GdRom, std::string> open_gdi(const std::filesystem::path& image) {
         if (!t.data && *ss != kRawSector) return fail(where + ": audio track " + num + " isn't 2352 bytes a sector");
         t.sector_size = *ss;
         t.file_offset = *off;
-        auto track_file = resolve_disc_track(image.parent_path() / native_path(name));
+        auto track_file = resolve_disc_track_reference(image.parent_path(), name);
         if (!track_file) return fail(where + ": " + track_file.error());
         t.file = std::move(*track_file);
         t.high_density = t.start >= kHighDensityStart;

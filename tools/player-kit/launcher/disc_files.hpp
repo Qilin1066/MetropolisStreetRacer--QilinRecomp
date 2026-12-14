@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "kit_text.hpp"
+#include "../../../recomp/runtime/disc_track_path.hpp"
 
 namespace qilin::launcher {
 
@@ -32,7 +33,7 @@ inline std::expected<std::vector<std::string>, std::string> disc_files(
         if (std::ranges::any_of(name, [](unsigned char c) { return c < 32; }))
             return std::unexpected(std::string("invalid character in track file name"));
         if (mode == DiscFileMode::portable_names) {
-            std::replace(name.begin(), name.end(), '\\', '/');
+            name = portable_disc_track_name(name);
             if (name.find(':') != std::string::npos) return std::unexpected(std::string("invalid character in track file name"));
             if (name.starts_with('/') || name == ".." || name.starts_with("../") ||
                 name.find("/../") != std::string::npos || name.ends_with("/.."))
@@ -72,25 +73,13 @@ inline std::expected<std::vector<std::string>, std::string> disc_files(
             for (char& c : head) c = static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
             if (head != "FILE " && head != "FILE\t") continue;
             line.remove_prefix(5);
-            // FILE "name" TYPE, or FILE name TYPE (the name may hold spaces: the type is the last word).
-            std::string name;
-            if (trim(line).starts_with('"')) {
-                const auto w = word(line);
-                if (!w) return std::unexpected(std::string("a FILE line with an unclosed quote"));
-                name = *w;
-            } else {
-                line = trim(line);
-                const std::size_t last = line.find_last_of(" \t");
-                name = std::string(trim(last == std::string_view::npos ? line : line.substr(0, last)));
-                line = last == std::string_view::npos ? std::string_view{} : line.substr(last);
-            }
-            const auto type = word(line);
-            if (!type || !trim(line).empty()) return std::unexpected(std::string("a FILE line needs its track type"));
-            std::string kind = *type;
+            const auto fields = parse_cue_file(line);
+            if (!fields) return std::unexpected(fields.error());
+            std::string kind(fields->type);
             for (char& c : kind) if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
             if (kind != "BINARY" && kind != "MOTOROLA" && kind != "WAVE" && kind != "AIFF" && kind != "MP3")
                 return std::unexpected(std::string("unknown CUE track type"));
-            if (auto added = add(name); !added) return std::unexpected(added.error());
+            if (auto added = add(std::string(fields->name)); !added) return std::unexpected(added.error());
         }
         if (out.size() == 1) return std::unexpected(std::string("the .cue names no track files"));
     } else if (ext == ".gdi") {
