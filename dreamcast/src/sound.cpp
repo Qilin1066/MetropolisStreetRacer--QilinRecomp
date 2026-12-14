@@ -492,9 +492,9 @@ void wav_header() {
         rt::fatal("QILIN_WAV: cannot write the WAV header");
 }
 
+// The caller holds g_wav_mutex from before taking this block.
 void write_wav(const std::vector<int16_t>& block) {
-    const std::lock_guard guard(g_wav_mutex);
-    if (!g_wav) return;
+    if (!g_wav || block.empty()) return;
     constexpr uint32_t max_data_bytes = UINT32_MAX - 36;
     if (block.size() > (max_data_bytes - g_wav_bytes) / sizeof(int16_t))
         rt::fatal("QILIN_WAV: exceeded the RIFF size limit");
@@ -631,6 +631,13 @@ void set_device(std::string name) { g_device_name = std::move(name); }
 void finish_capture() {
     const std::lock_guard guard(g_wav_mutex);
     if (!g_wav) return;
+    std::vector<int16_t> tail;
+    {
+        auto held = lock();
+        sync();
+        take_samples(tail);
+    }
+    write_wav(tail);
     const int result = std::fclose(g_wav);
     g_wav = nullptr;
     if (result != 0) rt::fatal("QILIN_WAV: cannot close the capture");
@@ -660,6 +667,10 @@ void start() {
         uint64_t discarded = 0;
         for (;;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            // Keep ownership of the capture until this block is written, so
+            // shutdown cannot close the stream between mixing and writing.
+            std::unique_lock capture_lock(g_wav_mutex, std::defer_lock);
+            if (capture) capture_lock.lock();
             {
                 auto held = lock();
                 // The driver's work (the tick) can stop, as on the game's
@@ -678,6 +689,10 @@ void start() {
                 }
                 take_samples(block);
                 discarded += std::exchange(g_discarded, uint64_t{0});
+            }
+            if (capture) {
+                write_wav(block);
+                capture_lock.unlock();
             }
             // A sound device that stopped asking for sound (unplugged): the system's default instead.
             if (g_device)
@@ -701,7 +716,6 @@ void start() {
             }
             if (block.empty()) continue;
             if (g_device) g_device->push(block.data(), block.size() / 2, kRate);
-            if (capture) write_wav(block);
         }
     }).detach();
 }
