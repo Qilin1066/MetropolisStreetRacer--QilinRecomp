@@ -262,8 +262,9 @@ void start() {
     prepare_capture_folder(g_dumps, "QILIN_DUMP");
     g_data = qilin::host::user_folder();
     // A restore asked for from the menu: before anything reads the saves.
-    if (std::string error; !apply_save_restore(g_data, error))
-        rt::log("saves: restore request: %s", error.c_str());
+    std::string restore_problem;
+    if (!apply_save_restore(g_data, restore_problem))
+        rt::log("saves: restore request: %s", restore_problem.c_str());
     std::vector<std::string> settings_problems;
     g_settings = load_settings(g_data, &settings_problems);
     game::set_console(g_settings.language, g_settings.stereo);
@@ -315,8 +316,9 @@ void start() {
     set_texture_packs();
     if (!o.headless) {
         g_menu = std::make_unique<Menu>(*g_display, g_settings, g_data);
-        if (!settings_problems.empty()) {  // (said on screen: few players read the game's messages)
-            std::string text;
+        if (!restore_problem.empty()) g_menu->set_restore_note(restore_problem);
+        if (!restore_problem.empty() || !settings_problems.empty()) {  // (said on screen: few players read the game's messages)
+            std::string text = restore_problem;
             for (const std::string& line : settings_problems) text += (text.empty() ? "" : "\n") + line;
             g_menu->notify(text);
         }

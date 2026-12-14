@@ -36,6 +36,9 @@ bool request_save_restore(const std::filesystem::path& folder, const std::filesy
 // False, with `error`, if one was asked for and couldn't be done (the request
 // is kept, for the next start and for a look at it).
 bool apply_save_restore(const std::filesystem::path& folder, std::string& error);
+// Query or cancel a request before the next game start.
+bool save_restore_pending(const std::filesystem::path& folder);
+bool cancel_save_restore(const std::filesystem::path& folder, std::string& error);
 
 // Write a whole file safely: into a temporary file beside it, flushed to
 // the disk, then renamed over it, so a failure or a crash leaves the old one.

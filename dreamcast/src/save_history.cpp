@@ -427,6 +427,27 @@ bool request_save_restore(const fs::path& folder, const fs::path& backup, std::s
     return write_file_safely(folder / kRequest, reinterpret_cast<const uint8_t*>(line.data()), line.size(), error);
 }
 
+bool save_restore_pending(const fs::path& folder) {
+    std::error_code ec;
+    return fs::is_regular_file(fs::symlink_status(folder / kRequest, ec));
+}
+
+bool cancel_save_restore(const fs::path& folder, std::string& error) {
+    const std::lock_guard request_lock(restore_request_mutex);
+    const std::lock_guard lock(history_mutex);
+    const auto request = folder / kRequest;
+    std::error_code ec;
+    const auto status = fs::symlink_status(request, ec);
+    if (status.type() != fs::file_type::not_found) {
+        if (ec) return fail(error, "Cannot inspect the restore request", ec);
+        if (!fs::is_regular_file(status)) return fail(error, "The restore request is not a regular file.");
+        fs::remove(request, ec);
+        if (ec) return fail(error, "Cannot cancel the restore request", ec);
+    }
+    error.clear();
+    return true;
+}
+
 bool apply_save_restore(const fs::path& folder, std::string& error) {
     const std::lock_guard lock(history_mutex);
     const fs::path request = folder / kRequest;

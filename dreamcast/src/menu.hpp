@@ -51,6 +51,7 @@ public:
     bool quit_requested() const { return quit_; }
     // Said in the hint's place for a while, and in the menu (the settings file's mistakes at start).
     void notify(const std::string& text, uint64_t ms = 20000);
+    void set_restore_note(const std::string& text) { restore_note_ = text; }
     // Whether the controls changed since the last call (the main loop's
     // table of them is rebuilt).
     bool take_controls_changed();
@@ -116,6 +117,7 @@ private:
     bool history_loaded_ = false;
     std::vector<SaveBackup> save_history_;
     std::string note_;           // said under the table (what moved where)
+    bool restore_pending_ = false;
     std::string restore_note_;   // said under the previous saves (why a restore wasn't done)
     std::vector<std::string> sound_devices_;  // the playback devices, as the list last opened
     unsigned running_scale_ = 1;
