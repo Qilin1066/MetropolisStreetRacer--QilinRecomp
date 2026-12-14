@@ -225,6 +225,7 @@ void prepare_capture_folder(const frame_tools::Captures& captures, const char* o
     if (!saved) rt::log("saves: quitting with unwritten save data");
     if (g_renderer) g_renderer->save_pipelines();
     sound::finish_capture();
+    if (g_menu && std::this_thread::get_id() == g_thread) g_menu->finish_pending_capture();
     std::fflush(nullptr);
     std::_Exit(saved ? EXIT_SUCCESS : EXIT_FAILURE);  // guest threads are parked on host threads
 }

@@ -85,6 +85,8 @@ public:
     }
     void frame_shown();
 
+    void finish_pending_capture();
+
 private:
     qilin::MenuShortcut menu_shortcut_;
     qilin::MenuPreviewInput preview_input_;
@@ -102,7 +104,7 @@ private:
     bool capture_ready();
     void bind(const Binding& b);
     bool take_capture_frame();
-    void finish_capture();
+    void finish_capture(bool exiting = false);
 
     qilin::host::Display& display_;
     Settings& s_;
