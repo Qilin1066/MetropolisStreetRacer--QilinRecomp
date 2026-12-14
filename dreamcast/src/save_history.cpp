@@ -87,7 +87,7 @@ bool backup_path(const fs::path& folder, const fs::path& backup, std::string& na
     const std::string stamp = qilin::utf8_path(backup.stem());
     constexpr size_t time_width = 20;
     constexpr size_t sequence_width = 6;
-    if (stamp.size() < time_width + 1 + sequence_width || stamp[time_width] != '-' || stamp.front() < '0' || stamp.front() > '9')
+    if (stamp.size() != time_width + 1 + sequence_width || stamp[time_width] != '-' || stamp.front() < '0' || stamp.front() > '9')
         return fail(error, "invalid snapshot name");
     const char* time_end = stamp.data() + time_width;
     const char* end = stamp.data() + stamp.size();
@@ -210,7 +210,13 @@ void finish_saves() {
 
 namespace {
 
-bool snapshot_save(const fs::path& folder, const std::string& name, fs::path& destination, std::string& error) {
+struct Snapshot {
+    fs::path directory;
+    fs::path created;
+};
+
+bool snapshot_save(const fs::path& folder, const std::string& name, Snapshot& snapshot, std::string& error,
+                   bool skip_unchanged = false) {
     if (!label_of(name)) return fail(error, "not a save this program keeps");
     const fs::path file = folder / name;
     std::error_code ec;
@@ -222,6 +228,11 @@ bool snapshot_save(const fs::path& folder, const std::string& name, fs::path& de
     if (ec) return fail(error, "cannot read the existing save size", ec);
     // An incomplete image cannot be restored. Let the next valid write replace it.
     if (size != kSaveBytes) return error.clear(), true;
+    std::string image;
+    if (!qilin::host::read_file(file, image, nullptr, kSaveBytes))
+        return fail(error, "cannot read the existing save");
+    // If the save shrank during the read, there is no complete image to keep.
+    if (image.size() != kSaveBytes) return error.clear(), true;
     const fs::path history = folder / kHistory, dir = history / (name + ".history");
     for (const fs::path& p : {history, dir}) {
         const auto entry = fs::symlink_status(p, ec);
@@ -234,6 +245,7 @@ bool snapshot_save(const fs::path& folder, const std::string& name, fs::path& de
         std::chrono::system_clock::now().time_since_epoch()).count());
     int64_t newest = -1;
     unsigned newest_sequence = 0;
+    fs::path newest_file;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         std::string save, why;
         int64_t stamp = 0;
@@ -242,9 +254,18 @@ bool snapshot_save(const fs::path& folder, const std::string& name, fs::path& de
             std::pair{stamp, sequence} > std::pair{newest, newest_sequence}) {
             newest = stamp;
             newest_sequence = sequence;
+            newest_file = it->path();
         }
     }
     if (ec) return fail(error, "cannot list snapshots", ec);
+    snapshot.directory = dir;
+    if (skip_unchanged && !newest_file.empty()) {
+        std::string previous;
+        if (qilin::host::read_file(newest_file, previous, nullptr, kSaveBytes) && previous == image) {
+            error.clear();
+            return true;
+        }
+    }
     // Keep a new snapshot newer than the existing ones even after a clock correction.
     constexpr unsigned kLastSequence = 999999;
     unsigned first_sequence = 0;
@@ -261,22 +282,23 @@ bool snapshot_save(const fs::path& folder, const std::string& name, fs::path& de
         if (sequence > kLastSequence) return fail(error, "no free snapshot name");
         char n[32];
         std::snprintf(n, sizeof n, "%020lld-%06u.bak", static_cast<long long>(ticks), sequence);
-        destination = dir / n;
-        const bool exists = fs::exists(destination, ec);
-        if (ec) return fail(error, "cannot inspect a snapshot name", ec);
-        if (!exists) break;
+        const fs::path destination = dir / n;
+        const auto entry = fs::symlink_status(destination, ec);
+        if (!ec && fs::exists(entry)) continue;
+        if (ec && ec != std::errc::no_such_file_or_directory)
+            return fail(error, "cannot inspect a snapshot name", ec);
+        if (qilin::host::atomic_create(destination, [&](std::FILE* out) {
+                return std::fwrite(image.data(), 1, image.size(), out) == image.size();
+            })) {
+            snapshot.created = destination;
+            error.clear();
+            return true;
+        }
+        // Another process may have published the same name while we wrote.
+        const auto current = fs::symlink_status(destination, ec);
+        if (!ec && fs::exists(current)) continue;
+        return fail(error, "cannot keep the save's copy");
     }
-    fs::path temporary = destination;
-    temporary += ".tmp";
-    if (!copy_flushed(file, temporary, error)) return false;
-    fs::rename(temporary, destination, ec);
-    if (ec) {
-        const auto reason = ec;
-        fs::remove(temporary, ec);
-        return fail(error, "cannot keep the save's copy", reason);
-    }
-    error.clear();
-    return true;
 }
 
 bool retain_backups(const fs::path& folder, const fs::path& dir, std::string& error) {
@@ -302,11 +324,11 @@ bool retain_backups(const fs::path& folder, const fs::path& dir, std::string& er
 
 bool backup_save(const fs::path& folder, const std::string& name, std::string& error) {
     const std::lock_guard lock(history_mutex);
-    fs::path snapshot;
-    if (!snapshot_save(folder, name, snapshot, error)) return false;
-    // The new snapshot is already safe. Retry pruning at the next save if an older
-    // snapshot was open and could not be removed.
-    if (!snapshot.empty() && !retain_backups(folder, snapshot.parent_path(), error))
+    Snapshot snapshot;
+    if (!snapshot_save(folder, name, snapshot, error, true)) return false;
+    // The current image is already safe. Retry pruning even if it matched
+    // the most recent backup and no new file was needed.
+    if (!snapshot.directory.empty() && !retain_backups(folder, snapshot.directory, error))
         qilin::rt::log("saves: %s", error.c_str());
     error.clear();
     return true;
@@ -374,7 +396,7 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
     fs::path temporary = target;
     temporary += ".restore.tmp";
     if (!copy_flushed(backup, temporary, error)) return false;
-    fs::path snapshot;
+    Snapshot snapshot;
     if (!snapshot_save(folder, name, snapshot, error)) {
         fs::remove(temporary, ec);
         return false;
@@ -383,13 +405,13 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
     if (ec) {
         const auto reason = ec;
         fs::remove(temporary, ec);
-        if (!snapshot.empty()) fs::remove(snapshot, ec);
+        if (!snapshot.created.empty()) fs::remove(snapshot.created, ec);
         return fail(error, "cannot restore " + qilin::utf8_path(target), reason);
     }
     fs::remove(request, ec);
     if (ec) return fail(error, "the save was restored, but the request couldn't be removed", ec);
     qilin::rt::log("saves: %s restored from %s", name.c_str(), relative.c_str());
-    if (!snapshot.empty() && !retain_backups(folder, snapshot.parent_path(), error)) {
+    if (!snapshot.created.empty() && !retain_backups(folder, snapshot.directory, error)) {
         error = "the save was restored, but " + error;
         return false;
     }

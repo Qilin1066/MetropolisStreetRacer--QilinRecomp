@@ -96,6 +96,56 @@ int main() {
     check(!list.empty() && list[0].label.rfind("Memory card / ", 0) == 0 && list[0].label.size() == sizeof "Memory card / 2026-11-22 10:41:07" - 1 && !list[0].label.ends_with(" UTC"),
           "labelled with the save and the computer's own time");
 
+    {
+        const auto folder = dir / "unchanged";
+        fs::create_directories(folder);
+        const auto current = folder / "memory_card_a1.bin";
+        bool saved = true;
+        for (const char* content : {"older progress", "later progress", "current progress"}) {
+            saved = write(current, content) && saved;
+            saved = dreamcast::backup_save(folder, "memory_card_a1.bin", error) && saved;
+        }
+        for (int i = 0; i < 7; ++i)
+            saved = dreamcast::backup_save(folder, "memory_card_a1.bin", error) && saved;
+        const auto kept = dreamcast::save_backups(folder);
+        check(saved && kept.size() == 3 && read(kept.front().file) == image("current progress") &&
+              read(kept.back().file) == image("older progress"),
+              "unchanged saves do not crowd out distinct restore points");
+        check(write(current, "older progress") && dreamcast::backup_save(folder, "memory_card_a1.bin", error) &&
+              dreamcast::save_backups(folder).size() == 4,
+              "returning to an older state creates a new restore point");
+    }
+    {
+        const auto folder = dir / "stale-stage";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        const auto stale = history / "09223372036854775807-000001.bak.tmp";
+        fs::create_directories(stale);
+        write(stale / "unrelated", "leave this alone");
+        write(history / "09223372036854775807-000000.bak", image("earlier save"));
+        write(folder / "memory_card_a1.bin", "complete image");
+        const bool saved = dreamcast::backup_save(folder, "memory_card_a1.bin", error);
+        const auto kept = dreamcast::save_backups(folder);
+        check(saved && kept.size() == 2 && read(kept.front().file) == image("complete image") &&
+              read(stale / "unrelated") == "leave this alone",
+              "snapshot publication does not reuse an old staging path");
+    }
+
+    {
+        const auto folder = dir / "invalid-sequence";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        const auto invalid = history / "09223372036854775807-1000000.bak";
+        fs::create_directories(history);
+        write(invalid, image("misnamed snapshot"));
+        write(folder / "memory_card_a1.bin", "new save");
+        const bool saved = dreamcast::backup_save(folder, "memory_card_a1.bin", error);
+        const auto kept = dreamcast::save_backups(folder);
+        check(saved && kept.size() == 1 && read(kept.front().file) == image("new save") &&
+              read(invalid) == image("misnamed snapshot"),
+              "an invalid snapshot sequence cannot exhaust valid snapshot names");
+        check(!dreamcast::request_save_restore(folder, invalid, error),
+              "a malformed snapshot filename cannot be restored");
+    }
+
     // A restore of the oldest kept: at the next start, the present save kept first.
     check(dreamcast::request_save_restore(dir, list[4].file, error) && fs::exists(dir / "restore-save.txt"), "a restore asked for");
 #if defined(_WIN32)
@@ -316,7 +366,8 @@ int main() {
         std::locale::global(previous_locale);
         check(backed_up == 16, "all concurrent snapshot requests succeed");
         const auto kept = dreamcast::save_backups(folder);
-        check(kept.size() == 5, "concurrent snapshots preserve the retention limit under a grouped-numeral locale");
+        check(kept.size() == 1 && kept.front().file.stem().native().size() == 27,
+              "concurrent snapshots of one state use one fixed-width name under a grouped-numeral locale");
         for (const auto& snapshot : kept)
             check(read(snapshot.file) == image("parallel image"), "concurrent snapshot contains a whole save");
     }

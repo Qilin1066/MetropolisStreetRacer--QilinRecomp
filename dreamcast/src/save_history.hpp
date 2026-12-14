@@ -24,7 +24,8 @@ struct SaveBackup {
 };
 
 // A flushed copy of `folder`/`name` into the history (nothing if the save
-// doesn't exist yet), the oldest beyond five removed. False, with `error`
+// doesn't exist yet or matches the latest snapshot), the oldest beyond five
+// removed. False, with `error`
 // saying why, if the copy couldn't be made.
 bool backup_save(const std::filesystem::path& folder, const std::string& name, std::string& error);
 // Every copy, the newest first.
