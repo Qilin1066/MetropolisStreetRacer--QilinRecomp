@@ -297,9 +297,9 @@ void start() {
         g_scene_picture = picture;
     }
     if (const auto shots = qilin::env_utf8("QILIN_SHOT"); !shots.empty() && !frame_tools::parse_captures(shots, g_shots))
-        rt::fatal("QILIN_SHOT: use folder[,every[,first-last]] or folder,@picture[,picture...]");
+        rt::fatal("QILIN_SHOT: use folder[,every[,first-last]] or folder,@picture[,picture...]; exact picture numbers start at 1");
     if (const auto dumps = qilin::env_utf8("QILIN_DUMP"); !dumps.empty() && !frame_tools::parse_dumps(dumps, g_dumps))
-        rt::fatal("QILIN_DUMP: use folder,picture[,picture...]");
+        rt::fatal("QILIN_DUMP: use folder,picture[,picture...]; picture numbers start at 1");
     prepare_capture_folder(g_shots, "QILIN_SHOT");
     prepare_capture_folder(g_dumps, "QILIN_DUMP");
     g_data = qilin::host::user_folder();
