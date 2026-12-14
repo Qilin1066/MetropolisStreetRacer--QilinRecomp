@@ -2438,7 +2438,7 @@ struct Renderer::Impl {
         // free_retired would otherwise free them a second time.)
         for (Texture& t : retired) t.sets.clear();
         white.sets.clear();
-        for (auto& pool : set_pools) pool.live = 0;
+        for (auto& sets : set_pools) sets.live = 0;
         trim_set_pools();
         if (!set_pools.empty()) check(vkResetDescriptorPool(gpu.device, set_pools.front().handle, 0), "vkResetDescriptorPool");
         anisotropy = a;
@@ -2510,7 +2510,7 @@ struct Renderer::Impl {
         white.image.destroy(gpu);
         for (auto& [k, p] : pipelines) vkDestroyPipeline(gpu.device, p, nullptr);
         for (auto& [k, s] : samplers) vkDestroySampler(gpu.device, s, nullptr);
-        for (const auto& pool : set_pools) vkDestroyDescriptorPool(gpu.device, pool.handle, nullptr);
+        for (const auto& sets : set_pools) vkDestroyDescriptorPool(gpu.device, sets.handle, nullptr);
         vkDestroyShaderModule(gpu.device, vert, nullptr);
         vkDestroyShaderModule(gpu.device, frag, nullptr);
         vkDestroyShaderModule(gpu.device, frag_punch, nullptr);
