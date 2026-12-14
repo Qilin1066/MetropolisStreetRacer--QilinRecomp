@@ -8,6 +8,11 @@
 #include "aspect.hpp"
 
 #include <algorithm>
+#include <new>
+#include <functional>
+#include <compare>
+#include <string_view>
+#include <charconv>
 #include <bit>
 #include <cmath>
 #include <condition_variable>
@@ -216,13 +221,25 @@ VkBlendFactor blend_factor(uint32_t f, bool source) {
     }
 }
 
+struct PackKey {
+    uint32_t width = 0, height = 0;
+    uint64_t hash = 0;
+    auto operator<=>(const PackKey&) const = default;
+};
+
+struct PackKeyHash {
+    size_t operator()(const PackKey& key) const {
+        return std::hash<uint64_t>{}(key.hash ^ (uint64_t{key.width} << 32) ^ key.height);
+    }
+};
+
 struct Texture {
     Image image;
     uint64_t generation = 0;
     uint64_t palette_hash = 0;
     uint32_t bytes = 0;
     uint64_t used = 0;  // the frame it was last checked in
-    uint64_t pack = 0;  // the hash it has a texture pack's replacement for (0: none)
+    PackKey pack;  // the original texture's identity (zero dimensions: no replacement)
     bool pack_retry = false;  // accepted later when the decoder queue has room
     struct Set {
         uint32_t bits;  // the sampler's
@@ -256,14 +273,29 @@ std::string pack_name(uint32_t width, uint32_t height, uint64_t hash) {
     return name;
 }
 
-bool pack_hash(const std::string& name, uint64_t& hash) {
-    unsigned w = 0, h = 0;
-    char hex[17] = {}, rest[8] = {};
-    if (std::sscanf(name.c_str(), "%5ux%5u_%16[0-9a-fA-F]%7s", &w, &h, hex, rest) != 4 || std::strlen(hex) != 16) return false;
-    const std::string ext = rest;
-    if (ext != ".png" && ext != ".PNG") return false;
-    hash = std::strtoull(hex, nullptr, 16);
+static bool parse_pack_name(const std::string& name, uint32_t& width, uint32_t& height, uint64_t& hash) {
+    const auto x = name.find('x'), underscore = name.find('_');
+    if (x == 0 || x > 5 || underscore <= x + 1 || underscore > x + 6 ||
+        name.size() - underscore != 21 || (!name.ends_with(".png") && !name.ends_with(".PNG")))
+        return false;
+    const auto parse = [](std::string_view text, auto& value, int base) {
+        const auto end = text.data() + text.size();
+        const auto result = std::from_chars(text.data(), end, value, base);
+        return result.ec == std::errc{} && result.ptr == end;
+    };
+    const std::string_view text = name;
+    uint32_t w = 0, h = 0;
+    uint64_t key = 0;
+    if (!parse(text.substr(0, x), w, 10) || !parse(text.substr(x + 1, underscore - x - 1), h, 10) ||
+        !parse(text.substr(underscore + 1, 16), key, 16) || !w || !h)
+        return false;
+    width = w, height = h, hash = key;
     return true;
+}
+
+bool pack_hash(const std::string& name, uint64_t& hash) {
+    uint32_t width, height;
+    return parse_pack_name(name, width, height, hash);
 }
 
 namespace {
@@ -309,13 +341,20 @@ void lower_this_thread() {
 
 // The levels below a replacement's largest, each the average of 2x2 of the
 // one above (a side of 1 stays 1), after it in `px`.
-void mip_chain(std::vector<uint32_t>& px, uint32_t width, uint32_t height, uint32_t levels) {
+bool mip_chain(std::vector<uint32_t>& px, uint32_t width, uint32_t height, uint32_t levels) {
+    size_t total = size_t{width} * height;
+    for (uint32_t l = 1; l < levels; ++l)
+        total += size_t{std::max(width >> l, 1u)} * std::max(height >> l, 1u);
+    try {
+        px.resize(total);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
     size_t from = 0;
     for (uint32_t l = 1; l < levels; ++l) {
         const uint32_t w = std::max(width >> (l - 1), 1u), h = std::max(height >> (l - 1), 1u);
         const uint32_t nw = std::max(w / 2, 1u), nh = std::max(h / 2, 1u);
-        const size_t to = px.size();
-        px.resize(to + size_t{nw} * nh);
+        const size_t to = from + size_t{w} * h;
         for (uint32_t y = 0; y < nh; ++y)
             for (uint32_t x = 0; x < nw; ++x) {
                 uint32_t sum[4] = {};
@@ -330,6 +369,7 @@ void mip_chain(std::vector<uint32_t>& px, uint32_t width, uint32_t height, uint3
             }
         from = to;
     }
+    return true;
 }
 
 // A texture pack's replacement, ready to upload: every level, from the largest.
@@ -359,11 +399,11 @@ public:
     PackLoader& operator=(const PackLoader&) = delete;
 
     // `mipmapped`: the original is, so the replacement is where its sides halve to 1x1.
-    bool request(uint64_t hash, const std::filesystem::path& file, bool mipmapped) {
+    bool request(const PackKey& key, const std::filesystem::path& file, bool mipmapped) {
         {
             const std::lock_guard lock(m_);
             if (queue_.size() + done_.size() + busy_ >= 3) return false;
-            queue_.push_back({epoch_, hash, file, mipmapped});
+            queue_.push_back({epoch_, key, file, mipmapped});
         }
         work_.notify_one();
         return true;
@@ -379,10 +419,10 @@ public:
         idle_.notify_all();
     }
     // What has been read for `epoch`, moved into `out`.
-    void take(uint64_t epoch, std::vector<std::pair<uint64_t, PackImage>>& out) {
+    void take(uint64_t epoch, std::vector<std::pair<PackKey, PackImage>>& out) {
         std::lock_guard<std::mutex> lock(m_);
-        for (auto& [e, hash, image] : done_)
-            if (e == epoch) out.emplace_back(hash, std::move(image));
+        for (auto& [e, key, image] : done_)
+            if (e == epoch) out.emplace_back(key, std::move(image));
         done_.clear();
     }
     // Until everything asked for has been read.
@@ -393,7 +433,8 @@ public:
 
 private:
     struct Job {
-        uint64_t epoch, hash;
+        uint64_t epoch;
+        PackKey key;
         std::filesystem::path file;
         bool mipmapped;
     };
@@ -414,13 +455,13 @@ private:
             if (loaded) {
                 const bool halves = !(image.width & (image.width - 1)) && !(image.height & (image.height - 1));
                 image.levels = job.mipmapped && halves ? uint32_t(std::bit_width(std::max(image.width, image.height))) : 1u;
-                mip_chain(image.pixels, image.width, image.height, image.levels);
+                if (!mip_chain(image.pixels, image.width, image.height, image.levels)) image.levels = 1;
             } else {
                 std::fprintf(stderr, "texture pack: cannot read %s: %s\n", qilin::utf8_path(job.file).c_str(), error.c_str());
             }
             {
                 std::lock_guard<std::mutex> lock(m_);
-                if (loaded && job.epoch == epoch_) done_.emplace_back(job.epoch, job.hash, std::move(image));
+                if (loaded && job.epoch == epoch_) done_.emplace_back(job.epoch, job.key, std::move(image));
                 busy_ = false;
             }
             idle_.notify_all();
@@ -430,7 +471,7 @@ private:
     std::mutex m_;
     std::condition_variable work_, idle_;
     std::deque<Job> queue_;
-    std::vector<std::tuple<uint64_t, uint64_t, PackImage>> done_;
+    std::vector<std::tuple<uint64_t, PackKey, PackImage>> done_;
     bool stop_ = false, busy_ = false;
     const uint32_t max_dimension_;
     uint64_t epoch_;
@@ -560,7 +601,7 @@ struct Renderer::Impl {
     // replacement took the place of, freed once the GPU's work is done.
     std::filesystem::path pack_load, pack_dump;
     bool pack_dump_enabled = false;
-    std::unordered_map<uint64_t, std::filesystem::path> pack_files;
+    std::unordered_map<PackKey, std::filesystem::path, PackKeyHash> pack_files;
     std::set<uint64_t> dumped;
     std::vector<Texture> retired;
     // The replacements read so far (the loader's), up to kPackCache bytes,
@@ -568,10 +609,10 @@ struct Renderer::Impl {
     // the packs' epoch, which a change of them moves on.
     static constexpr size_t kPackCache = size_t{256} << 20;
     std::unique_ptr<PackLoader> loader;
-    std::unordered_map<uint64_t, PackImage> pack_ready;
-    std::deque<uint64_t> pack_order;
+    std::unordered_map<PackKey, PackImage, PackKeyHash> pack_ready;
+    std::deque<PackKey> pack_order;
     size_t pack_bytes = 0;
-    std::set<uint64_t> pack_requested;
+    std::set<PackKey> pack_requested;
     uint64_t pack_epoch = 0;
     uint64_t frame = 0;
     Stats stats{};
@@ -1286,10 +1327,10 @@ struct Renderer::Impl {
         vkCmdPipelineBarrier2(cmd, &dependency);
     }
 
-    void request_pack(Texture& texture, uint64_t hash, const std::filesystem::path& file, bool mipmapped) {
+    void request_pack(Texture& texture, const PackKey& key, const std::filesystem::path& file, bool mipmapped) {
         if (!loader) loader = std::make_unique<PackLoader>(std::min(4096u, gpu.properties.limits.maxImageDimension2D), pack_epoch);
-        texture.pack_retry = !pack_requested.contains(hash) && !loader->request(hash, file, mipmapped);
-        if (!texture.pack_retry) pack_requested.insert(hash);
+        texture.pack_retry = !pack_requested.contains(key) && !loader->request(key, file, mipmapped);
+        if (!texture.pack_retry) pack_requested.insert(key);
     }
 
     // The texture a polygon names, decoded again if video memory or its
@@ -1331,7 +1372,7 @@ struct Renderer::Impl {
         const PackImage* replacement = nullptr;
         std::filesystem::path dump_file;
         uint64_t hash = 0;
-        t.pack = 0;
+        t.pack = {};
         t.pack_retry = false;
         if (!pack_files.empty() || pack_dump_enabled) {  // hashed only when there's something to match or dump
             const uint32_t shape[] = {tcw >> 21, tsp & 0x3Fu, p.stride, uint32_t(palette_hash), uint32_t(palette_hash >> 32)};
@@ -1344,13 +1385,14 @@ struct Renderer::Impl {
                     dump_file.clear();
                 }
             }
-            if (const auto it = pack_files.find(hash); it != pack_files.end()) {
-                t.pack = hash;
-                if (const auto ready = pack_ready.find(hash); ready != pack_ready.end()) {
+            const PackKey pack{p.width, p.height, hash};
+            if (const auto it = pack_files.find(pack); it != pack_files.end()) {
+                t.pack = pack;
+                if (const auto ready = pack_ready.find(pack); ready != pack_ready.end()) {
                     replacement = &ready->second;
                     ++stats.replaced;
-                } else if (!pack_requested.contains(hash)) {
-                    request_pack(t, hash, it->second, levels > 1);
+                } else if (!pack_requested.contains(pack)) {
+                    request_pack(t, pack, it->second, levels > 1);
                 }
             }
         }
@@ -1441,10 +1483,11 @@ struct Renderer::Impl {
             for (auto it = std::filesystem::recursive_directory_iterator(load, std::filesystem::directory_options::skip_permission_denied, ec);
                  !ec && it != std::filesystem::recursive_directory_iterator();
                  it.increment(ec)) {
-                uint64_t hash = 0;
+                PackKey key;
                 std::error_code entry_error;
-                if (!it->is_regular_file(entry_error) || !pack_hash(qilin::utf8_path(it->path().filename()), hash)) continue;
-                const auto [at, added] = pack_files.emplace(hash, it->path());
+                if (!it->is_regular_file(entry_error) ||
+                    !parse_pack_name(qilin::utf8_path(it->path().filename()), key.width, key.height, key.hash)) continue;
+                const auto [at, added] = pack_files.emplace(key, it->path());
                 if (!added) {
                     if (it->path() < at->second) at->second = it->path();
                     std::fprintf(stderr, "texture pack: duplicate replacement, using %s\n", qilin::utf8_path(at->second).c_str());
@@ -1460,17 +1503,17 @@ struct Renderer::Impl {
     // waiting for them decoded again when next drawn.
     void collect_pack_images() {
         if (!loader) return;
-        std::vector<std::pair<uint64_t, PackImage>> got;
+        std::vector<std::pair<PackKey, PackImage>> got;
         loader->take(pack_epoch, got);
-        for (auto& [hash, image] : got) {
+        for (auto& [key, image] : got) {
             pack_bytes += image.pixels.size() * sizeof(uint32_t);
-            pack_order.push_back(hash);
-            pack_ready[hash] = std::move(image);
+            pack_order.push_back(key);
+            pack_ready[key] = std::move(image);
             for (auto& [k, t] : textures)
-                if (t.pack == hash) t.generation = ~uint64_t{0};
+                if (t.pack == key) t.generation = ~uint64_t{0};
         }
         while (pack_bytes > kPackCache && pack_order.size() > 1) {
-            const uint64_t oldest = pack_order.front();
+            const PackKey oldest = pack_order.front();
             pack_order.pop_front();
             pack_bytes -= pack_ready[oldest].pixels.size() * sizeof(uint32_t);
             pack_ready.erase(oldest);
