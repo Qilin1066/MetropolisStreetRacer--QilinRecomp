@@ -125,7 +125,7 @@ public:
     }
     std::vector<DriveTrack> tracks() const override {
         std::vector<DriveTrack> t;
-        for (const qilin::GdTrack& g : disc_.tracks) t.push_back({g.number, g.data, g.high_density, g.index1(), g.end() - g.index1()});
+        for (const qilin::GdTrack& g : disc_.tracks) t.push_back({g.number, g.data, g.high_density, g.index1(), g.end_with_postgap() - g.index1()});
         return t;
     }
     const qilin::GdRom* image() const override { return &disc_; }

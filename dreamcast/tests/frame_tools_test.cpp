@@ -98,11 +98,11 @@ int main() {
           captures.includes(1) && captures.includes(7) && captures.includes(10) && !captures.includes(8),
           "exact captures accept unsorted, repeated picture numbers");
     for (auto value : {"", ",1", "frames,", "frames,0", "frames,-1", "frames,1,", "frames,1,2-", "frames,1,8-4",
-                       "frames,1,1-2junk", "frames,@", "frames,@1,", "frames,@18446744073709551616"})
+                       "frames,1,1-2junk", "frames,@", "frames,@0", "frames,@1,0", "frames,@1,", "frames,@18446744073709551616"})
         check(!parse_captures(value, captures) && captures.includes(7), "reject invalid capture without changing the schedule");
-    check(parse_dumps("memory,0,20,0", captures) && captures.includes(0) && captures.includes(20) &&
-          !captures.includes(1) && captures.exact.size() == 2, "dump frames are unique exact matches");
-    for (auto value : {"memory", "memory,", ",1", "memory,1,foo", "memory,1,,2", "memory,1foo", "memory,-1"})
+    check(parse_dumps("memory,1,20,1", captures) && captures.includes(1) && captures.includes(20) &&
+          !captures.includes(0) && captures.exact.size() == 2, "dump frames are unique exact matches");
+    for (auto value : {"memory", "memory,", ",1", "memory,1,foo", "memory,1,,2", "memory,1foo", "memory,-1", "memory,0", "memory,1,0"})
         check(!parse_dumps(value, captures) && captures.includes(20), "reject malformed memory dump schedule");
     const std::array<uint8_t, 8> rgba{4, 5, 6, 7, 8, 9, 10, 11};
     std::vector<uint8_t> rgb;

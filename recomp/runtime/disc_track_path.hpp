@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <optional>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -107,39 +108,116 @@ inline std::expected<std::filesystem::path, std::string> resolve_disc_track_refe
 }
 
 
+struct GdiTrackFields {
+    std::string_view number, start, type, sector_size, name, offset;
+};
+
+inline std::expected<GdiTrackFields, std::string> parse_gdi_track(std::string_view line) {
+    constexpr std::string_view whitespace = " \t\r\n\f\v";
+    GdiTrackFields fields;
+    for (auto* field : {&fields.number, &fields.start, &fields.type, &fields.sector_size}) {
+        line.remove_prefix(std::min(line.find_first_not_of(whitespace), line.size()));
+        const auto end = line.find_first_of(whitespace);
+        if (line.empty() || end == std::string_view::npos)
+            return std::unexpected("a track line needs a number, sector, type, sector size, file and offset");
+        *field = line.substr(0, end);
+        line.remove_prefix(end);
+    }
+    line.remove_prefix(std::min(line.find_first_not_of(whitespace), line.size()));
+    if (line.empty()) return std::unexpected("a track line needs a file name and offset");
+    line = line.substr(0, line.find_last_not_of(whitespace) + 1);
+    const auto separator = line.find_last_of(" \t");
+    if (separator == std::string_view::npos) return std::unexpected("a track line needs a file name and offset");
+    fields.offset = line.substr(separator + 1);
+    fields.name = line.substr(0, separator);
+    const auto first = fields.name.find_first_not_of(whitespace);
+    if (first == std::string_view::npos) return std::unexpected("malformed track file name");
+    fields.name = fields.name.substr(first, fields.name.find_last_not_of(whitespace) - first + 1);
+    if (fields.name.size() >= 2 && fields.name.front() == '"' && fields.name.back() == '"') {
+        fields.name.remove_prefix(1);
+        fields.name.remove_suffix(1);
+    }
+    if (fields.name.empty() || fields.name.find('"') != std::string_view::npos ||
+        fields.name.find('\0') != std::string_view::npos)
+        return std::unexpected("malformed track file name");
+    return fields;
+}
+
 struct CueIndex {
     uint32_t number, sector;
 };
 
-inline std::expected<CueIndex, std::string> parse_cue_index(std::string_view fields) {
-    const auto read_number = [](std::string_view field, uint32_t& out) {
-        if (field.empty()) return false;
-        const auto [end, ec] = std::from_chars(field.data(), field.data() + field.size(), out);
-        return ec == std::errc{} && end == field.data() + field.size();
+inline bool parse_disc_number(std::string_view field, uint32_t& out) {
+    if (field.empty()) return false;
+    const auto [end, ec] = std::from_chars(field.data(), field.data() + field.size(), out);
+    return ec == std::errc{} && end == field.data() + field.size();
+}
+
+struct ChdGdTrackFields {
+    uint32_t number = 0, frames = 0, pad = 0, pregap = 0, postgap = 0;
+    std::string_view type, pregap_type;
+};
+
+inline std::optional<ChdGdTrackFields> parse_chd_gd_track(std::string_view text) {
+    constexpr std::string_view whitespace = " \t\r\n\f\v";
+    // The metadata length may include the string terminator.
+    if (text.ends_with('\0')) text.remove_suffix(1);
+    if (text.find('\0') != std::string_view::npos) return std::nullopt;
+
+    const auto field = [&](std::string_view key) -> std::string_view {
+        if (!text.starts_with(key)) return {};
+        text.remove_prefix(key.size());
+        const auto value = text.substr(0, text.find_first_of(whitespace));
+        text.remove_prefix(value.size());
+        text.remove_prefix(std::min(text.find_first_not_of(whitespace), text.size()));
+        return value;
     };
-    fields.remove_prefix(std::min(fields.find_first_not_of(" \t"), fields.size()));
-    const auto split = fields.find_first_of(" \t");
-    uint32_t number = 0;
-    if (split == std::string_view::npos || !read_number(fields.substr(0, split), number) || number > 99)
-        return std::unexpected("invalid CUE INDEX number");
-    fields.remove_prefix(split);
+    const auto type_field = [&](std::string_view key, std::string_view& value) {
+        value = field(key);
+        return !value.empty() && value.size() <= 31;
+    };
+    ChdGdTrackFields fields;
+    std::string_view subtype;
+    if (!parse_disc_number(field("TRACK:"), fields.number) ||
+        !type_field("TYPE:", fields.type) ||
+        !type_field("SUBTYPE:", subtype) ||
+        !parse_disc_number(field("FRAMES:"), fields.frames) ||
+        !parse_disc_number(field("PAD:"), fields.pad) ||
+        !parse_disc_number(field("PREGAP:"), fields.pregap) ||
+        !type_field("PGTYPE:", fields.pregap_type) ||
+        !type_field("PGSUB:", subtype) ||
+        !parse_disc_number(field("POSTGAP:"), fields.postgap) || !text.empty())
+        return std::nullopt;
+    return fields;
+}
+
+inline std::optional<uint32_t> parse_cue_time(std::string_view fields) {
     fields.remove_prefix(std::min(fields.find_first_not_of(" \t"), fields.size()));
     const auto end_time = fields.find_first_of(" \t");
-    const bool extra = end_time != std::string_view::npos &&
-                       fields.find_first_not_of(" \t", end_time) != std::string_view::npos;
+    if (end_time != std::string_view::npos && fields.find_first_not_of(" \t", end_time) != std::string_view::npos)
+        return std::nullopt;
     fields = fields.substr(0, end_time);
-    const auto bad_time = [] { return std::unexpected("invalid CUE INDEX time (expected MM:SS:FF)"); };
-    if (extra) return bad_time();
     uint32_t parts[3]{};
     for (size_t i = 0; i < 3; ++i) {
         const size_t separator = i == 2 ? fields.size() : fields.find(':');
-        if (separator == std::string_view::npos || !read_number(fields.substr(0, separator), parts[i]))
-            return bad_time();
+        if (separator == std::string_view::npos || !parse_disc_number(fields.substr(0, separator), parts[i]))
+            return std::nullopt;
         fields.remove_prefix(std::min(separator + 1, fields.size()));
     }
     const uint64_t sector = (uint64_t{parts[0]} * 60 + parts[1]) * 75 + parts[2];
-    if (parts[1] >= 60 || parts[2] >= 75 || sector > std::numeric_limits<uint32_t>::max()) return bad_time();
-    return CueIndex{number, static_cast<uint32_t>(sector)};
+    if (parts[1] >= 60 || parts[2] >= 75 || sector > std::numeric_limits<uint32_t>::max()) return std::nullopt;
+    return static_cast<uint32_t>(sector);
+}
+
+inline std::expected<CueIndex, std::string> parse_cue_index(std::string_view fields) {
+    fields.remove_prefix(std::min(fields.find_first_not_of(" \t"), fields.size()));
+    const auto split = fields.find_first_of(" \t");
+    uint32_t number = 0;
+    if (split == std::string_view::npos || !parse_disc_number(fields.substr(0, split), number) || number > 99)
+        return std::unexpected("invalid CUE INDEX number");
+    const auto sector = parse_cue_time(fields.substr(split));
+    if (!sector) return std::unexpected("invalid CUE INDEX time (expected MM:SS:FF)");
+    return CueIndex{number, *sector};
 }
 
 } // namespace qilin

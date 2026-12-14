@@ -11,10 +11,12 @@ permissions:
 # tools/player-kit/game-info.sh): the project's own checks (ci_checks) and
 # whether the sanitizer jobs run (CI_SANITIZE, CI_TSAN).
 
-# New runs supersede older automatic runs for the same ref. Tag and manual runs each have their own group.
+# A newer run replaces older work for the same branch or pull request.
+# Release tags and manually dispatched runs each keep their own group.
+# Push and pull request runs use separate groups.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && github.run_id || 'latest' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
 
 jobs:
   # What tools/game.conf turns on.

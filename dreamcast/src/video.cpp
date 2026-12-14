@@ -242,6 +242,14 @@ void miss_screen_shots(const char* reason) {
     g_screen_shots.pictures.clear();
 }
 
+bool report_incomplete_captures(const frame_tools::Captures& captures, const char* option) {
+    const auto next = std::upper_bound(captures.exact.begin(), captures.exact.end(), g_pictures);
+    if (next == captures.exact.end()) return false;
+    rt::log("%s: %llu requested captures were not written (first missing picture %llu)", option,
+            static_cast<unsigned long long>(captures.exact.end() - next), static_cast<unsigned long long>(*next));
+    return true;
+}
+
 [[noreturn]] void quit() {
     const bool saved = finish_saves();
     if (!saved) rt::log("saves: quitting with unwritten save data");
@@ -251,7 +259,13 @@ void miss_screen_shots(const char* reason) {
     if (std::this_thread::get_id() == g_thread) {
         if (g_menu) g_menu->finish_pending_capture();
         miss_screen_shots("the run ended before presentation");
-        captures_ok = !g_screen_shot_failed;
+        const bool shots_missing = report_incomplete_captures(g_shots, "QILIN_SHOT");
+        const bool dumps_missing = report_incomplete_captures(g_dumps, "QILIN_DUMP");
+        const bool picture_limit_missed = g_picture_limit && g_pictures < g_picture_limit;
+        if (picture_limit_missed)
+            rt::log("QILIN_PICTURES: the run ended at picture %llu before reaching %llu",
+                    static_cast<unsigned long long>(g_pictures), static_cast<unsigned long long>(g_picture_limit));
+        captures_ok = !g_screen_shot_failed && !shots_missing && !dumps_missing && !picture_limit_missed;
     }
     std::fflush(nullptr);
     std::_Exit(saved && captures_ok ? EXIT_SUCCESS : EXIT_FAILURE);  // guest threads are parked on host threads
@@ -283,9 +297,9 @@ void start() {
         g_scene_picture = picture;
     }
     if (const auto shots = qilin::env_utf8("QILIN_SHOT"); !shots.empty() && !frame_tools::parse_captures(shots, g_shots))
-        rt::fatal("QILIN_SHOT: use folder[,every[,first-last]] or folder,@picture[,picture...]");
+        rt::fatal("QILIN_SHOT: use folder[,every[,first-last]] or folder,@picture[,picture...]; exact picture numbers start at 1");
     if (const auto dumps = qilin::env_utf8("QILIN_DUMP"); !dumps.empty() && !frame_tools::parse_dumps(dumps, g_dumps))
-        rt::fatal("QILIN_DUMP: use folder,picture[,picture...]");
+        rt::fatal("QILIN_DUMP: use folder,picture[,picture...]; picture numbers start at 1");
     prepare_capture_folder(g_shots, "QILIN_SHOT");
     prepare_capture_folder(g_dumps, "QILIN_DUMP");
     g_data = qilin::host::user_folder();
@@ -317,8 +331,10 @@ void start() {
     o.fullscreen = g_settings.fullscreen;
     o.monitor = g_settings.monitor;
     o.picture = picture_of(g_settings);
+    o.wait_for_right_stick_release = false;
     qilin::host::Gpu::prefer(g_settings.gpu);
     g_display = std::make_unique<qilin::host::Display>(o);
+    g_display->set_stick_deadzone(g_settings.stick_deadzone);
     g_target_width = o.width, g_target_height = o.height;
     const char* screen_too = std::getenv("QILIN_SHOT_SCREEN");
     g_shot_screen = o.headless && !g_shots.folder.empty() && screen_too && *screen_too && *screen_too != '0';
@@ -526,6 +542,7 @@ void run_menu() {
             g_display->present_again();
         if (!g_settings.vsync) SDL_Delay(8);  // without vsync the menu needn't spin
     }
+    g_display->set_stick_deadzone(g_settings.stick_deadzone);
     g_display->wait_for_gameplay_release();
     g_menu->set_parked(false);
     pause_guest_time(false);

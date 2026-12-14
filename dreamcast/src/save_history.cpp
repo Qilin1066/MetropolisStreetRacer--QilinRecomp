@@ -12,6 +12,7 @@
 #include <exception>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -448,6 +449,20 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
         }
     }
     std::sort(out.begin(), out.end(), [](const SaveBackup& a, const SaveBackup& b) { return a.file.filename() > b.file.filename(); });
+    // Separate choices that have the same local time, including unknown dates.
+    struct Position {
+        size_t total = 0;
+        size_t newest_first = 0;
+    };
+    std::map<std::string, Position> labels;
+    for (const auto& backup : out) ++labels[backup.label].total;
+    for (auto& backup : out) {
+        auto& position = labels.at(backup.label);
+        if (position.total > 1) {
+            backup.label += " (" + std::to_string(++position.newest_first) + " of " +
+                            std::to_string(position.total) + ")";
+        }
+    }
     return out;
 }
 
@@ -546,12 +561,22 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
         return true;
     };
     const auto finish = [&] {
+        // Older builds could leave a second request beside the one in progress.
+        // Remove it first so a restart cannot apply it after the current restore.
+        const auto queued = folder / kRequest;
+        const auto status = fs::symlink_status(queued, ec);
+        if (status.type() != fs::file_type::not_found) {
+            if (ec) return fail(error, "the save was restored, but the older request couldn't be inspected", ec);
+            if (!fs::is_regular_file(status)) return fail(error, "the save was restored, but the older request isn't a regular file");
+            fs::remove(queued, ec);
+            if (ec) return fail(error, "the save was restored, but the older request couldn't be removed", ec);
+        }
         fs::remove(request, ec);
         if (ec) return fail(error, "the save was restored, but the request couldn't be removed", ec);
         qilin::rt::log("saves: %s restored from %s", name.c_str(), relative.c_str());
         if (!clear_restore_stage(folder, error)) return false;
         if (fs::is_directory(backup.parent_path(), ec) && !retain_backups(folder, backup.parent_path(), error))
-            return false;
+            qilin::rt::log("saves: %s", error.c_str());
         error.clear();
         return true;
     };

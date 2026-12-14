@@ -22,11 +22,11 @@ bool range(std::string_view text, uint64_t& first, uint64_t& last) {
     return number(begin, first) && number(text, last) && first <= last;
 }
 
-bool list(std::string_view text, std::vector<uint64_t>& out) {
+bool picture_list(std::string_view text, std::vector<uint64_t>& out) {
     for (;;) {
         const bool more = text.find(',') != text.npos;
         uint64_t picture = 0;
-        if (!number(split(text, ','), picture)) return false;
+        if (!number(split(text, ','), picture) || picture == 0) return false;
         out.push_back(picture);
         if (!more) break;
     }
@@ -155,7 +155,7 @@ bool parse_captures(std::string_view text, Captures& out) {
     if (parsed.folder.empty()) return false;
     if (has_options) {
         if (text.starts_with('@')) {
-            if (!list(text.substr(1), parsed.exact)) return false;
+            if (!picture_list(text.substr(1), parsed.exact)) return false;
         } else {
             const bool has_range = text.find(',') != text.npos;
             if (!number(split(text, ','), parsed.every) || parsed.every == 0) return false;
@@ -170,7 +170,7 @@ bool parse_dumps(std::string_view text, Captures& out) {
     if (text.find(',') == text.npos) return false;
     Captures parsed;
     parsed.folder = split(text, ',');
-    if (parsed.folder.empty() || !list(text, parsed.exact)) return false;
+    if (parsed.folder.empty() || !picture_list(text, parsed.exact)) return false;
     out = std::move(parsed);
     return true;
 }

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <span>
 #include <string>
 #include <system_error>
@@ -15,6 +16,7 @@
 #include "maple.hpp"
 #include "memory.hpp"
 #include "pvr.hpp"
+#include "save_history.hpp"
 #include "qilin/host/paths.hpp"
 #include "system.hpp"
 #include "video.hpp"
@@ -28,6 +30,7 @@ uint32_t dma_status = 0, interrupt = 0;
 uint32_t table = kDmaTable, trigger = 0, enabled = 1, system_control = 0, native_words = 1;
 fs::path data_folder;
 uint32_t controller_instance = 123;
+bool second_controller = false;
 
 bool expect(bool condition, const char* what) {
     if (!condition) std::fprintf(stderr, "maple_test: %s\n", what);
@@ -80,8 +83,8 @@ void raise_event(unsigned event) { interrupt = event; }
 namespace dreamcast::video {
 maple::Controls controls(unsigned port) {
     maple::Controls state;
-    state.connected = port == 0;
-    state.controller_instance = state.connected ? controller_instance : 0;
+    state.connected = port == 0 || (port == 1 && second_controller);
+    state.controller_instance = state.connected ? controller_instance + port : 0;
     return state;
 }
 }  // namespace dreamcast::video
@@ -102,11 +105,11 @@ int main() {
     if (!expect(memory.ok(), "guest RAM is available")) return 1;
     rt::g_mem = memory.base();
 
-    const auto send = [](uint32_t unit, uint32_t command, std::span<const uint32_t> data = {}) {
+    const auto send = [](uint32_t unit, uint32_t command, std::span<const uint32_t> data = {}, uint32_t port = 0) {
         dma_status = 1;
         interrupt = 0;
         const uint32_t words = static_cast<uint32_t>(data.size());
-        rt::st32(kDmaTable, 0x80000000u | words);
+        rt::st32(kDmaTable, 0x80000000u | port << 16 | words);
         rt::st32(kDmaTable + 4, kReply & 0x1FFFFFFFu);
         rt::st32(kDmaTable + 8, words << 24 | unit << 8 | command);
         uint32_t address = kDmaTable + 12;
@@ -155,11 +158,30 @@ int main() {
     bitmap.back() = 0xA5A55A5Au;
     passed &= expect(send(0x01u, 12, bitmap) == 0x00010007u, "VMU LCD acknowledges a complete bitmap");
     passed &= expect(send(0x01u, 12, std::span(bitmap).first(49)) == 0x000100FCu, "VMU LCD requests a retry for a short bitmap");
+    const auto request_without_stop = [&](uint32_t command, std::span<const uint32_t> request, uint32_t expected) {
+        try {
+            return send(0x01u, command, request) == expected && dma_status == 0 && interrupt == 12;
+        } catch (const rt::Stop&) {
+            return false;
+        }
+    };
+    const uint32_t unknown_vmu_function[] = {0x00010000u, 0};
+    passed &= expect(request_without_stop(11, unknown_vmu_function, 0x000100FEu),
+                     "unsupported VMU functions reply without stopping the guest");
+    passed &= expect(request_without_stop(12, {}, 0x000100FCu) &&
+                     request_without_stop(14, std::span(query_clock).first(1), 0x000100FCu),
+                     "incomplete VMU requests ask for a retry");
     constexpr uint32_t storage = 0x02000000u;
+    const uint32_t invalid_partition[] = {storage, 1};
+    passed &= expect(send(0x01u, 11, invalid_partition) == 0x000100FCu &&
+                     !fs::exists(data_folder / "memory_card_a1.bin"),
+                     "VMU discovery, clock, screen, and rejected packets leave card storage untouched");
     const uint32_t media_info[] = {storage, 0};
     passed &= expect(send(0x01u, 10, media_info) == 0x07010008u && rt::ld32(kReply + 4) == storage &&
                          rt::ld32(kReply + 20) == 13u,
                      "a fresh VMU reports the default media layout");
+    passed &= expect(fs::file_size(data_folder / "memory_card_a1.bin") == 256u * 512u,
+                     "the first storage read initializes the card");
     std::array<uint32_t, 34> root_phase{storage, 0xFF000000u};  // block 255, phase 0
     root_phase[2] = root_phase[3] = root_phase[4] = root_phase[5] = 0x55555555u;
     root_phase[18] = 0x000000FFu;
@@ -191,6 +213,33 @@ int main() {
                      send(0x01u, 12, std::span(root_phase).first(33)) == 0x000100FCu &&
                      send(0x01u, 13, read_root) == 0x000100FCu, "malformed VMU storage packets request retry");
     passed &= expect(send(0x01u, 3) == 0x00010007u, "cancel the fixture's partial write");
+    passed &= expect(send(0x01u, 13, other_done) == 0x000100FBu,
+                     "VMU completion without a matching write returns a file error");
+    for (uint32_t part = 0; part < 4; ++part) {
+        other_phase[1] = 0x0A000000u | part << 8;
+        other_phase[2] = 100 + part;
+        passed &= expect(send(0x01u, 12, other_phase) == 0x00010007u, "VMU accepts all phases of a complete block");
+    }
+    passed &= expect(send(0x01u, 13, other_done) == 0x00010007u &&
+                     send(0x01u, 13, other_done) == 0x00010007u,
+                     "a matching VMU completion may be retransmitted");
+    passed &= expect(send(0x01u, 13, early_done) == 0x000100FBu,
+                     "a completed VMU write does not acknowledge a different block");
+    passed &= expect(dreamcast::finish_saves(), "drain the accepted VMU write");
+    {
+        std::ifstream card(data_folder / "memory_card_a1.bin", std::ios::binary);
+        for (uint32_t part = 0; part < 4; ++part) {
+            card.seekg(10 * 512 + part * 128);
+            uint32_t word = 0;
+            card.read(reinterpret_cast<char*>(&word), sizeof word);
+            passed &= expect(bool(card) && word == 100 + part, "VMU completion persists every written phase");
+        }
+    }
+    passed &= expect(send(0x01u, 3) == 0x00010007u && send(0x01u, 13, other_done) == 0x000100FBu,
+                     "VMU reset clears the previous completion");
+    passed &= expect(send(0x01u, 0x7Fu) == 0x000100FDu &&
+                     send(0x01u, 0x7Fu, unknown_vmu_function) == 0x000100FDu,
+                     "unknown VMU commands return the unknown command response");
 
     constexpr uint32_t controller = 0x01000000u;
     const uint32_t get_condition[] = {controller};
@@ -250,6 +299,30 @@ int main() {
     controller_instance = 789;
     passed &= expect(vibration(0, controller_instance) == 0.0f,
                      "vibration sent while using keyboard does not activate a newly joined controller");
+    second_controller = true;
+    send(0x02, 14, start_rumble);
+    send(0x42, 14, start_rumble, 1);
+    const auto reset_bus = [](uint32_t port) {
+        rt::st32(kDmaTable, 0x80000300u | port << 16);
+        interrupt = 0;
+        dma_status = 1;
+        dreamcast::maple::start();
+        return dma_status == 0 && interrupt == 12;
+    };
+    passed &= expect(reset_bus(1) && vibration(0, controller_instance) == 1.0f &&
+                     vibration(1, controller_instance + 1) == 0.0f, "a Maple reset clears rumble only on the selected port");
+    send(0x42, 14, start_rumble, 1);
+    const uint32_t vm_location[] = {storage, 0x10000000u};
+    const auto before_reset = send(0x01, 11, vm_location);
+    const auto original_word = rt::ld32(kReply + 12);
+    std::array<uint32_t, 34> staged_phase{storage, vm_location[1], original_word ^ 0xffffffffu};
+    const auto staged_reply = send(0x01, 12, staged_phase);
+    const bool reset_a = reset_bus(0);
+    passed &= expect(reset_a && vibration(0, controller_instance) == 0.0f &&
+                     vibration(1, controller_instance + 1) == 1.0f, "reset on port A preserves another controller's rumble");
+    passed &= expect(staged_reply == 0x00010007u && send(0x01, 11, vm_location) == before_reset &&
+                     rt::ld32(kReply + 12) == original_word, "reset on port A discards partial VMU writes");
+    second_controller = false;
     dreamcast::pause_guest_time(false);
 
     trigger = 1;

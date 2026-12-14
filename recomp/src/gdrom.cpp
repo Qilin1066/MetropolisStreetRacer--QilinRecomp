@@ -18,6 +18,7 @@
 
 #include "bootfile.hpp"
 #include "disc_track_path.hpp"
+#include "iso9660.hpp"
 #include "path.hpp"
 
 namespace qilin {
@@ -54,10 +55,10 @@ bool cue_metadata(std::string_view keyword) {
 }
 
 template <typename UInt = uint32_t>
-std::expected<UInt, std::string> number(const std::string& s, const std::string& what) {
+std::expected<UInt, std::string> number(std::string_view s, const std::string& what) {
     UInt v = 0;
     const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
-    if (ec != std::errc{} || end != s.data() + s.size()) return fail(what + ": \"" + s + "\" isn't a number in range");
+    if (ec != std::errc{} || end != s.data() + s.size()) return fail(what + ": \"" + std::string(s) + "\" isn't a number in range");
     return v;
 }
 
@@ -103,7 +104,8 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     const std::string where = utf8_path(image);
     GdRom disc;
     bool have_area = false, high_density = false, file_used = true;
-    bool have_index0 = false, have_index1 = false;
+    bool have_index1 = false, have_pregap = false, have_postgap = false;
+    std::optional<CueIndex> last_index;
     std::filesystem::path file;
     const auto missing_index = [&] {
         return !disc.tracks.empty() && !have_index1;
@@ -156,36 +158,74 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             if (auto ok = measure(t); !ok) return std::unexpected(ok.error());
             // Files of an area follow one another on the disc.
             const GdTrack* previous = disc.tracks.empty() ? nullptr : &disc.tracks.back();
-            if (previous && previous->high_density == high_density) t.start = previous->end();
+            if (previous && previous->high_density == high_density) t.start = previous->end_with_postgap();
             else t.start = high_density ? kHighDensityStart : 0;
             if (previous && previous->high_density && !high_density)
                 return fail(where + ": single-density track after the high-density area");
             if (uint64_t(t.start) + t.sectors > kMaxDiscSectors) return fail(where + ": track runs past the disc's end");
             disc.tracks.push_back(std::move(t));
             file_used = true;
-            have_index0 = have_index1 = false;
+            have_index1 = have_pregap = have_postgap = false;
+            last_index.reset();
+            continue;
+        }
+        if (word == "PREGAP") {
+            if (disc.tracks.empty() || !file_used || last_index || have_pregap)
+                return fail(where + ": PREGAP must appear once per track before INDEX");
+            const auto gap = parse_cue_time(std::string_view(line).substr(6));
+            if (!gap || *gap > kMaxDiscSectors) return fail(where + ": invalid CUE PREGAP time (expected MM:SS:FF)");
+            have_pregap = true;
+            auto& track = disc.tracks.back();
+            const auto count = disc.tracks.size();
+            if (count > 1) {
+                const auto& previous = disc.tracks[count - 2];
+                if (previous.high_density == track.high_density) {
+                    if (uint64_t(track.end()) + *gap > kMaxDiscSectors)
+                        return fail(where + ": track runs past the disc's end");
+                    track.start += *gap;
+                    if (!track.data) track.silent_pregap = *gap;
+                } else if (uint64_t(previous.end_with_postgap()) + *gap > kHighDensityStart) {
+                    return fail(where + ": high-density pregap overlaps the single-density area");
+                }
+            }
+            // The first stored sector in each density area keeps its fixed address.
             continue;
         }
         if (word == "INDEX") {
             if (disc.tracks.empty() || !file_used) return fail(where + ": INDEX before its TRACK");
+            if (have_postgap) return fail(where + ": INDEX after POSTGAP");
             const auto entry = parse_cue_index(std::string_view(line).substr(5));
             if (!entry) return fail(where + ": " + entry.error());
             auto& track = disc.tracks.back();
             if (entry->sector >= track.sectors) return fail(where + ": INDEX lies outside track " + std::to_string(track.number));
-            if (entry->number == 0) {
-                if (have_index0) return fail(where + ": duplicate INDEX 00");
-                if (have_index1) return fail(where + ": INDEX 00 must precede INDEX 01");
-                have_index0 = true;
-            }
+            if ((!last_index && entry->number > 1) ||
+                (last_index && entry->number != last_index->number + 1))
+                return fail(where + ": INDEX numbers are out of order in track " + std::to_string(track.number));
+            if (last_index && entry->sector < last_index->sector)
+                return fail(where + ": INDEX positions go backwards in track " + std::to_string(track.number));
+            last_index = *entry;
             if (entry->number == 1) {
-                if (have_index1) return fail(where + ": duplicate INDEX 01");
                 track.pregap = entry->sector;
                 have_index1 = true;
+            } else if (entry->number > 1) {
+                track.sub_indexes.push_back(entry->sector);
             }
             continue;
         }
-        if (word == "PREGAP" || word == "POSTGAP" || word == "FLAGS" || word == "CATALOG" || word == "ISRC")
-            continue;  // Redump stores the whole track in the BIN
+        if (word == "POSTGAP") {
+            if (disc.tracks.empty() || !file_used || !have_index1 || have_postgap)
+                return fail(where + ": POSTGAP must appear once per track after INDEX");
+            const auto gap = parse_cue_time(std::string_view(line).substr(7));
+            if (!gap) return fail(where + ": invalid CUE POSTGAP time (expected MM:SS:FF)");
+            auto& track = disc.tracks.back();
+            if (uint64_t(track.end()) + *gap > kMaxDiscSectors)
+                return fail(where + ": track runs past the disc's end");
+            track.postgap = *gap;
+            have_postgap = true;
+            continue;
+        }
+        if (word == "FLAGS" || word == "CATALOG" || word == "ISRC")
+            continue;
         return fail(where + ": unexpected line \"" + line + "\"");
     }
     if (!file_used) return fail(where + ": a FILE without a TRACK");
@@ -202,47 +242,34 @@ std::expected<GdRom, std::string> open_gdi(const std::filesystem::path& image) {
     if (lines->empty()) return fail(where + ": empty");
     auto count = number((*lines)[0], where + ": track count");
     if (!count) return std::unexpected(count.error());
-    if (*count > kMaxTracks) return fail(where + ": too many tracks for a GD-ROM");
+    if (*count < 3 || *count > kMaxTracks) return fail(where + ": a GD-ROM needs 3 to 99 tracks");
     if (*count != lines->size() - 1) return fail(where + ": the track count doesn't match the lines that follow");
     GdRom disc;
     for (size_t i = 1; i < lines->size(); ++i) {
         const std::string& line = (*lines)[i];
-        // The file name may be quoted and hold spaces: take four fields from
-        // the left, one from the right, and the name is what's between.
-        std::istringstream words(line);
-        std::string num, start, type, sector_size;
-        words >> num >> start >> type >> sector_size;
-        std::string rest;
-        std::getline(words, rest);
-        rest = trim(std::move(rest));
-        const size_t last_space = rest.find_last_of(" \t");
-        if (last_space == std::string::npos) return fail(where + ": malformed track line \"" + line + "\"");
-        std::string name = trim(rest.substr(0, last_space));
-        const std::string offset = rest.substr(last_space + 1);
-        if (name.size() >= 2 && name.front() == '"' && name.back() == '"') name = name.substr(1, name.size() - 2);
-        if (name.empty() || name.find('"') != std::string::npos || name.find('\0') != std::string::npos)
-            return fail(where + ": malformed track file name");
+        const auto fields = parse_gdi_track(line);
+        if (!fields) return fail(where + ": " + fields.error());
 
         GdTrack t;
-        const auto n = number(num, where + ": track number");
-        const auto s = number(start, where + ": track start");
-        const auto ty = number(type, where + ": track type");
-        const auto ss = number(sector_size, where + ": sector size");
-        const auto off = number<uint64_t>(offset, where + ": file offset");
+        const auto n = number(fields->number, where + ": track number");
+        const auto s = number(fields->start, where + ": track start");
+        const auto ty = number(fields->type, where + ": track type");
+        const auto ss = number(fields->sector_size, where + ": sector size");
+        const auto off = number<uint64_t>(fields->offset, where + ": file offset");
         for (const auto* v : {&n, &s, &ty, &ss})
             if (!*v) return std::unexpected(v->error());
         if (!off) return std::unexpected(off.error());
         t.number = *n;
         if (t.number != disc.tracks.size() + 1) return fail(where + ": tracks out of order");
         t.start = *s;
-        if (*ty != 0 && *ty != 4) return fail(where + ": track " + num + " has unknown type " + type);
+        if (*ty != 0 && *ty != 4) return fail(where + ": track " + std::string(fields->number) + " has unknown type " + std::string(fields->type));
         t.data = *ty == 4;
         if (*ss != kRawSector && *ss != kSectorData)
-            return fail(where + ": track " + num + " has unsupported sector size " + sector_size);
-        if (!t.data && *ss != kRawSector) return fail(where + ": audio track " + num + " isn't 2352 bytes a sector");
+            return fail(where + ": track " + std::string(fields->number) + " has unsupported sector size " + std::string(fields->sector_size));
+        if (!t.data && *ss != kRawSector) return fail(where + ": audio track " + std::string(fields->number) + " isn't 2352 bytes a sector");
         t.sector_size = *ss;
         t.file_offset = *off;
-        auto track_file = resolve_disc_track_reference(image.parent_path(), name);
+        auto track_file = resolve_disc_track_reference(image.parent_path(), fields->name);
         if (!track_file) return fail(where + ": " + track_file.error());
         t.file = std::move(*track_file);
         t.high_density = t.start >= kHighDensityStart;
@@ -412,33 +439,34 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
         if (status != CHDERR_NONE)
             return fail(name + ": cannot read GD-ROM track metadata for track " + std::to_string(i + 1) + ": " + chd_error_string(status));
         if (i >= kMaxTracks || length >= sizeof meta) return fail(name + ": too many tracks or oversized track metadata");
-        meta[length] = 0;
-        unsigned n = 0, frames = 0, pad = 0, pregap = 0, postgap = 0;
-        char type[32] = {}, subtype[32] = {}, pgtype[32] = {}, pgsub[32] = {};
-        if (std::sscanf(meta, "TRACK:%u TYPE:%31s SUBTYPE:%31s FRAMES:%u PAD:%u PREGAP:%u PGTYPE:%31s PGSUB:%31s POSTGAP:%u", &n, type, subtype,
-                        &frames, &pad, &pregap, pgtype, pgsub, &postgap) != 9)
-            return fail(name + ": track " + std::to_string(i + 1) + "'s description is malformed");
+        const auto fields = parse_chd_gd_track(std::string_view(meta, length));
+        if (!fields) return fail(name + ": track " + std::to_string(i + 1) + "'s description is malformed");
+        const uint32_t n = fields->number, frames = fields->frames, pad = fields->pad;
+        const uint32_t pregap = fields->pregap, postgap = fields->postgap;
         if (n != i + 1) return fail(name + ": tracks are not numbered in order");
         GdTrack t;
         t.number = n;
-        const std::string_view kind = type;
+        const auto kind = fields->type;
         if (kind == "AUDIO") t.data = false, t.swapped = true, t.sector_size = kRawSector;  // CD audio is kept big-endian in a CHD
         else if (kind == "MODE1") t.data = true, t.sector_size = kSectorData;
         else if (kind == "MODE1_RAW") t.data = true, t.sector_size = kRawSector;
-        else return fail(name + ": track " + std::to_string(n) + " is " + type + ", which is not supported");
+        else return fail(name + ": track " + std::to_string(n) + " is " + std::string(kind) + ", which is not supported");
         if (frames == 0 || frames > kMaxDiscSectors) return fail(name + ": track " + std::to_string(n) + " has " + std::to_string(frames) + " frames");
         if (pad >= frames) return fail(name + ": track " + std::to_string(n) + "'s padding leaves no sectors");
         t.high_density = n >= 3;
         if (n == 3) next = kHighDensityStart;
         // A pregap is either in the track's frames ('V' types) or not stored.
-        const bool stored = pgtype[0] == 'V';
+        const bool stored = fields->pregap_type.starts_with('V');
         if (stored && pregap >= frames - pad) return fail(name + ": track " + std::to_string(n) + "'s pregap is longer than it");
         const uint64_t start = next + (stored ? 0 : pregap);
         if (start + frames + postgap > kMaxDiscSectors || frame > UINT32_MAX)
             return fail(name + ": track " + std::to_string(n) + " runs past the disc's end");
         t.start = static_cast<uint32_t>(start);
         t.pregap = stored ? pregap : 0;
+        if (!stored && !t.data) t.silent_pregap = pregap;
         t.sectors = frames - pad;
+        t.postgap = postgap;
+        t.postgap_padding = postgap ? pad : 0;
         t.chd_frame = static_cast<uint32_t>(frame);
         frame += (uint64_t{frames} + 3) & ~uint64_t{3};
         if (frame > chd.frame_count) return fail(name + ": its tracks run beyond its data");
@@ -461,9 +489,9 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
     for (size_t i = 1; i < disc.tracks.size(); ++i) {
         const GdTrack& a = disc.tracks[i - 1];
         const GdTrack& b = disc.tracks[i];
-        if (b.start < a.end())
+        if (b.start < a.end_with_postgap())
             return fail(name + ": tracks " + std::to_string(a.number) + " and " + std::to_string(b.number) + " overlap");
-        if (b.end() > kMaxDiscSectors) return fail(name + ": track " + std::to_string(b.number) + " runs past a GD-ROM's end");
+        if (b.end_with_postgap() > kMaxDiscSectors) return fail(name + ": track " + std::to_string(b.number) + " runs past a GD-ROM's end");
     }
     return disc;
 }
@@ -539,10 +567,10 @@ std::expected<void, std::string> walk(const GdRom& disc, uint32_t sector, uint32
             continue;
         }
         const size_t in_sector = kSectorData - pos % kSectorData;
-        if (length < 34 || length > in_sector) return fail("ISO 9660: malformed record in directory \"" + prefix + "\"");
         const uint8_t* r = dir.data() + pos;
+        if (!iso9660::valid_directory_record(r, in_sector))
+            return fail("ISO 9660: malformed record in directory \"" + prefix + "\"");
         const size_t name_length = r[32];
-        if (33 + name_length > length) return fail("ISO 9660: malformed record in directory \"" + prefix + "\"");
         pos += length;
         if (name_length == 1 && (r[33] == 0 || r[33] == 1)) continue;  // "." and ".."
         Record rec;
@@ -601,7 +629,7 @@ std::expected<GdRom, std::string> GdRom::open(const std::filesystem::path& image
         return fail(where + ": track 3 isn't a data track at sector 45000: not a GD-ROM");
     if (disc->tracks[0].high_density || disc->tracks[1].high_density)
         return fail(where + ": tracks 1 and 2 aren't the single-density area: not a GD-ROM");
-    if (disc->tracks[1].end() > first.start) return fail(where + ": density areas overlap");
+    if (disc->tracks[1].end_with_postgap() > first.start) return fail(where + ": density areas overlap");
     return disc;
 } catch (const std::bad_alloc&) {
     return fail("out of memory");
@@ -611,24 +639,36 @@ namespace {
 // Positions `r` at sector `s` of the track holding it, opening the track's file only when it is
 // another file and seeking only when the read isn't of the next sector.
 enum class Seek { ok, nowhere, wrong_kind, cannot_open };
-const GdTrack* track_at(const std::vector<GdTrack>& tracks, uint64_t sector) {
+const GdTrack* track_at(const std::vector<GdTrack>& tracks, uint64_t sector, bool audio_gaps = false) {
     const auto after = std::upper_bound(tracks.begin(), tracks.end(), sector,
         [](uint64_t s, const GdTrack& track) { return s < track.start; });
-    if (after == tracks.begin()) return nullptr;
-    const GdTrack& track = *std::prev(after);
-    return sector < uint64_t(track.start) + track.sectors ? &track : nullptr;
+    if (after != tracks.begin()) {
+        const auto& track = *std::prev(after);
+        const uint64_t end = uint64_t{track.start} + track.sectors;
+        const uint64_t postgap_start = end + track.postgap_padding;
+        if (sector < end || (audio_gaps && !track.data && sector >= postgap_start &&
+                            sector < postgap_start + track.postgap)) return &track;
+    }
+    // An unstored pregap is silence belonging to the next audio track.
+    if (audio_gaps && after != tracks.end() &&
+        after->high_density == (sector >= kHighDensityStart) && after->start - sector <= after->silent_pregap)
+        return &*after;
+    return nullptr;
 }
 
 std::expected<void, std::string> check_range(const GdRom& disc, uint32_t sector, uint32_t count, bool data) {
     const uint64_t end = uint64_t(sector) + count;
     if (end > (uint64_t{1} << 32)) return fail("read crosses the sector address space");
     for (uint64_t at = sector; at < end;) {
-        const GdTrack* track = track_at(disc.tracks, at);
+        const GdTrack* track = track_at(disc.tracks, at, !data);
         if (!track) return fail("sector " + std::to_string(at) + " is not on the disc");
         if (track->data != data)
             return fail("sector " + std::to_string(at) + " is in " + (track->data ? "data" : "audio") +
                         " track " + std::to_string(track->number));
-        at = std::min(end, uint64_t(track->start) + track->sectors);
+        const uint64_t stored_end = uint64_t{track->start} + track->sectors;
+        const uint64_t postgap_start = stored_end + track->postgap_padding;
+        const bool contiguous = track->postgap_padding == 0 || at >= postgap_start;
+        at = std::min(end, !data && contiguous ? postgap_start + track->postgap : stored_end);
     }
     return {};
 }
@@ -723,6 +763,14 @@ std::expected<void, std::string> GdRom::read_audio(uint32_t sector, uint32_t cou
     out.resize(size_t{count} * kSamples);
     for (uint32_t i = 0; i < count;) {
         const uint32_t sector_at = sector + i;
+        const auto* gap = track_at(tracks, sector_at, true);
+        if (gap && (sector_at < gap->start || sector_at >= gap->end())) {
+            const uint32_t boundary = sector_at < gap->start ? gap->start : gap->end_with_postgap();
+            const uint32_t run = std::min(count - i, boundary - sector_at);
+            std::fill_n(out.data() + size_t{i} * kSamples, size_t{run} * kSamples, int16_t{0});
+            i += run;
+            continue;
+        }
         std::string why;
         switch (seek(*this, audio_, sector_at, false, why)) {
         case Seek::ok: break;
@@ -848,7 +896,7 @@ std::expected<std::vector<GdFile>, std::string> GdRom::files() const try {
     if (read_le16(pvd.data() + 128) != kSectorData || std::byteswap(read_le16(pvd.data() + 130)) != kSectorData)
         return fail("ISO 9660: logical block size must be 2048 in both endian copies");
     const uint8_t* root = pvd.data() + 156;
-    if (root[0] < 34 || !(root[25] & 2)) return fail("ISO 9660: malformed root directory record");
+    if (!iso9660::valid_root_record(root)) return fail("ISO 9660: malformed root directory record");
     const auto extent = file_extent(root);
     if (!extent) return std::unexpected(extent.error());
     std::vector<GdFile> out;

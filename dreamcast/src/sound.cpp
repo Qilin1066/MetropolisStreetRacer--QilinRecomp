@@ -438,11 +438,22 @@ void render(size_t samples, uint64_t skipped) {
     g_out.resize(at + samples * 2);
     if (!count && !g_cd.playing) return;
 
-    float cd_l[2], cd_r[2];
-    for (unsigned k = 0; k < 2; ++k) {
-        const uint32_t v = reg(0x2040u + 4 * k);
-        pan(v & 0x1Fu, cd_l[k], cd_r[k]);
-        cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
+    float cd_l[2]{}, cd_r[2]{};
+    bool mix_disc = false;
+    if (g_cd.playing) {
+        const uint32_t cd_levels[] = {reg(0x2040u), reg(0x2044u)};
+        mix_disc = ((cd_levels[0] | cd_levels[1]) & 0xF00u) != 0;
+        if (mix_disc) {
+            for (unsigned k = 0; k < 2; ++k) {
+                const uint32_t v = cd_levels[k];
+                pan(v & 0x1Fu, cd_l[k], cd_r[k]);
+                cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
+            }
+        } else {
+            // Keep drive position and repeats current without reading muted PCM.
+            skip_cd(samples);
+            if (!count) return;
+        }
     }
     const uint32_t output = reg(0x2800);
     // DAC18B (bit 8) leaves two extra bits of mixer headroom: the sum is
@@ -465,7 +476,7 @@ void render(size_t samples, uint64_t skipped) {
             default: rt::fatal("sound: channel format %u (long ADPCM) isn't supported", voice.channel->format);
             }
         }
-        if (g_cd.playing) mix_cd(mix, frames, cd_l, cd_r);
+        if (mix_disc && g_cd.playing) mix_cd(mix, frames, cd_l, cd_r);
         int16_t* out = g_out.data() + at + first * 2;
         for (size_t i = 0; i < frames; ++i) {
             float left = mix[i].left * master, right = mix[i].right * master;
@@ -492,9 +503,9 @@ void wav_header() {
         rt::fatal("QILIN_WAV: cannot write the WAV header");
 }
 
+// The caller holds g_wav_mutex from before taking this block.
 void write_wav(const std::vector<int16_t>& block) {
-    const std::lock_guard guard(g_wav_mutex);
-    if (!g_wav) return;
+    if (!g_wav || block.empty()) return;
     constexpr uint32_t max_data_bytes = UINT32_MAX - 36;
     if (block.size() > (max_data_bytes - g_wav_bytes) / sizeof(int16_t))
         rt::fatal("QILIN_WAV: exceeded the RIFF size limit");
@@ -614,7 +625,7 @@ void cd_resume() {
 }
 CdState cd_state() {
     sync();
-    return {g_cd.playing, g_cd.at};
+    return {g_cd.playing, g_cd.at, g_cd.at != 0 && g_cd.at == g_cd.end};
 }
 
 void set_volume(unsigned percent, bool muted) {
@@ -631,6 +642,13 @@ void set_device(std::string name) { g_device_name = std::move(name); }
 void finish_capture() {
     const std::lock_guard guard(g_wav_mutex);
     if (!g_wav) return;
+    std::vector<int16_t> tail;
+    {
+        auto held = lock();
+        sync();
+        take_samples(tail);
+    }
+    write_wav(tail);
     const int result = std::fclose(g_wav);
     g_wav = nullptr;
     if (result != 0) rt::fatal("QILIN_WAV: cannot close the capture");
@@ -660,6 +678,10 @@ void start() {
         uint64_t discarded = 0;
         for (;;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            // Keep ownership of the capture until this block is written, so
+            // shutdown cannot close the stream between mixing and writing.
+            std::unique_lock capture_lock(g_wav_mutex, std::defer_lock);
+            if (capture) capture_lock.lock();
             {
                 auto held = lock();
                 // The driver's work (the tick) can stop, as on the game's
@@ -678,6 +700,10 @@ void start() {
                 }
                 take_samples(block);
                 discarded += std::exchange(g_discarded, uint64_t{0});
+            }
+            if (capture) {
+                write_wav(block);
+                capture_lock.unlock();
             }
             // A sound device that stopped asking for sound (unplugged): the system's default instead.
             if (g_device)
@@ -701,7 +727,6 @@ void start() {
             }
             if (block.empty()) continue;
             if (g_device) g_device->push(block.data(), block.size() / 2, kRate);
-            if (capture) write_wav(block);
         }
     }).detach();
 }

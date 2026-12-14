@@ -60,7 +60,7 @@ private:
 };
 
 // QILIN_SHOT=<folder>[,<every>[,<first>-<last>]] or <folder>,@<picture>[,...];
-// QILIN_DUMP=<folder>,<picture>[,...].
+// QILIN_DUMP=<folder>,<picture>[,...]. The first captured picture is 1.
 struct Captures {
     std::string folder;
     uint64_t every = 60, first = 0, last = UINT64_MAX;
