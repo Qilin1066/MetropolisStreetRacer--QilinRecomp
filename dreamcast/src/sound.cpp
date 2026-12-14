@@ -438,11 +438,22 @@ void render(size_t samples, uint64_t skipped) {
     g_out.resize(at + samples * 2);
     if (!count && !g_cd.playing) return;
 
-    float cd_l[2], cd_r[2];
-    for (unsigned k = 0; k < 2; ++k) {
-        const uint32_t v = reg(0x2040u + 4 * k);
-        pan(v & 0x1Fu, cd_l[k], cd_r[k]);
-        cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
+    float cd_l[2]{}, cd_r[2]{};
+    bool mix_disc = false;
+    if (g_cd.playing) {
+        const uint32_t cd_levels[] = {reg(0x2040u), reg(0x2044u)};
+        mix_disc = ((cd_levels[0] | cd_levels[1]) & 0xF00u) != 0;
+        if (mix_disc) {
+            for (unsigned k = 0; k < 2; ++k) {
+                const uint32_t v = cd_levels[k];
+                pan(v & 0x1Fu, cd_l[k], cd_r[k]);
+                cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
+            }
+        } else {
+            // Keep drive position and repeats current without reading muted PCM.
+            skip_cd(samples);
+            if (!count) return;
+        }
     }
     const uint32_t output = reg(0x2800);
     // DAC18B (bit 8) leaves two extra bits of mixer headroom: the sum is
@@ -465,7 +476,7 @@ void render(size_t samples, uint64_t skipped) {
             default: rt::fatal("sound: channel format %u (long ADPCM) isn't supported", voice.channel->format);
             }
         }
-        if (g_cd.playing) mix_cd(mix, frames, cd_l, cd_r);
+        if (mix_disc && g_cd.playing) mix_cd(mix, frames, cd_l, cd_r);
         int16_t* out = g_out.data() + at + first * 2;
         for (size_t i = 0; i < frames; ++i) {
             float left = mix[i].left * master, right = mix[i].right * master;
