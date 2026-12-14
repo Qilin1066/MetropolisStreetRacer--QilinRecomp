@@ -58,7 +58,11 @@ std::optional<uint32_t> g_last_presented;  // renderer framebuffer address, neve
 // QILIN_SHOT_SCREEN=1 (headless): each shot also as the screen shows it (screen_<n>.ppm: the
 // window's picture after scaling, SMAA, FSR and the look), at the headless target's size.
 bool g_shot_screen = false;
-uint64_t g_screen_shot_revision = 0;  // the requested rendering, until it is presented
+struct ScreenShots {
+    uint64_t revision = 0;
+    std::vector<uint64_t> pictures;
+} g_screen_shots;
+bool g_screen_shot_failed = false;
 uint32_t g_target_width = 0, g_target_height = 0;
 bool g_drawn = false;  // new guest render since the last vertical blank
 bool g_present_pending = false;  // the compositor still needs the latest frame
@@ -70,7 +74,7 @@ std::atomic<float> g_screen_widening{1.0f};
 
 // Headless resize regression runs: QILIN_RESIZE=540x960@3000,720x720@3200,...
 // Uses real display extents and the normal camera/renderer resize path (Toy Commander's).
-void scripted_resize() {
+bool scripted_resize() {
     struct Resize { unsigned width, height; uint64_t from; };
     static const std::vector<Resize> sizes = [] {
         std::vector<Resize> out;
@@ -92,15 +96,20 @@ void scripted_resize() {
         return out;
     }();
     static size_t next = 0;
+    bool changed = false;
     while (next < sizes.size() && g_pictures >= sizes[next].from) {
         const auto& size = sizes[next++];
-        if (!g_display->resize_headless(size.width, size.height)) rt::fatal("QILIN_RESIZE is for headless runs");
+        if (g_display->sdl_window()) rt::fatal("QILIN_RESIZE is for headless runs");
+        if (!g_display->resize_headless(size.width, size.height))
+            rt::fatal("QILIN_RESIZE: cannot resize to %ux%u at picture %llu", size.width, size.height,
+                      static_cast<unsigned long long>(size.from));
+        changed |= size.width != g_target_width || size.height != g_target_height;
         g_target_width = size.width, g_target_height = size.height;
     }
+    return changed;
 }
 
 void measure_screen() {
-    scripted_resize();
     // The screen's shape, or the shape the settings ask for (aspect): the window letterboxes or
     // pillarboxes a picture of another shape. Below 1 on a portrait screen: each game's
     // widen_to takes what its camera can.
@@ -202,8 +211,8 @@ void background(renderer::Source& src) {
     s.first = 0, s.count = 4;
 }
 
-void shot(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, const char* name = "frame_") {
-    const std::string path = g_shots.folder + "/" + name + std::to_string(g_pictures) + ".ppm";
+void shot(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, uint64_t picture, const char* name = "frame_") {
+    const std::string path = g_shots.folder + "/" + name + std::to_string(picture) + ".ppm";
     static std::vector<uint8_t> rgb;
     if (!frame_tools::ppm_pixels(rgba, w, h, rgb)) rt::fatal("QILIN_SHOT: no valid %ux%u image for %s", w, h, path.c_str());
     const auto published = qilin::host::atomic_write_unique(qilin::native_path(path), [&](std::FILE* f) {
@@ -215,9 +224,22 @@ void shot(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, const char* 
 
 void prepare_capture_folder(const frame_tools::Captures& captures, const char* option) {
     if (captures.folder.empty()) return;
+    if (!captures.exact.empty() && captures.exact.front() == 0)
+        rt::fatal("%s: picture numbers start at 1", option);
+    if (g_picture_limit && !captures.exact.empty() && captures.exact.back() > g_picture_limit)
+        rt::fatal("%s: picture %llu exceeds QILIN_PICTURES", option,
+                  static_cast<unsigned long long>(captures.exact.back()));
     std::error_code error;
     std::filesystem::create_directories(qilin::native_path(captures.folder), error);
     if (error) rt::fatal("%s: cannot create %s: %s", option, captures.folder.c_str(), error.message().c_str());
+}
+
+void miss_screen_shots(const char* reason) {
+    for (const uint64_t picture : g_screen_shots.pictures) {
+        rt::log("QILIN_SHOT_SCREEN: picture %llu was not captured (%s)", static_cast<unsigned long long>(picture), reason);
+        g_screen_shot_failed = true;
+    }
+    g_screen_shots.pictures.clear();
 }
 
 [[noreturn]] void quit() {
@@ -225,9 +247,14 @@ void prepare_capture_folder(const frame_tools::Captures& captures, const char* o
     if (!saved) rt::log("saves: quitting with unwritten save data");
     if (g_renderer) g_renderer->save_pipelines();
     sound::finish_capture();
-    if (g_menu && std::this_thread::get_id() == g_thread) g_menu->finish_pending_capture();
+    bool captures_ok = true;
+    if (std::this_thread::get_id() == g_thread) {
+        if (g_menu) g_menu->finish_pending_capture();
+        miss_screen_shots("the run ended before presentation");
+        captures_ok = !g_screen_shot_failed;
+    }
     std::fflush(nullptr);
-    std::_Exit(saved ? EXIT_SUCCESS : EXIT_FAILURE);  // guest threads are parked on host threads
+    std::_Exit(saved && captures_ok ? EXIT_SUCCESS : EXIT_FAILURE);  // guest threads are parked on host threads
 }
 
 // The texture packs' folders, as the settings say: in the data folder.
@@ -338,6 +365,7 @@ void start() {
             return !rgba.empty() && rgba.size() == size_t{width} * height * 4;
         });
     }
+    scripted_resize();  // the initial extent can be scheduled at picture zero
     measure_screen();
     std::fprintf(stderr, QILIN_APP ": drawing with %s\n", g_display->device_name().c_str());
 }
@@ -351,9 +379,11 @@ static void dump_ram_if_asked() {
     if (!rt::g_mem) rt::fatal("QILIN_DUMP: main RAM isn't mapped");
     const uint8_t* ram = rt::g_mem + 0x8C000000u;
     const std::string path = g_dumps.folder + "/ram_" + std::to_string(g_pictures) + ".bin";
-    std::FILE* f = qilin::open_utf8(path, "wb");
-    const bool written = f && std::fwrite(ram, 1, 0x01000000u, f) == 0x01000000u;
-    if (!f || std::fclose(f) != 0 || !written) rt::fatal("QILIN_DUMP: cannot write %s", path.c_str());
+    const auto published = qilin::host::atomic_write_unique(qilin::native_path(path), [&](std::FILE* f) {
+        constexpr size_t ram_size = 0x01000000u;
+        return std::fwrite(ram, 1, ram_size, f) == ram_size;
+    });
+    if (published.empty()) rt::fatal("QILIN_DUMP: cannot write %s", path.c_str());
 }
 float screen_widening() { return g_screen_widening.load(std::memory_order_relaxed); }
 
@@ -548,22 +578,34 @@ void vblank() {
         p = g_renderer->picture(address);
     }
     if (!p.image) return;
+    if (g_shot_screen && g_screen_shots.revision != p.revision) {
+        miss_screen_shots("the rendering was superseded before presentation");
+        g_screen_shots.revision = p.revision;
+    }
     if (g_drawn) {
         // Keep guest picture numbers, captures and replay timing independent
         // of whether the host compositor can accept this frame immediately.
         g_drawn = false;
         g_present_pending = true;
         ++g_pictures;
+        if (scripted_resize()) {
+            miss_screen_shots("the screen was resized before presentation");
+            measure_screen();
+        }
         dump_ram_if_asked();
-        const bool shoot = g_shots.includes(g_pictures);
-        g_screen_shot_revision = shoot && g_shot_screen ? p.revision : 0;
-        if (shoot) shot(g_renderer->read_back(address), p.width, p.height);
+        if (g_shots.includes(g_pictures)) {
+            shot(g_renderer->read_back(address), p.width, p.height, g_pictures);
+            if (g_shot_screen) g_screen_shots.pictures.push_back(g_pictures);
+        }
     }
     // 4:3, widened as it was drawn: never stretched (a movie is never widened).
     if (g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / p.scale, true, p.revision)) {
-        if (g_screen_shot_revision == p.revision)
-            shot(g_display->read_back(), g_target_width, g_target_height, "screen_");
-        g_screen_shot_revision = 0;
+        if (!g_screen_shots.pictures.empty()) {
+            const auto pixels = g_display->read_back();
+            for (const uint64_t picture : g_screen_shots.pictures)
+                shot(pixels, g_target_width, g_target_height, picture, "screen_");
+            g_screen_shots.pictures.clear();
+        }
         g_last_presented = address;
         g_present_pending = false;
         if (g_menu) g_menu->frame_shown();  // (F9: a capture takes it)
