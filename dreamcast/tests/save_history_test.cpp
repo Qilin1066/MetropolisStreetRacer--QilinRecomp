@@ -193,6 +193,25 @@ int main() {
               "cancel clears both restore requests without restoring either one later");
     }
     {
+        const auto folder = dir / "stale-queued-restore";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        const auto applying = folder / "restore-save.applying.txt";
+        const auto queued = folder / "restore-save.txt";
+        const auto target = folder / "memory_card_a1.bin";
+        const auto current = history / "00000000000000000002-000000.bak";
+        const auto stale = history / "00000000000000000001-000000.bak";
+        fs::create_directories(history);
+        write(current, image("current restore selection"));
+        write(stale, image("older queued restore"));
+        write(applying, "memory_card_a1.bin.history/00000000000000000002-000000.bak\n");
+        write(queued, "memory_card_a1.bin.history/00000000000000000001-000000.bak\n");
+        check(dreamcast::apply_save_restore(folder, error) && read(target) == image("current restore selection"),
+              "the in-progress restore takes precedence over an older queued request");
+        check(!dreamcast::save_restore_pending(folder), "finishing a restore clears the older queued request");
+        check(dreamcast::apply_save_restore(folder, error) && read(target) == image("current restore selection"),
+              "the next start cannot apply the older queued restore");
+    }
+    {
         const auto folder = dir / "missing-staged-image";
         const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
         fs::create_directories(history);

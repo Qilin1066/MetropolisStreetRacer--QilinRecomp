@@ -546,6 +546,16 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
         return true;
     };
     const auto finish = [&] {
+        // Older builds could leave a second request beside the one in progress.
+        // Remove it first so a restart cannot apply it after the current restore.
+        const auto queued = folder / kRequest;
+        const auto status = fs::symlink_status(queued, ec);
+        if (status.type() != fs::file_type::not_found) {
+            if (ec) return fail(error, "the save was restored, but the older request couldn't be inspected", ec);
+            if (!fs::is_regular_file(status)) return fail(error, "the save was restored, but the older request isn't a regular file");
+            fs::remove(queued, ec);
+            if (ec) return fail(error, "the save was restored, but the older request couldn't be removed", ec);
+        }
         fs::remove(request, ec);
         if (ec) return fail(error, "the save was restored, but the request couldn't be removed", ec);
         qilin::rt::log("saves: %s restored from %s", name.c_str(), relative.c_str());
