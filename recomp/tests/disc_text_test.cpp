@@ -161,6 +161,15 @@ int main(int argc,char** argv) {
         }
     }
     check("duplicate-index.cue", std::string(cue).insert(cue.find("INDEX 01"), "INDEX 01 00:00:00\n"), false);
+    check("duplicate-pregap.cue", std::string(cue).insert(cue.find("INDEX 01"),
+          "INDEX 00 00:00:00\nINDEX 00 00:00:00\n"), false);
+    auto missing_index = cue;
+    auto marker = missing_index.find("INDEX 01", missing_index.find("TRACK 02"));
+    missing_index.erase(marker, missing_index.find('\n', marker) + 1 - marker);
+    check("missing-middle-index.cue", missing_index, false);
+    missing_index = cue;
+    missing_index.erase(missing_index.rfind("INDEX 01"));
+    check("missing-last-index.cue", missing_index, false);
     check("bad-index-time.cue", std::string(cue).replace(cue.find("00:00:00"), 8, "00:00:75"), false);
     check("index-outside-track.cue", std::string(cue).replace(cue.find("00:00:00"), 8, "00:00:01"), false);
     check("extra-index-field.cue", std::string(cue).replace(cue.find("00:00:00"), 8, "00:00:00 extra"), false);
@@ -213,6 +222,13 @@ int main(int argc,char** argv) {
         shared.seekp(4703);
         shared.put(0);
     }
+    {
+        std::ofstream cooked(root / "shared-cooked.bin", std::ios::binary);
+        cooked.seekp(4095);
+        cooked.put(0);
+    }
+    check("same-offset.gdi", "4\n1 0 4 2352 one.bin 0\n2 1 0 2352 two.bin 0\n"
+          "3 45000 4 2048 shared-cooked.bin 0\n4 45002 4 2048 ./SHARED-COOKED.BIN 0\n", false);
     check("shared.gdi","3\n1 0 4 2352 shared.bin 0\n2 1 0 2352 ./SHARED.BIN 2352\n3 45000 4 2352 three.bin 0\n",true);
     if (const auto shared = qilin::GdRom::open(root/"shared.gdi")) {
         if (shared->tracks[0].sectors != 1 || shared->tracks[1].sectors != 1) ++failed;

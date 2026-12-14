@@ -103,8 +103,14 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     const std::string where = utf8_path(image);
     GdRom disc;
     bool have_area = false, high_density = false, file_used = true;
-    bool have_index1 = false;
+    bool have_index0 = false, have_index1 = false;
     std::filesystem::path file;
+    const auto missing_index = [&] {
+        return !disc.tracks.empty() && !have_index1;
+    };
+    const auto missing_index_message = [&] {
+        return where + ": track " + std::to_string(disc.tracks.back().number) + " has no INDEX 01";
+    };
     for (const std::string& line : *lines) {
         if (line.empty()) continue;
         const auto word = ascii_upper(line.substr(0, line.find_first_of(" \t")));
@@ -127,6 +133,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             continue;
         }
         if (word == "TRACK") {
+            if (missing_index()) return fail(missing_index_message());
             if (!have_area)
                 return fail(where + ": no \"REM SINGLE-DENSITY AREA\" / \"REM HIGH-DENSITY AREA\" remarks: "
                                     "not a Redump GD-ROM cue sheet");
@@ -156,7 +163,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             if (uint64_t(t.start) + t.sectors > kMaxDiscSectors) return fail(where + ": track runs past the disc's end");
             disc.tracks.push_back(std::move(t));
             file_used = true;
-            have_index1 = false;
+            have_index0 = have_index1 = false;
             continue;
         }
         if (word == "INDEX") {
@@ -165,6 +172,11 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             if (!entry) return fail(where + ": " + entry.error());
             auto& track = disc.tracks.back();
             if (entry->sector >= track.sectors) return fail(where + ": INDEX lies outside track " + std::to_string(track.number));
+            if (entry->number == 0) {
+                if (have_index0) return fail(where + ": duplicate INDEX 00");
+                if (have_index1) return fail(where + ": INDEX 00 must precede INDEX 01");
+                have_index0 = true;
+            }
             if (entry->number == 1) {
                 if (have_index1) return fail(where + ": duplicate INDEX 01");
                 track.pregap = entry->sector;
@@ -177,6 +189,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
         return fail(where + ": unexpected line \"" + line + "\"");
     }
     if (!file_used) return fail(where + ": a FILE without a TRACK");
+    if (missing_index()) return fail(missing_index_message());
     return disc;
 }
 
@@ -238,9 +251,14 @@ std::expected<GdRom, std::string> open_gdi(const std::filesystem::path& image) {
     for (size_t i = 0; i < disc.tracks.size(); ++i) {
         GdTrack& track = disc.tracks[i];
         std::optional<uint64_t> end;
-        for (const GdTrack& other : disc.tracks)
-            if (other.file == track.file && other.file_offset > track.file_offset && (!end || other.file_offset < *end))
+        for (const GdTrack& other : disc.tracks) {
+            if (&other == &track || other.file != track.file) continue;
+            if (other.file_offset == track.file_offset)
+                return fail(where + ": tracks " + std::to_string(track.number) + " and " + std::to_string(other.number) +
+                            " start at the same file offset");
+            if (other.file_offset > track.file_offset && (!end || other.file_offset < *end))
                 end = other.file_offset;
+        }
         if (auto ok = measure(track, end); !ok) return std::unexpected(ok.error());
         if (uint64_t(track.start) + track.sectors > kMaxDiscSectors)
             return fail(where + ": track " + std::to_string(track.number) + " runs past the disc's end");
@@ -326,7 +344,8 @@ struct GdChd {
         }
         entry->last_use = ++access;
         const auto first = static_cast<uint32_t>(frame % frames_per_hunk);
-        const uint32_t count = std::min(limit, frames_per_hunk - first);
+        // The last hunk may include physical padding after the logical end.
+        const auto count = static_cast<uint32_t>(std::min<uint64_t>({limit, frames_per_hunk - first, frame_count - frame}));
         return std::span<const uint8_t>(entry->bytes.data() + first * unit_bytes, count * unit_bytes);
     }
 
