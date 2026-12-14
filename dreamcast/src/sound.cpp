@@ -625,7 +625,7 @@ void cd_resume() {
 }
 CdState cd_state() {
     sync();
-    return {g_cd.playing, g_cd.at};
+    return {g_cd.playing, g_cd.at, g_cd.at != 0 && g_cd.at == g_cd.end};
 }
 
 void set_volume(unsigned percent, bool muted) {
