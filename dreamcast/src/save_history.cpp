@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -42,6 +43,8 @@ constexpr uintmax_t kSaveBytes = 0x20000u;
 constexpr const char* kHistory = "save-backups";
 constexpr const char* kRequest = "restore-save.txt";
 std::mutex history_mutex;
+std::mutex restore_request_mutex;
+fs::path preparing_restore;  // protected by history_mutex
 
 // The files that can be saved and restored, and what the menu calls them.
 constexpr struct {
@@ -201,13 +204,18 @@ void SaveWriter::run() {
     }
 }
 
-void finish_saves() {
+bool finish_saves() {
     std::vector<SaveWriter*> writers;
     {
         const std::lock_guard all(g_writers_m);
         writers = g_writers;
     }
-    for (SaveWriter* w : writers) w->finish(true);
+    bool saved = true;
+    for (SaveWriter* writer : writers) {
+        writer->finish(true);
+        if (writer->failed()) saved = false;
+    }
+    return saved;
 }
 
 namespace {
@@ -337,8 +345,10 @@ bool retain_backups(const fs::path& folder, const fs::path& dir, std::string& er
     bool missing = false;
     if (!read_restore_selection(folder, folder / kRequest, selected, relative, missing, ignored))
         selected.clear();
+    selected = selected.lexically_normal();
     for (size_t i = 0; i + kKeep < copies.size(); ++i) {
-        if (!selected.empty() && copies[i].lexically_normal() == selected.lexically_normal()) continue;
+        const auto copy = copies[i].lexically_normal();
+        if (copy == selected || copy == preparing_restore) continue;
         fs::remove(copies[i], ec);
         if (ec && !first_error) first_error = ec;
     }
@@ -394,8 +404,24 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
 }
 
 bool request_save_restore(const fs::path& folder, const fs::path& backup, std::string& error) {
-    const std::lock_guard lock(history_mutex);
+    const std::lock_guard request_lock(restore_request_mutex);
     std::string name;
+    {
+        const std::lock_guard lock(history_mutex);
+        if (!backup_path(folder, backup, name, error)) return false;
+        preparing_restore = backup.lexically_normal();
+    }
+    // Draining writes can rotate the history. Keep the selection in memory
+    // until it is either queued on disk or abandoned.
+    const struct ClearSelection {
+        ~ClearSelection() {
+            const std::lock_guard lock(history_mutex);
+            preparing_restore.clear();
+        }
+    } clear_selection;
+    if (!finish_saves())
+        return fail(error, "The last save could not be written. The restore was not scheduled.");
+    const std::lock_guard lock(history_mutex);
     if (!backup_path(folder, backup, name, error)) return false;
     const std::string line = backup.lexically_relative(folder / kHistory).generic_string() + "\n";
     return write_file_safely(folder / kRequest, reinterpret_cast<const uint8_t*>(line.data()), line.size(), error);
@@ -450,9 +476,15 @@ void set_command_line(int argc, char** argv) {
     if (!g_args.empty() && g_args[0].find_first_of("/\\") != std::string::npos) g_args[0] = qilin::utf8_path(fs::absolute(qilin::native_path(g_args[0])));
 }
 
-void restart_program() {
-    finish_saves();
+void restart_program(std::string& error) {
+    error.clear();
     std::fflush(nullptr);
+#if !defined(QILIN_IOS)
+    const auto restart_failed = [&](const std::error_code& reason) {
+        error = "The restore is queued. Close and reopen the game to apply it.";
+        if (reason) error += " Automatic restart failed (" + reason.message() + ").";
+    };
+#endif
 #if defined(QILIN_IOS)
     // An app can't start itself again: the restore is done when the player
     // opens it again (the request is written already).
@@ -468,7 +500,10 @@ void restart_program() {
     std::wstring executable(MAX_PATH, L'\0');
     for (;;) {
         const DWORD size = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-        if (!size) qilin::rt::fatal("restart: cannot find the running program (error %lu)", GetLastError());
+        if (!size) {
+            restart_failed({static_cast<int>(GetLastError()), std::system_category()});
+            return;
+        }
         if (size < executable.size()) {
             executable.resize(size);
             break;
@@ -476,18 +511,23 @@ void restart_program() {
         executable.resize(executable.size() * 2);
     }
     std::wstring line = GetCommandLineW();
-    if (!CreateProcessW(executable.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
-        qilin::rt::fatal("restart: cannot start the program again (error %lu)", GetLastError());
+    if (!CreateProcessW(executable.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        restart_failed({static_cast<int>(GetLastError()), std::system_category()});
+        return;
+    }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #else
-    if (g_args.empty()) qilin::rt::fatal("restart: the command line wasn't recorded");
+    if (g_args.empty()) {
+        restart_failed({});
+        return;
+    }
     std::vector<char*> argv;
     for (std::string& a : g_args) argv.push_back(a.data());
     argv.push_back(nullptr);
     execvp(argv[0], argv.data());  // returns only on failure
-    qilin::rt::fatal("restart: cannot start %s again", argv[0]);
+    restart_failed({errno, std::generic_category()});
 #endif
 }
 

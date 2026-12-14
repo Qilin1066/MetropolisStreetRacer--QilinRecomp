@@ -793,8 +793,8 @@ void Menu::game_page() {
             ImGui::SameLine();
             if (ImGui::Button("Restore and restart")) {
                 s_.fullscreen = display_.fullscreen();
-                if (!save_settings(folder_, s_)) restore_note_ = "The settings couldn't be saved: the restore wasn't asked for.";
-                else if (request_save_restore(folder_, save_history_[i].file, restore_note_)) restart_program();
+                if (!save_settings(folder_, s_)) restore_note_ = "The settings could not be saved. The restore was not scheduled.";
+                else if (request_save_restore(folder_, save_history_[i].file, restore_note_)) restart_program(restore_note_);
             }
             ImGui::PopID();
         }

@@ -30,7 +30,7 @@ struct SaveBackup {
 bool backup_save(const std::filesystem::path& folder, const std::string& name, std::string& error);
 // Every copy, the newest first.
 std::vector<SaveBackup> save_backups(const std::filesystem::path& folder);
-// Ask for a copy to be restored at the next start.
+// Flush outstanding saves, then ask for a copy to be restored at the next start.
 bool request_save_restore(const std::filesystem::path& folder, const std::filesystem::path& backup, std::string& error);
 // At start-up, before the saves are read: the restore asked for, if any.
 // False, with `error`, if one was asked for and couldn't be done (the request
@@ -78,11 +78,12 @@ private:
     bool pending_ = false, busy_ = false, failed_ = false, started_ = false;
 };
 // Drain every writer and retry any final failed image once before quit or restart.
-void finish_saves();
+bool finish_saves();
 
 // Start this program again with its command line (the menu's "Restore and
 // restart"); main records the command line first.
 void set_command_line(int argc, char** argv);
-[[noreturn]] void restart_program();
+// Returns with a message if automatic restart fails. The request stays queued.
+void restart_program(std::string& error);
 
 }  // namespace dreamcast

@@ -221,11 +221,12 @@ void prepare_capture_folder(const frame_tools::Captures& captures, const char* o
 }
 
 [[noreturn]] void quit() {
-    finish_saves();  // (the memory card's and the flash's last writes)
+    const bool saved = finish_saves();
+    if (!saved) rt::log("saves: quitting with unwritten save data");
     if (g_renderer) g_renderer->save_pipelines();
     sound::finish_capture();
     std::fflush(nullptr);
-    std::_Exit(0);  // guest threads are parked on host threads
+    std::_Exit(saved ? EXIT_SUCCESS : EXIT_FAILURE);  // guest threads are parked on host threads
 }
 
 // The texture packs' folders, as the settings say: in the data folder.
