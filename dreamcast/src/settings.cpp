@@ -661,6 +661,7 @@ std::string settings_text(const Settings& s) {
 std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / (QILIN_APP ".ini"); }
 
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {
+    if (!s.save_allowed) return false;
     return qilin::host::atomic_write(settings_file(folder), settings_text(s));
 }
 
@@ -686,7 +687,8 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         const bool backed_up = !bad.empty();
         if (!backed_up)
             qilin::rt::log("settings: cannot keep a backup of %s; the settings file is left unchanged", shown.c_str());
-        const bool kept = backed_up && save_settings(folder, s);
+        s.save_allowed = backed_up;
+        const bool kept = save_settings(folder, s);
         if (backed_up && !kept)
             qilin::rt::log("settings: cannot write repaired settings to %s; the original is kept in %s",
                            shown.c_str(), qilin::utf8_path(bad).c_str());
@@ -699,6 +701,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
             if (!kept) problems->push_back("  The settings file could not be repaired on disk.");
             for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
             if (errors.size() > 3) problems->push_back("  ... (the game's messages have the rest)");
+            if (!s.save_allowed) problems->push_back("  Settings changes won't be saved this run.");
         }
         return s;
     }
