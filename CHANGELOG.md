@@ -11,6 +11,34 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-14
+
+- Fix Windows launchers reporting a complete player kit as incomplete
+- Fix a compiler error in the desktop launcher build
+- Verify recovered Dreamcast restore transactions
+- Handle long Windows launcher input and tool paths
+- Fix Windows launcher reopening player kit files
+- Publish display state only after a successful present
+- Recover playback across audio device and queue changes
+- Journal Dreamcast save restores until the staged replacement commits
+- Keep Dreamcast memory card writes and save snapshots consistent during retries
+- Keep the active Android game intact until its replacement is ready
+- Recover Android on-device builds and serialize game imports
+- Keep Dreamcast screen captures and RAM dumps aligned with picture requests
+- Preserve pending F9 reports on exit and track accepted presents
+- Finish F9 reports with the readable frames collected
+- Keep settings navigation in focus and consume picture preview presses
+- Route Escape to active settings widgets and reset menu state between visits
+- Track settings shortcuts in event order and honor binding deadlines
+- Keep settings menus usable after resizing, reopening and controller changes
+- Fix Vulkan settings menu initialization and format recovery
+- Select a compute-capable Vulkan queue from complete device lists
+- Fix swapchain capture policy and reject oversized headless resizes
+- Honor screenshot cancellation and complete requests on window close
+- Use FSR only for supported viewport upscaling
+- Reuse Dreamcast framebuffer attachments and descriptor capacity
+- Reclaim idle Dreamcast texture upload buffers
+
 ## [0.13.2] - 2026-12-14
 
 ### Fixed
