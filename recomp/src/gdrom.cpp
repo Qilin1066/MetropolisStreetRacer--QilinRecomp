@@ -103,7 +103,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     const std::string where = utf8_path(image);
     GdRom disc;
     bool have_area = false, high_density = false, file_used = true;
-    bool have_index1 = false;
+    bool have_index1 = false, have_pregap = false;
     std::optional<CueIndex> last_index;
     std::filesystem::path file;
     const auto missing_index = [&] {
@@ -164,8 +164,30 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             if (uint64_t(t.start) + t.sectors > kMaxDiscSectors) return fail(where + ": track runs past the disc's end");
             disc.tracks.push_back(std::move(t));
             file_used = true;
-            have_index1 = false;
+            have_index1 = have_pregap = false;
             last_index.reset();
+            continue;
+        }
+        if (word == "PREGAP") {
+            if (disc.tracks.empty() || !file_used || last_index || have_pregap)
+                return fail(where + ": PREGAP must appear once per track before INDEX");
+            const auto gap = parse_cue_time(std::string_view(line).substr(6));
+            if (!gap || *gap > kMaxDiscSectors) return fail(where + ": invalid CUE PREGAP time (expected MM:SS:FF)");
+            have_pregap = true;
+            auto& track = disc.tracks.back();
+            const auto count = disc.tracks.size();
+            if (count > 1) {
+                const auto& previous = disc.tracks[count - 2];
+                if (previous.high_density == track.high_density) {
+                    if (uint64_t(track.end()) + *gap > kMaxDiscSectors)
+                        return fail(where + ": track runs past the disc's end");
+                    track.start += *gap;
+                    if (!track.data) track.silent_pregap = *gap;
+                } else if (uint64_t(previous.end()) + *gap > kHighDensityStart) {
+                    return fail(where + ": high-density pregap overlaps the single-density area");
+                }
+            }
+            // The first stored sector in each density area keeps its fixed address.
             continue;
         }
         if (word == "INDEX") {
@@ -186,8 +208,8 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             }
             continue;
         }
-        if (word == "PREGAP" || word == "POSTGAP" || word == "FLAGS" || word == "CATALOG" || word == "ISRC")
-            continue;  // Redump stores the whole track in the BIN
+        if (word == "POSTGAP" || word == "FLAGS" || word == "CATALOG" || word == "ISRC")
+            continue;
         return fail(where + ": unexpected line \"" + line + "\"");
     }
     if (!file_used) return fail(where + ": a FILE without a TRACK");

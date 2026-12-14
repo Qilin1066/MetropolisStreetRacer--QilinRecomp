@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <optional>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -111,35 +112,39 @@ struct CueIndex {
     uint32_t number, sector;
 };
 
-inline std::expected<CueIndex, std::string> parse_cue_index(std::string_view fields) {
-    const auto read_number = [](std::string_view field, uint32_t& out) {
-        if (field.empty()) return false;
-        const auto [end, ec] = std::from_chars(field.data(), field.data() + field.size(), out);
-        return ec == std::errc{} && end == field.data() + field.size();
-    };
-    fields.remove_prefix(std::min(fields.find_first_not_of(" \t"), fields.size()));
-    const auto split = fields.find_first_of(" \t");
-    uint32_t number = 0;
-    if (split == std::string_view::npos || !read_number(fields.substr(0, split), number) || number > 99)
-        return std::unexpected("invalid CUE INDEX number");
-    fields.remove_prefix(split);
+inline bool cue_number(std::string_view field, uint32_t& out) {
+    if (field.empty()) return false;
+    const auto [end, ec] = std::from_chars(field.data(), field.data() + field.size(), out);
+    return ec == std::errc{} && end == field.data() + field.size();
+}
+
+inline std::optional<uint32_t> parse_cue_time(std::string_view fields) {
     fields.remove_prefix(std::min(fields.find_first_not_of(" \t"), fields.size()));
     const auto end_time = fields.find_first_of(" \t");
-    const bool extra = end_time != std::string_view::npos &&
-                       fields.find_first_not_of(" \t", end_time) != std::string_view::npos;
+    if (end_time != std::string_view::npos && fields.find_first_not_of(" \t", end_time) != std::string_view::npos)
+        return std::nullopt;
     fields = fields.substr(0, end_time);
-    const auto bad_time = [] { return std::unexpected("invalid CUE INDEX time (expected MM:SS:FF)"); };
-    if (extra) return bad_time();
     uint32_t parts[3]{};
     for (size_t i = 0; i < 3; ++i) {
         const size_t separator = i == 2 ? fields.size() : fields.find(':');
-        if (separator == std::string_view::npos || !read_number(fields.substr(0, separator), parts[i]))
-            return bad_time();
+        if (separator == std::string_view::npos || !cue_number(fields.substr(0, separator), parts[i]))
+            return std::nullopt;
         fields.remove_prefix(std::min(separator + 1, fields.size()));
     }
     const uint64_t sector = (uint64_t{parts[0]} * 60 + parts[1]) * 75 + parts[2];
-    if (parts[1] >= 60 || parts[2] >= 75 || sector > std::numeric_limits<uint32_t>::max()) return bad_time();
-    return CueIndex{number, static_cast<uint32_t>(sector)};
+    if (parts[1] >= 60 || parts[2] >= 75 || sector > std::numeric_limits<uint32_t>::max()) return std::nullopt;
+    return static_cast<uint32_t>(sector);
+}
+
+inline std::expected<CueIndex, std::string> parse_cue_index(std::string_view fields) {
+    fields.remove_prefix(std::min(fields.find_first_not_of(" \t"), fields.size()));
+    const auto split = fields.find_first_of(" \t");
+    uint32_t number = 0;
+    if (split == std::string_view::npos || !cue_number(fields.substr(0, split), number) || number > 99)
+        return std::unexpected("invalid CUE INDEX number");
+    const auto sector = parse_cue_time(fields.substr(split));
+    if (!sector) return std::unexpected("invalid CUE INDEX time (expected MM:SS:FF)");
+    return CueIndex{number, *sector};
 }
 
 } // namespace qilin
