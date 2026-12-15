@@ -1,4 +1,4 @@
-// PowerVR block writes, game-free in both VRAM address views.
+// PowerVR block transfers, game-free in both VRAM address views.
 #include <array>
 #include <cstdio>
 #include <vector>
@@ -37,4 +37,21 @@ int main() {
             return 1;
         }
     }
+    for (uint32_t i = 0; i < kVramSize; ++i) actual[i] = static_cast<uint8_t>(i ^ (i >> 14));
+    const auto check_read = [&](uint32_t at, uint32_t size) {
+        std::fill_n(bytes.begin(), size + 2, uint8_t{0xA5});
+        read_vram64_block(actual.data(), at, bytes.data() + 1, size);
+        bool ok = bytes[0] == 0xA5 && bytes[size + 1] == 0xA5;
+        for (uint32_t i = 0; i < size; ++i) {
+            const uint32_t off = (at + i) & (kVramSize - 1);
+            const uint32_t linear = ((off & 4u) << 20) | ((off >> 1) & 0x003FFFFCu) | (off & 3u);
+            ok &= bytes[i + 1] == actual[linear];
+        }
+        if (!ok) std::fprintf(stderr, "VRAM read mismatch at %08X, %u bytes\n", at, size);
+        return ok;
+    };
+    for (uint32_t tail = 1; tail <= 16; ++tail)
+        for (uint32_t size = 0; size <= 24; ++size)
+            if (!check_read(kVramSize - tail, size)) return 1;
+    if (!check_read(7152, 12000) || !check_read(kVramSize - 325, 8077)) return 1;
 }

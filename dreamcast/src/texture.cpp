@@ -117,6 +117,21 @@ uint32_t twiddle(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
 
 void twiddle_tables(uint32_t w, uint32_t h, uint32_t* cols, uint32_t* rows) {
     const uint32_t m = std::min(w, h);
+    if (m != 0 && (m & (m - 1)) == 0) {
+        // Count in the even bit positions. The odd positions carry across the
+        // gaps when subtracting the mask, then the mask clears them again.
+        constexpr uint32_t even_bits = 0x55555555u;
+        uint32_t offset = 0;
+        for (uint32_t i = 0; i < m; ++i) {
+            rows[i] = offset;
+            cols[i] = offset << 1;
+            offset = (offset - even_bits) & even_bits;
+        }
+        const uint32_t square = m * m;
+        for (uint32_t x = m; x < w; ++x) cols[x] = cols[x - m] + square;
+        for (uint32_t y = m; y < h; ++y) rows[y] = rows[y - m] + square;
+        return;
+    }
     const auto spread = [m](uint32_t v, uint32_t shift) {  // v's bits below m, every other place from `shift`
         uint32_t i = 0;
         for (uint32_t bit = 0; (1u << bit) < m; ++bit) i |= ((v >> bit) & 1u) << (2 * bit + shift);
@@ -158,19 +173,20 @@ void decode_level(const Params& p, const uint8_t* data, uint32_t level, uint32_t
     if (vq(p.tcw)) {
         // The codebook: 256 blocks of four 16-bit texels, in twiddled order
         // ((0,0), (0,1), (1,0), (1,1) as x, y).
-        uint32_t book[256][4];
-        for (uint32_t e = 0; e < 256; ++e)
-            for (uint32_t k = 0; k < 4; ++k) book[e][k] = texel16(fmt, rd16(data, e * 4 + k));
         if (w == 1) {  // a block's first texel
-            out[0] = book[d[0]][0];
+            out[0] = texel16(fmt, rd16(data, uint32_t{d[0]} * 4));
             return;
         }
+        uint32_t book[256 * 4];
+        with_texel16(fmt, [&](auto conv) {
+            for (uint32_t k = 0; k < 256 * 4; ++k) book[k] = conv(rd16(data, k));
+        });
         if (w > 2 * kMaxSide || h > 2 * kMaxSide) unsupported(p);
         uint32_t cols[kMaxSide], rows[kMaxSide];
         twiddle_tables(w / 2, h / 2, cols, rows);
         for (uint32_t y = 0; y < h; y += 2)
             for (uint32_t x = 0; x < w; x += 2) {
-                const uint32_t* b = book[d[cols[x / 2] + rows[y / 2]]];
+                const uint32_t* b = book + uint32_t{d[cols[x / 2] + rows[y / 2]]} * 4;
                 out[y * w + x] = b[0], out[(y + 1) * w + x] = b[1], out[y * w + x + 1] = b[2], out[(y + 1) * w + x + 1] = b[3];
             }
         return;
@@ -218,8 +234,18 @@ void decode_level(const Params& p, const uint8_t* data, uint32_t level, uint32_t
         return;
     }
     with_texel16(fmt, [&](auto conv) {
-        for (uint32_t y = 0; y < h; ++y)
-            for (uint32_t x = 0; x < w; ++x) out[y * w + x] = x < row ? conv(rd16(d, y * row + x)) : 0u;
+        if (row == w) {
+            const uint32_t pixels = w * h;
+            for (uint32_t i = 0; i < pixels; ++i) out[i] = conv(rd16(d, i));
+            return;
+        }
+        const uint32_t visible = std::min(w, row);
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint8_t* src = d + y * row * 2u;
+            uint32_t* dst = out + y * w;
+            for (uint32_t x = 0; x < visible; ++x) dst[x] = conv(rd16(src, x));
+            std::fill(dst + visible, dst + w, 0u);
+        }
     });
 }
 

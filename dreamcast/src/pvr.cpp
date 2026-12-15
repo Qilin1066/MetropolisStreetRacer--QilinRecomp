@@ -273,13 +273,7 @@ const uint8_t* vram() { return g_vram; }
 // as on the console.
 void vram64_read(uint32_t offset, uint8_t* out, uint32_t n) {
     if (offset >= sizeof g_vram || n > sizeof g_vram) throw rt::Stop{rt::Stop::Unsupported, 0, offset};
-    // Four bytes at a time: each aligned four of the 64-bit view are together in one bank.
-    for (uint32_t k = 0; k < n;) {
-        const uint32_t off = (offset + k) & (sizeof g_vram - 1);
-        const uint32_t run = std::min(4u - (off & 3u), n - k);
-        std::memcpy(out + k, g_vram + (((off & 4u) << 20) | ((off >> 1) & 0x003FFFFCu) | (off & 3u)), run);
-        k += run;
-    }
+    detail::read_vram64_block(g_vram, offset, out, n);
 }
 uint64_t vram64_generation(uint32_t offset, uint32_t n) {
     if (offset >= sizeof g_vram || n > sizeof g_vram) throw rt::Stop{rt::Stop::Unsupported, 0, offset};
