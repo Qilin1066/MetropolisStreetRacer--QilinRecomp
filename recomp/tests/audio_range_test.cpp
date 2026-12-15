@@ -28,8 +28,11 @@ int main(int argc, char** argv) {
     struct Cleanup { fs::path root; ~Cleanup() { std::error_code ec; fs::remove_all(root,ec); } } cleanup{root};
     for (const char* name : {"data.bin","high.bin"}) { std::ofstream file(root/name,std::ios::binary); file.seekp(2047); file.put(0); }
     std::vector<uint8_t> audio(2*2352); audio[0]=0xfe; audio[1]=0xff; audio[2350]=0x34; audio[2351]=0x12; audio[4702]=0x78; audio[4703]=0x56;
-    { std::ofstream file(root/"audio.bin",std::ios::binary); file.write(reinterpret_cast<const char*>(audio.data()),std::streamsize(audio.size())); }
-    { std::ofstream file(root/"disc.gdi"); file << "5\n1 0 4 2048 data.bin 0\n2 100 0 2352 audio.bin 0\n3 45000 4 2048 high.bin 0\n4 45001 0 2352 audio.bin 0\n5 45003 0 2352 audio.bin 0\n"; }
+    for (const char* name : {"audio.bin", "audio-4.bin", "audio-5.bin"}) {
+        std::ofstream file(root/name, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(audio.data()), std::streamsize(audio.size()));
+    }
+    { std::ofstream file(root/"disc.gdi"); file << "5\n1 0 4 2048 data.bin 0\n2 100 0 2352 audio.bin 0\n3 45000 4 2048 high.bin 0\n4 45001 0 2352 audio-4.bin 0\n5 45003 0 2352 audio-5.bin 0\n"; }
     const auto disc = qilin::GdRom::open(root/"disc.gdi");
     if (!disc) { std::fprintf(stderr,"fixture: %s\n",disc.error().c_str()); return 2; }
     const auto valid=disc->read_audio(100,2);
