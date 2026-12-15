@@ -64,7 +64,7 @@ struct GdTrack {
     uint32_t end_with_postgap() const { return postgap_start() + postgap; }
 
     // CUE indexes 02 and later, as offsets in sectors from the file's start.
-    std::vector<uint32_t> sub_indexes;
+    std::vector<uint32_t> sub_indexes{};
     unsigned index_at(uint32_t sector) const {
         if (sector < index1()) return 0;
         const auto next = std::upper_bound(sub_indexes.begin(), sub_indexes.end(), sector - start);
