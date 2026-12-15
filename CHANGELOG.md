@@ -11,6 +11,11 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.13.4] - 2026-12-15
+
+- Lift the indirect Test Drive callback used when choosing a city.
+- Fix Windows descriptor-pool compiler warnings and use valid CUE test sector positions.
+
 ## [0.13.3] - 2026-12-14
 
 - Fix Windows launchers reporting a complete player kit as incomplete
