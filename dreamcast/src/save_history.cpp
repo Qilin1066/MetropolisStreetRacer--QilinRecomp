@@ -557,7 +557,7 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
         if (ec) return false;
         const auto last_write = fs::last_write_time(target, ec);
         if (ec) return false;
-        identity = std::to_string(size) + ":" + std::to_string(last_write.time_since_epoch().count());
+        identity = std::to_string(size) + ":" + std::to_string(static_cast<long long>(last_write.time_since_epoch().count()));
         return true;
     };
     const auto finish = [&] {

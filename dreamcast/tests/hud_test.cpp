@@ -99,6 +99,23 @@ int main() {
     check(!hud::adjustment_frame(scene, full.safe[0]), "three edges cannot identify the adjustment page");
     quad(scene, 4, 474.5f, 631, 1, 0.9f, false);
     check(hud::adjustment_frame(scene, full.safe[0]), "four native edges identify the preview, including its pulsing selected edge");
+    // The renderer may still be consuming this frame after the game updated the insets.
+    const auto submitted = hud::adjustment_frame_bounds(scene, {0, 0, 639, 479}, 50, full.minimum_depth);
+    check(submitted && *submitted == full.safe[0], "the preview uses the submitted edges while guest input advances");
+    check(!hud::adjustment_frame(scene, {9, 4, 626, 471}), "new guest insets cannot identify the previous preview frame");
+
+    ta::Scene zero_edges;
+    quad(zero_edges, 0, -0.5f, 640, 1, 0.9f, false);
+    quad(zero_edges, 0, 479.5f, 640, 1, 0.9f, false);
+    quad(zero_edges, -0.5f, 0, 1, 480, 0.9f, false);
+    quad(zero_edges, 639.5f, 0, 1, 480, 0.9f, false);
+    auto zero_preview = full;
+    zero_preview.safe[0] = {0, 0, 640, 480};
+    check(hud::adjustment_frame_bounds(zero_edges, {0, 0, 640, 480}, 50, full.minimum_depth) == zero_preview.safe[0],
+          "a zero-border frame spans the submitted viewport");
+    for (const auto& edge : hud::place(zero_edges, zero_preview, 640, 480, 2))
+        check(edge.frame, "full-width preview borders are placed as frame edges");
+
     const auto p = hud::place(scene, full, 640, 480, 2);
     check(p[0] == p[1] && p[0].player == 0, "gauge and needle move as one group");
     for (unsigned k : {2u, 4u, 5u}) check(p[k].player == -1, "menu controls, fades and world stay unchanged");

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <vector>
 
 #include "ta.hpp"
@@ -51,6 +52,8 @@ size_t strip_number(const ta::Scene& scene, ta::List list, size_t index);
 // Identify four thin boundary lines, or all nine native panel patches when
 // tile > 0. Require the complete frame before moving any pieces.
 bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile = 0);
+// Recover the thin-line frame from the submitted picture while the next input is already being applied.
+std::optional<Rect> adjustment_frame_bounds(const ta::Scene& scene, const Rect& limits, float max_inset, float minimum_depth);
 float frame_coordinate(float value, float low, float high, float tile, float scale, float ui);
 
 }  // namespace dreamcast::hud

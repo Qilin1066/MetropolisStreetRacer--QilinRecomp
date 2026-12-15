@@ -129,6 +129,36 @@ bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile) {
     return edges == (tile > 0 ? 511u : 15u);
 }
 
+std::optional<Rect> adjustment_frame_bounds(const ta::Scene& scene, const Rect& limits, float max_inset, float minimum_depth) {
+    const float right = limits.x + limits.width, bottom = limits.y + limits.height;
+    Box frame{right, bottom, limits.x, limits.y};
+    for_each_strip(scene, [&](size_t, const ta::Strip& strip) {
+        if (strip.textured || strip.count < 3 || size_t(strip.first) + strip.count > scene.vertices.size()) return;
+        const ta::Vertex* vertices = scene.vertices.data() + strip.first;
+        if (!(vertices[0].z >= minimum_depth)) return;
+        const auto box = bounds(strip, vertices);
+        if (!box) return;
+        const auto& b = *box;
+        const float width = b.x1 - b.x0, height = b.y1 - b.y0;
+        const float x = (b.x0 + b.x1) * 0.5f, y = (b.y0 + b.y1) * 0.5f;
+        if (height <= 8.01f && width >= limits.width - 2 * max_inset &&
+            b.x0 >= limits.x && b.x0 <= limits.x + max_inset && b.x1 <= right && b.x1 >= right - max_inset &&
+            ((y >= limits.y && y <= limits.y + max_inset) || (y <= bottom && y >= bottom - max_inset))) {
+            frame.x0 = std::min(frame.x0, b.x0);
+            frame.x1 = std::max(frame.x1, b.x1);
+        }
+        if (width <= 8.01f && height >= limits.height - 2 * max_inset &&
+            b.y0 >= limits.y && b.y0 <= limits.y + max_inset && b.y1 <= bottom && b.y1 >= bottom - max_inset &&
+            ((x >= limits.x && x <= limits.x + max_inset) || (x <= right && x >= right - max_inset))) {
+            frame.y0 = std::min(frame.y0, b.y0);
+            frame.y1 = std::max(frame.y1, b.y1);
+        }
+    });
+    const Rect safe{frame.x0, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0};
+    if (!adjustment_frame(scene, safe)) return std::nullopt;
+    return safe;
+}
+
 std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports, unsigned width,
                              unsigned height, float widening) {
     std::vector<Placement> result;
@@ -152,12 +182,6 @@ std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports,
             result[i].frame = result[i].frame_sliced = true;
             return;
         }
-        bool preview_sprite = viewports.preview && viewports.frame_tile > 0 && s.textured;
-        for (unsigned k = 0; preview_sprite && k < s.count; ++k)
-            preview_sprite = v[k].z == v[0].z;
-        if (!overlay(width, s, v) && !preview_sprite) return;
-        for (const Rect& r : viewports.centred)
-            if (r.width > 0 && r.height > 0 && contains(r, b, 1.0f)) return;
         if (viewports.preview && !s.textured && frame_edge(b, viewports.safe[0])) {
             result[i].player = 0;
             result[i].frame = true;
@@ -165,6 +189,12 @@ std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports,
             if (result[i].frame_vertical) result[i].x = (b.x0 + b.x1) * 0.5f * (widening - 1.0f);
             return;
         }
+        bool preview_sprite = viewports.preview && viewports.frame_tile > 0 && s.textured;
+        for (unsigned k = 0; preview_sprite && k < s.count; ++k)
+            preview_sprite = v[k].z == v[0].z;
+        if (!overlay(width, s, v) && !preview_sprite) return;
+        for (const Rect& r : viewports.centred)
+            if (r.width > 0 && r.height > 0 && contains(r, b, 1.0f)) return;
         for (unsigned p = 0; p < std::min(viewports.count, 4u); ++p) {
             const Rect& r = viewports.player[p];
             if (!contains_hud(r, b, width, height)) continue;
