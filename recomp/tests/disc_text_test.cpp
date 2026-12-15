@@ -131,9 +131,9 @@ unsigned check_iso(const std::filesystem::path& root) {
     // one block. Give the last record more bytes than remain in its block.
     record(pvd + 156, std::string_view("\0", 1), base + 20, 2 * block, true, 1);
     for (size_t i = 0; i < 9; ++i) {
-        auto* entry = sector(21) + i * 220;
-        record(entry, "FILE" + std::to_string(i) + ";1", base + 24, 0, false, 0);
-        entry[0] = 220;
+        auto* directory_entry = sector(21) + i * 220;
+        record(directory_entry, "FILE" + std::to_string(i) + ";1", base + 24, 0, false, 0);
+        directory_entry[0] = 220;
     }
     auto* last = sector(21) + 9 * 220;
     record(last, "LAST;1", base + 24, 0, false, 0);

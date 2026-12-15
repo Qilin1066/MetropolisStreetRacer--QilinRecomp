@@ -11,7 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
-## [0.13.5] - 2026-12-15
+## [0.13.6] - 2026-12-15
 
 - Lift the indirect Test Drive callback used when choosing a city.
 - Fix Windows descriptor-pool compiler warnings and use valid CUE test sector positions.
