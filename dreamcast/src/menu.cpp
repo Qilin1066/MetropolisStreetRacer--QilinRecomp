@@ -2,6 +2,7 @@
 // The settings menu (menu.hpp), from Punch-Out's, kept in step. Runtime code: no std::format.
 #include "menu.hpp"
 
+#include <utility>
 #include <array>
 #include <cmath>
 
@@ -373,6 +374,10 @@ void Menu::tick() {
     if (!ok_) return;
     if (opening_ && parked_) {
         opening_ = false, open_ = true, hint_ = false;
+        // close() clears ImGui's focus, and ImGui focuses a window by itself only when it is new or missed a frame:
+        // with no frames between visits (no overlay up), the window would open unfocused, and a controller or the
+        // keyboard can't move in an unfocused window (GitHub issue 11). So focus it at the first frame of every visit.
+        focus_next_ = true;
         ImGui::GetIO().ClearEventsQueue();
         ImGui::GetIO().ClearInputKeys();
         ImGui::GetIO().ClearInputMouse();
@@ -565,6 +570,7 @@ void Menu::draw_menu() {
     ImGui::SetNextWindowPos(at);
     ImGui::SetNextWindowSize(size);
     ImGui::SetNextWindowBgAlpha(0.88f);
+    if (std::exchange(focus_next_, false)) ImGui::SetNextWindowFocus();
     ImGui::Begin("Settings", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
     ImGui::TextUnformatted(QILIN_APP_TITLE " - settings (the game is paused)");
     // Close and Quit, top right on every page (Quit was at the bottom of the Game page, easy to miss).
