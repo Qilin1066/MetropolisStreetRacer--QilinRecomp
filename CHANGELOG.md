@@ -11,6 +11,16 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.13.10] - 2026-12-16
+
+- Fix the Test Drive crash after choosing a city: the recompiler now finds the callbacks the game reaches only through stored pointers (#12, #9).
+- Take controller and keyboard input in the settings menu every time it is opened, not only the first time.
+- Put the build's version and platform on the first line of every log and crash report.
+- Stop a clipped sample's overshoot carrying into the following samples of ADX music and sound.
+- Stop the game crashing when a disc folder holds an entry it can't read.
+- Tell the player what to do at the wrong-disc and LAUNCH BROWSER stops, and name a missing `IP.BIN` or an intro over the size limit in the log.
+- Correct the README: the Mac download needs macOS 14.5 (not 10.15), widescreen and high refresh rates are done, and the Aspect ratio and Frame rate settings are named.
+
 ## [0.13.9] - 2026-12-15
 
 - Lift the indirect Test Drive callback used when choosing a city.
