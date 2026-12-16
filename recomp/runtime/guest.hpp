@@ -899,7 +899,12 @@ inline void mac_l(Context& c, uint32_t a, uint32_t b) {
     c.macl = static_cast<uint32_t>(mac);
 }
 // mac.w: MACH:MACL += (signed 16-bit) a * b; with S set, MACL alone
-// saturates to 32 bits and overflow sets MACH to 1.
+// saturates to 32 bits and overflow sets MACH to 1 (the whole register: from
+// 0xABCDEF12 to 0x00000001), otherwise MACH is unchanged. That is what the
+// Dreamcast's own SH-4, the SH7091, was measured to do (QEMU commit 7227c0cd,
+// 2024, its tests/tcg/sh4/test-macw.c). Written descriptions differ (the SH-1
+// manual sets MACH's lowest bit; MAME leaves MACH alone): the chip wins. The
+// differential test's QEMU 8.2 predates that commit: it adds into MACH too.
 inline void mac_w(Context& c, uint32_t a, uint32_t b) {
     const int32_t product = int32_t(int16_t(a)) * int16_t(b);
     if (c.s) {

@@ -2,7 +2,7 @@
 
 **Plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone.
 
-A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega, Dreamcast, 2000) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK (macOS 10.15 or later).
+A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega, Dreamcast, 2000) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK: the macOS download needs macOS 14.5 (Sonoma) or later, for the Command Line Tools of Xcode 16 that build the game on the player's Mac.
 
 > **No game data is included, and none ever will be.** You need your own copy of the game: the North American disc (`MK-51012`, `V1.010`), as a Redump-style `.cue` with its `.bin` tracks, a `.gdi` or a `.chd`. The tools read the disc image, or its extracted files, from a path you give them.
 
@@ -46,7 +46,7 @@ The game boots through its title cards to the title screen and the attract demo,
 | Differential test against QEMU's SH-4 | 🔨 0 failures; 5,241 of 5,252 functions conclusive in the v0.9.0 run (`docs/recompiler-core.md`) |
 | Sound | 🔨 the game's sound driver (`MANATEE.DRV`) is lifted from ARM7 to C++ and runs on its own thread (`docs/sound.md`) |
 | Runtime: start-up, guest threads, interrupts, GD-ROM, memory card, clock, launcher replaced natively | ✅ enough for the menus and the first race (`docs/runtime.md`) |
-| Graphics | ✅ the menus, the attract demo and the race are drawn; widescreen not yet (the game's cameras stay 4:3) |
+| Graphics | ✅ the menus, the attract demo and the race are drawn; widescreen races and attract demo to 21:9 and beyond, the menus and HUD 4:3 (`docs/runtime.md`, "Widescreen") |
 | Intro movie (Sofdec, through pl_mpeg and an ADX decoder) | 🔨 written (`msr/src/movie.cpp`, `adx.cpp`) |
 
 ## Playing
@@ -84,7 +84,7 @@ build-game/msr path/to/game.cue                            # or the extracted fo
 A controller, or the keyboard, is the pad on port A. Keys: Z X A S for A B X Y, Return for Start, I J K L for the d-pad, arrows for the stick, Q and W for the triggers; all can be rebound.
 
 - **F1** or **Esc** (controller: Back + Start): settings. **F3**: frame times. **F9**: capture the next frames for a bug report (with the log and the settings, one `.tar` in `captures` in the data folder: send it). **F11** or **Alt+Enter**: full screen.
-- The menu sets resolution, anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode.
+- The menu sets resolution, the aspect ratio (wider than 4:3, races and the attract demo show more of the world; the menus and HUD stay 4:3), the frame rate in races (`original` 30, a number up to 1000, the display's refresh or unlimited, with the cars' physics kept at the original's step), anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode.
 - `msr.ini`, the memory card, flash memory, F9's captures and the log (`msr.log`, and `msr.old.log` the run before) live in `%LOCALAPPDATA%\qilin\msr`, `~/Library/Application Support/qilin/msr` or `$XDG_DATA_HOME/qilin/msr` (default `~/.local/share/qilin/msr`); `QILIN_SAVE_DIR` overrides.
 - The game's own Clock Settings screen comes up at every start: its races follow the time of day.
 
@@ -190,6 +190,6 @@ The game itself is Sega's and Bizarre Creations' and is not covered by anything 
 - **Vulkan 1.3 only**, on a baseline the Pi 4's driver offers, so one render path runs everywhere.
 - **The hardware-facing code is replaced natively**: boot ROM, system layer, GD-ROM, graphics, sound output, controllers, memory cards and the launcher. The C runtime and software libraries are lifted with the game.
 - **Ground truth is Flycast** running the original game; the differential test uses QEMU's SH-4.
-- **Display enhancements** can be compared with the console picture through the **Original** checkbox. Widescreen to 21:9 and high refresh rates are planned.
+- **Display enhancements** can be compared with the console picture through the **Original** checkbox. Widescreen (to 21:9 and beyond) and race frame rates above the console's 30 are there, with the cars' physics kept at the original's step.
 
 See [`docs/`](docs/) for the roadmap and the analysis notes.

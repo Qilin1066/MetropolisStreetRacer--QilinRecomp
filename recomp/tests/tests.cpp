@@ -591,6 +591,82 @@ void test_cfg() {
         CHECK(std::ranges::find(cfg_late.rejected(), B + 0x30) == cfg_late.rejected().end());
     }
 
+    // Entries known only from a pointer the code keeps (issue #12's callback): a function is split
+    // at one when nothing it does changes. C, after the C library's copy at 0x8C11BAE0, branches
+    // past its second entry E, so the cut at E needs another at F; C2's E2 is inside a loop that
+    // would cross the cut, and stays inside C2.
+    {
+        const BootFile kept = program({
+            /* 00 main */ 0xD104,  // mov.l 0x14,r1     (C)
+            /* 02 */ 0x410B,       // jsr @r1
+            /* 04 */ 0x0009,       // nop
+            /* 06 */ 0xD104,       // mov.l 0x18,r1     (C2)
+            /* 08 */ 0x410B,       // jsr @r1
+            /* 0a */ 0x0009,       // nop
+            /* 0c */ 0xD203,       // mov.l 0x1c,r2     (E: kept, never called here)
+            /* 0e */ 0xD304,       // mov.l 0x20,r3     (E2: likewise)
+            /* 10 */ 0x000B,       // rts
+            /* 12 */ 0x0009,       // nop
+            /* 14 */ 0x0030, 0x8C01, 0x0050, 0x8C01, 0x0038, 0x8C01, 0x0052, 0x8C01,
+            /* 24 */ 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            /* 30 C */ 0xC807,     // tst #7,r0
+            /* 32 */ 0x8B04,       // bf 0x3e
+            /* 34 */ 0x7401,       // add #1,r4
+            /* 36 */ 0x7401,       // add #1,r4         (and on into E)
+            /* 38 E */ 0x7402,     // add #2,r4
+            /* 3a */ 0x000B,       // rts
+            /* 3c */ 0x0009,       // nop
+            /* 3e F */ 0x7403,     // add #3,r4
+            /* 40 */ 0x000B,       // rts
+            /* 42 */ 0x0009,       // nop
+            /* 44 */ 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            /* 50 C2 */ 0x7401,    // add #1,r4
+            /* 52 E2 */ 0x4510,    // dt r5
+            /* 54 */ 0x8BFC,       // bf 0x50           (back across E2)
+            /* 56 */ 0x000B,       // rts
+            /* 58 */ 0x0009,       // nop
+        });
+        Cfg cfg_kept(kept);
+        cfg_kept.run();
+        const auto& split = cfg_kept.functions();
+        CHECK(split.size() == 5);
+        CHECK(split.contains(B + 0x38) && split.at(B + 0x38).origin == Origin::Literal);
+        CHECK(split.contains(B + 0x3E) && split.at(B + 0x3E).origin == Origin::TailCall);
+        if (split.contains(B + 0x30)) {
+            const Function& first = split.at(B + 0x30);
+            CHECK(first.end == B + 0x38 && first.falls_into == B + 0x38 && first.tails.size() == 1 &&
+                  first.tails.at(B + 0x32) == B + 0x3E);
+        }
+        CHECK(!split.contains(B + 0x52) && split.contains(B + 0x50) && split.at(B + 0x50).end == B + 0x5A);
+        CHECK(cfg_kept.trial(B + 0x52).contains("can't be split"));
+    }
+    // A function that restores PR, sets the next one's argument and runs into it (the game's
+    // 0x8C0715E0: lds.l @r15+,pr; mov #0,r4, into 0x8C07160A) has its epilogue done.
+    {
+        const BootFile args = program({
+            /* 00 main */ 0xD102,  // mov.l 0x0c,r1     (Y)
+            /* 02 */ 0x410B,       // jsr @r1
+            /* 04 */ 0x0009,       // nop
+            /* 06 */ 0xD202,       // mov.l 0x10,r2     (X: kept, never called here)
+            /* 08 */ 0x000B,       // rts
+            /* 0a */ 0x0009,       // nop
+            /* 0c */ 0x001C, 0x8C01, 0x0014, 0x8C01,
+            /* 14 X */ 0x4F22,     // sts.l pr,@-r15
+            /* 16 */ 0xE001,       // mov #1,r0
+            /* 18 */ 0x4F26,       // lds.l @r15+,pr
+            /* 1a */ 0xE400,       // mov #0,r4         (and on into Y)
+            /* 1c Y */ 0xE002,     // mov #2,r0
+            /* 1e */ 0x000B,       // rts
+            /* 20 */ 0x0009,       // nop
+        });
+        Cfg cfg_args(args);
+        cfg_args.run();
+        const auto& with_args = cfg_args.functions();
+        CHECK(with_args.size() == 3);
+        CHECK(with_args.contains(B + 0x14) && with_args.at(B + 0x14).origin == Origin::Literal &&
+              with_args.at(B + 0x14).falls_into == B + 0x1C);
+    }
+
     // Floating-point mode: FPSCR's PR, SZ and FR followed through the function.
     {
         using Modes = std::vector<std::pair<uint32_t, uint8_t>>;
@@ -1036,6 +1112,18 @@ void test_lifter() {
         c.mach = 0xABCDEF12u;
         rt::mac_w(c, 1, 1);
         CHECK(c.macl == 0x80000001u && c.mach == 0xABCDEF12u);
+        // The values measured on the SH7091 (docs in guest.hpp): saturated, MACH becomes 1;
+        // in range, MACH is kept, and without S the sum carries into it.
+        c.mach = 0xABCDEF12u, c.macl = 0x7FFFFFFAu;
+        rt::mac_w(c, 2, 3);
+        CHECK(c.mach == 1 && c.macl == 0x7FFFFFFFu);
+        c.mach = 0x0000000Fu, c.macl = 0xFFFFFFFFu;
+        rt::mac_w(c, 0x7FFFu, 0x7FFFu);
+        CHECK(c.mach == 0x0000000Fu && c.macl == 0x3FFF0000u);
+        c.s = 0, c.mach = 0xABCDEF12u, c.macl = 0x7FFFFFFAu;
+        rt::mac_w(c, 2, 3);
+        CHECK(c.mach == 0xABCDEF12u && c.macl == 0x80000000u);
+        c.s = 1;
         c = {};
         c.macl = 0xFFFFFFFFu;
         rt::mac_w(c, 0xFFFFu, 1);  // -1 * 1 added to 0x00000000_FFFFFFFF
@@ -2367,6 +2455,26 @@ void test_folder_drive() {
     CHECK(shinobi::Drive::of_folder(dir, why) == nullptr && why.find("too long") != std::string::npos);
     fs::remove(long_name);
 #endif
+    // IP.BIN and the layout are found in any case, as the game's files are: a copy made on a
+    // system that changes names' case is the same disc on a case-sensitive file system too.
+    fs::remove(dir / "IP.BIN");
+    fs::remove(dir / "disc.json");
+    write(dir / "ip.bin", std::string(32768, 'i'));
+    write(dir / "DISC.JSON", good_layout);
+    drive = shinobi::Drive::of_folder(dir, why);
+    CHECK(drive != nullptr);
+    CHECK(drive && drive->read(45000, s) && s[0] == 'i');
+    drive.reset();
+    fs::remove(dir / "DISC.JSON");
+    const fs::path outer = dir.parent_path() / "qilin_folder_drive_test_outer";
+    fs::remove_all(outer);
+    fs::create_directories(outer);
+    fs::rename(dir, outer / "disc");
+    write(outer / "Disc.Json", good_layout);  // beside the folder, as qilin extract --out writes it
+    drive = shinobi::Drive::of_folder(outer / "disc", why);
+    CHECK(drive != nullptr);
+    drive.reset();
+    fs::remove_all(outer);
     fs::remove_all(dir);
 }
 

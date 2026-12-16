@@ -385,6 +385,8 @@ void execute() {
                                                 "a jump to no function", "a return to an unexpected address",
                                                 "an operation the port doesn't support"};
         static_assert(std::size(kKind) == arm::Stop::Unsupported + 1, "a name for each of arm::Stop's kinds");
+        for (std::FILE* out : {stderr, rt::log_file()})
+            if (out) rt::write_build_line(out);
         rt::log("%s: the sound driver stopped: %s at %06X (value %08X)", rt::app_name(), s.kind < std::size(kKind) ? kKind[s.kind] : "a stop of an unknown kind",
                 s.pc, s.value);
         for (std::FILE* out : {stderr, rt::log_file()}) {

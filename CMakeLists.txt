@@ -295,6 +295,9 @@ if(QILIN_HOST)
 else()
     target_include_directories(shinobi_hw PRIVATE dreamcast/src)
     target_include_directories(shinobi_hw PUBLIC host/include)  # settings' value types, without the host implementation
+    # The guest clock the real-time clock counts from (dreamcast::guest_ns), which dreamcast_hw
+    # brings with the host layer.
+    target_sources(shinobi_hw PRIVATE dreamcast/src/clock.cpp)
 endif()
 
 # ---- The game's own port (msr/src): the launcher's replacement, the ADX decoder, the
@@ -329,6 +332,13 @@ set(QILIN_KIT_LIBRARIES msr_game_archive msr_port shinobi_hw dreamcast_hw dreamc
 set(QILIN_KIT_CXXFLAGS -ffp-contract=off -fno-fast-math -frounding-math)
 if(QILIN_BRINGUP)
     list(APPEND QILIN_KIT_CXXFLAGS -DQILIN_BRINGUP)
+endif()
+# Android's on-device build compiles the lifted code with the flags written in DeviceBuild.java
+# and DeviceRecipe.java (tools/player-kit/android), not from build-flags.txt.
+if(ANDROID AND QILIN_PLAYER_KIT AND NOT "${QILIN_KIT_CXXFLAGS}" STREQUAL "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    message(FATAL_ERROR "the Android kit's lifted code is compiled on the device with -ffp-contract=off -fno-fast-math "
+                        "-frounding-math, not ${QILIN_KIT_CXXFLAGS}: configure it with -DQILIN_BRINGUP=OFF, or change "
+                        "tools/player-kit/android with it")
 endif()
 
 if(QILIN_HOST)

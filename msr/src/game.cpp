@@ -54,29 +54,24 @@ void call_handler(rt::Context& c, uint32_t handler, uint32_t intevt) {
     rt::lds_fpscr(c.fpscr, saved.fpscr, handler);
 }
 
-}  // namespace
-
-void timer_interrupt(rt::Context& c, uint32_t intevt) {
+// The handler the table has for `intevt`, called; an interrupt enabled with none installed stops.
+void take(rt::Context& c, uint32_t intevt) {
     const uint32_t h = table_handler(intevt);
-    if (!h) throw rt::Stop{rt::Stop::Unsupported, c.pr, intevt};  // enabled with no handler installed
+    if (!h) throw rt::Stop{rt::Stop::Unsupported, c.pr, intevt};
     call_handler(c, h, intevt);
 }
 
+}  // namespace
+
+void timer_interrupt(rt::Context& c, uint32_t intevt) { take(c, intevt); }
+
 // The level-6 interrupt (IRL 9, INTEVT 0x320): the graphics chip's events.
-void graphics_interrupt(rt::Context& c) {
-    const uint32_t h = table_handler(0x320u);
-    if (!h) throw rt::Stop{rt::Stop::Unsupported, c.pr, 0x320u};  // enabled with no handler installed
-    call_handler(c, h, 0x320u);
-}
+void graphics_interrupt(rt::Context& c) { take(c, 0x320u); }
 
 // The level-4 interrupt (IRL 11, INTEVT 0x360): the system bus's DMA events
 // (GD-ROM, Maple, G2) and the sound chip's. This game's level-4 handler is
 // its own (lifted): it reads the status and acknowledges each event itself.
-void system_bus_interrupt(rt::Context& c) {
-    const uint32_t h = table_handler(0x360u);
-    if (!h) throw rt::Stop{rt::Stop::Unsupported, c.pr, 0x360u};  // enabled with no handler installed
-    call_handler(c, h, 0x360u);
-}
+void system_bus_interrupt(rt::Context& c) { take(c, 0x360u); }
 
 // set_console and on_sound_mode: msr/src/console.cpp, with Shinobi's settings queries.
 

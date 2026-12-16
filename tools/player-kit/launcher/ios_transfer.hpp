@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "disc_files.hpp"
-#include "../../../recomp/runtime/disc_track_path.hpp"
 #include "hash.hpp"
 #include "kit.hpp"
 #include "platform.hpp"

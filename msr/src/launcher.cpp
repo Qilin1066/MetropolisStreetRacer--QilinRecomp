@@ -60,8 +60,9 @@ void start_program(rt::Context& c) {
     std::vector<std::string> args = launcher_arguments(command, program);
     if (program == "1ST_READ.BIN") throw StartGame{std::move(args)};
     if (program == "SG_DPLDR.BIN")
-        rt::fatal("the game starts the web browser's loader (%s): there is no browser in this port, and what "
-                  "its menu entry should do instead isn't decided (docs/disc-and-boot-analysis.md)",
+        rt::fatal("the game starts the web browser's loader (%s): this port has no web browser, so the game's "
+                  "LAUNCH BROWSER entry can't be used. Start the game again and leave that entry alone; what the game "
+                  "saved to the memory card is kept (what the entry should do instead isn't decided: docs/disc-and-boot-analysis.md)",
                   command.c_str());
     rt::fatal("the game starts a program the port doesn't know: \"%s\" (only the launcher, 1st_read.bin, is "
               "replaced; docs/disc-and-boot-analysis.md)",

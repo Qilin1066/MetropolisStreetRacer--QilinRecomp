@@ -112,12 +112,15 @@ std::optional<std::vector<uint8_t>> read_in_folder(const std::filesystem::path& 
                                                    size_t limit) {
     std::filesystem::path at = folder;
     for (const std::string_view part : parts) {
+        // Stepped with an error code: the range-for's increment throws on a folder entry that
+        // can't be read, which ended the game with "an exception nobody caught" instead of the
+        // missing file's message.
         std::error_code ec;
         bool found = false;
-        for (const auto& e : std::filesystem::directory_iterator(at, ec)) {
-            const std::string name = qilin::utf8_path(e.path().filename());
+        for (std::filesystem::directory_iterator it(at, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string name = qilin::utf8_path(it->path().filename());
             if (std::ranges::equal(name, part, [](char x, char y) { return std::toupper(static_cast<unsigned char>(x)) == y; })) {
-                at = e.path(), found = true;
+                at = it->path(), found = true;
                 break;
             }
         }
@@ -139,6 +142,7 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
         if (!program || program->empty()) rt::fatal("%s: missing, oversized or unreadable MSR.BIN", shown.c_str());
         d.program = std::move(*program);
         if (auto ip = read_in_folder(path, {"IP.BIN"}, kProgram - kIpBin)) d.ip_bin = std::move(*ip);
+        else rt::log("msr: no readable IP.BIN in %s (qilin extract writes it): its place in RAM (0x%08X) stays empty", shown.c_str(), kIpBin);
         if (load_intro) {
             if (auto movie = read_in_folder(path, {"MOVIES", "MSR.SFD"}, kMaxIntroBytes)) d.movie = std::move(*movie);
             else rt::log("msr: skipping missing or unreadable intro in %s", shown.c_str());
@@ -158,9 +162,17 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
             auto bytes = disc->read_file(f);
             if (!bytes) rt::fatal("%s: MSR.BIN: %s", shown.c_str(), bytes.error().c_str());
             d.program = std::move(*bytes);
-        } else if (load_intro && f.path == "MOVIES/MSR.SFD" && f.size <= kMaxIntroBytes) {
-            if (auto bytes = disc->read_file(f)) d.movie = std::move(*bytes);
-            else rt::log("msr: cannot read intro in %s: %s", shown.c_str(), bytes.error().c_str());
+        } else if (load_intro && f.path == "MOVIES/MSR.SFD") {
+            if (f.size > kMaxIntroBytes) {
+                rt::log("msr: the intro in %s is %llu bytes, more than the %u MB allowed for it (a damaged image?): not shown",
+                        shown.c_str(), static_cast<unsigned long long>(f.size), kMaxIntroBytes >> 20);
+                load_intro = false;  // said why: not again below
+            } else if (auto bytes = disc->read_file(f)) {
+                d.movie = std::move(*bytes);
+            } else {
+                rt::log("msr: cannot read intro in %s: %s", shown.c_str(), bytes.error().c_str());
+                load_intro = false;
+            }
         }
     if (d.program.empty()) rt::fatal("%s: no MSR.BIN on this disc (is it Metropolis Street Racer?)", shown.c_str());
     if (load_intro && d.movie.empty()) rt::log("msr: skipping missing or unreadable intro in %s", shown.c_str());
@@ -197,8 +209,11 @@ int run(int argc, char** argv) {
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
     argv = command_line.values();
+    // A wrong command line opens no log (that would move the last run's to <game>.old.log):
+    // the build line and the usage to stderr.
     if (argc != 2) {
-        std::fprintf(stderr, "usage: msr <disc image (.cue, .gdi or .chd), or a folder of the extracted disc>\n");
+        std::fprintf(stderr, "%s\nusage: msr <disc image (.cue, .gdi or .chd), or a folder of the extracted disc>\n",
+                     dreamcast::program::build_line());
         return 1;
     }
     // The log, crash reports and the process's priority (dreamcast/src/program.hpp).
@@ -213,9 +228,15 @@ int run(int argc, char** argv) {
     Disc disc = read_disc(qilin::native_path(argv[1]), load_intro);
     // The game this build was lifted from, and nothing else: lifted code is that file's.
     const std::string sha = qilin::sha256_hex(disc.program);
+    // qilin lift builds only from the supported disc's MSR.BIN (known_builds.cpp), so a mismatch
+    // means this image is another disc: another region's, or a patched or damaged copy. Building
+    // again from it can't help; say which disc the game plays, not only what differs.
     if (sha != rt::g_lifted_sha256)
-        rt::fatal("this disc's MSR.BIN (SHA-256 %s) isn't the one this build was made from (%s)", sha.c_str(),
-                  rt::g_lifted_sha256);
+        rt::fatal("this disc's MSR.BIN (SHA-256 %s) isn't the one this build was made from (%s). The game plays "
+                  "only the North American disc (MK-51012 V1.010), unchanged: this image is another region's disc, "
+                  "or a patched or damaged copy. Start the game with an image of that disc, such as the one it was "
+                  "built from",
+                  sha.c_str(), rt::g_lifted_sha256);
 
     // Static: run returns (a stop's report, the game's end) with the sound, interrupt and display
     // threads still using guest memory, and main ends the process without destructors. A local
@@ -359,6 +380,7 @@ char* g_args[3];
 
 int main(int argc, char** argv) {
     qilin::host::ios::start();
+    dreamcast::program::open_log();  // the build line first, even where no disc is found (run's call then does nothing)
     rt::on_fatal(qilin::host::ios::show_fatal);
     g_disc = disc_in_documents();
     if (qilin::host::ios::self_test()) {

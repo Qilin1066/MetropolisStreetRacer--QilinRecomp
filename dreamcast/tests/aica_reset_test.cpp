@@ -29,8 +29,15 @@ void map(const Device& device) {
 }
 }  // namespace qilin::rt
 
+bool sound_line = false;  // the sound chip's external event (bit 1)
+
 namespace dreamcast {
-void raise_external_event(unsigned) {}
+void raise_external_event(unsigned bit) {
+    if (bit == 1) sound_line = true;
+}
+void clear_external_event(unsigned bit) {
+    if (bit == 1) sound_line = false;
+}
 }  // namespace dreamcast
 
 namespace dreamcast::sound {
@@ -81,5 +88,24 @@ int main() {
                      "driver command batch mixes elapsed audio before changing pan and CD gains");
     const auto* chip = dreamcast::sound_registers();
     passed &= expect(chip[0xA4u] == 11 && chip[0x2041u] == 2 && chip[0x2045u] == 5, "driver applies new pan and CD gains");
+
+    // The interrupt to the SH-4 (0x9F): pending in MCIPD, up only while MCIEB
+    // enables it, and down again when the SH-4 writes MCIRE.
+    constexpr uint32_t kMciEb = kRegs + 0x28B4u, kMciPd = kRegs + 0x28B8u, kMciRe = kRegs + 0x28BCu;
+    constexpr uint32_t kInterrupt = 0x9Fu;
+    write(kQueue + 48, kInterrupt);
+    write(kFlag, 1);
+    passed &= expect(registers.read(kMciPd, 4) == 0x20u && !sound_line, "a disabled interrupt is pending without the line");
+    registers.write(kMciEb, 0x20u, 4);
+    passed &= expect(sound_line, "enabling a pending interrupt raises the line");
+    registers.write(kMciRe, 0x20u, 1);
+    passed &= expect(registers.read(kMciPd, 4) == 0 && registers.read(kMciRe, 4) == 0 && !sound_line,
+                     "MCIRE clears the pending interrupt and drops the line");
+    write(kQueue + 64, kInterrupt);
+    write(kFlag, 1);
+    passed &= expect(sound_line, "the next interrupt raises the line again");
+    registers.write(kMciPd, 0x40u, 4);
+    registers.write(kMciRe, 0x20u, 4);
+    passed &= expect(registers.read(kMciPd, 4) == 0 && !sound_line, "the SH-4 cannot raise the sound CPU's interrupts");
     return passed ? 0 : 1;
 }

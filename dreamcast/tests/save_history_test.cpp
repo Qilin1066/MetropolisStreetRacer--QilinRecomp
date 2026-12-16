@@ -19,6 +19,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 #include "save_history.hpp"
@@ -73,7 +75,14 @@ bool write(const fs::path& p, const std::string& text) {
 }  // namespace
 
 int main() {
-    const fs::path dir = fs::temp_directory_path() / fs::path(u8"dreamcast_save_history_保_é");
+    // One folder per process: sibling repos' copies of this test may run at once.
+#if defined(_WIN32)
+    const unsigned long process = GetCurrentProcessId();
+#else
+    const unsigned long process = static_cast<unsigned long>(getpid());
+#endif
+    const fs::path dir = fs::temp_directory_path() /
+                         (fs::path(u8"dreamcast_save_history_保_é_") += std::to_string(process));
     fs::remove_all(dir);
     fs::create_directories(dir);
     const fs::path card = dir / "memory_card_a1.bin";

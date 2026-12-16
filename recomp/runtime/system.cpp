@@ -111,6 +111,7 @@ void call_guest(Context& c, uint32_t entry) {
 }
 
 void report(std::FILE* out, const Stop& s, const Context* c) {
+    write_build_line(out);
     std::fprintf(out, "stopped: %s\n", kind_name(s.kind));
     if (s.kind == Stop::NotLifted) std::fprintf(out, "  function fn_%08X\n", s.pc);
     else std::fprintf(out, "  at %08X (in fn_%08X), value %08X\n", s.pc, function_containing(s.pc), s.value);
@@ -154,12 +155,18 @@ void backtrace(std::FILE* out, const Context& c, uint32_t stack_top, unsigned mo
 namespace {
 void (*g_show_fatal)(const char*) = nullptr;
 std::atomic<std::FILE*> g_log_file{nullptr};
+const char* g_build_line = nullptr;
 }
 
 void on_fatal(void (*show)(const char* message)) { g_show_fatal = show; }
 
 void set_log_file(std::FILE* file) { g_log_file.store(file, std::memory_order_release); }
 std::FILE* log_file() { return g_log_file.load(std::memory_order_acquire); }
+
+void set_build_line(const char* line) { g_build_line = line; }
+void write_build_line(std::FILE* out) {
+    if (g_build_line) std::fprintf(out, "%s\n", g_build_line);
+}
 
 void fatal(const char* format, ...) {
     va_list args;
@@ -174,11 +181,13 @@ void fatal(const char* format, ...) {
     if (std::FILE* f = log_file()) {
         va_list again;
         va_copy(again, args);
+        write_build_line(f);
         std::fputs(kLogPrefix, f);
         std::vfprintf(f, format, again);
         std::fputc('\n', f);
         va_end(again);
     }
+    write_build_line(stderr);
     std::fputs(kLogPrefix, stderr);
     std::vfprintf(stderr, format, args);
     std::fputc('\n', stderr);

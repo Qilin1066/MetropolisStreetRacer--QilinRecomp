@@ -58,10 +58,14 @@ size_t AdxDecoder::read(std::span<int16_t> stereo) {
                 const unsigned nibble = (block[2 + index / 2] >> ((index & 1u) ? 0 : 4)) & 15u;
                 const int error = nibble >= 8 ? int(nibble) - 16 : int(nibble);
                 const double sample = error * scale + c1_ * history[0] + c2_ * history[1];
+                // The prediction goes on from the sample as output, held to 16 bits (as FFmpeg's
+                // and vgmstream's ADX decoders do): after a clipped sample, the unclipped value
+                // would carry the overshoot into every sample after it.
+                const double clipped = std::clamp(sample, -32768.0, 32767.0);
                 history[1] = history[0];
-                history[0] = sample;
+                history[0] = clipped;
                 const size_t at = (done + i) * 2;
-                const auto pcm = static_cast<int16_t>(std::lround(std::clamp(sample, -32768.0, 32767.0)));
+                const auto pcm = static_cast<int16_t>(std::lround(clipped));
                 stereo[at + ch] = pcm;
                 if (channels_ == 1) stereo[at + 1] = pcm;
             }

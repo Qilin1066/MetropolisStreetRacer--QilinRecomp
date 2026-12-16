@@ -113,6 +113,8 @@ int main() {
     zero_preview.safe[0] = {0, 0, 640, 480};
     check(hud::adjustment_frame_bounds(zero_edges, {0, 0, 640, 480}, 50, full.minimum_depth) == zero_preview.safe[0],
           "a zero-border frame spans the submitted viewport");
+    check(hud::adjustment_frame_bounds(zero_edges, {0, 0, 639, 479}, 50, full.minimum_depth) == zero_preview.safe[0],
+          "a zero-border frame a pixel past the game's 639x479 limits is still found");
     for (const auto& edge : hud::place(zero_edges, zero_preview, 640, 480, 2))
         check(edge.frame, "full-width preview borders are placed as frame edges");
 

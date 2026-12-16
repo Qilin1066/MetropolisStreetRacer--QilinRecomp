@@ -204,9 +204,29 @@ void set_cd_pan(unsigned input, uint32_t value) {
     g_regs[0x2040u + 4 * input] = static_cast<uint8_t>(p & 0x1F);
 }
 
-// The sound chip's interrupt to the SH-4 (MCIPD's bit 5): the system bus's
-// external event 1.
-void interrupt_sh4() { raise_external_event(1); }
+// The sound chip's interrupts to the SH-4: MCIEB (0x28B4) enables them,
+// MCIPD (0x28B8) has those pending, and writing ones to MCIRE (0x28BC)
+// clears them. The chip's line, the system bus's external event 1, is up
+// while one is both pending and enabled (the external status follows the
+// line: pvr.cpp). The driver raises bit 5; both games' audio managers enable
+// it when they install the driver and, in their handler of event 0xB20,
+// write it to MCIRE before they read the messages (Toy Commander's
+// 0x8C08339C, from its handler 0x8C069A06), as with the real driver.
+constexpr uint32_t kMciEb = 0x28B4u, kMciPd = 0x28B8u, kMciRe = 0x28BCu, kToSh4 = 0x20u, kMciBits = 0x7FFu;
+uint32_t chip_word(uint32_t off) {
+    uint32_t v;
+    std::memcpy(&v, g_regs + off, 4);
+    return v;
+}
+void set_chip_word(uint32_t off, uint32_t v) { std::memcpy(g_regs + off, &v, 4); }
+void update_sh4_line() {
+    if (chip_word(kMciPd) & chip_word(kMciEb) & kMciBits) raise_external_event(1);
+    else clear_external_event(1);
+}
+void interrupt_sh4() {
+    set_chip_word(kMciPd, chip_word(kMciPd) | kToSh4);
+    update_sh4_line();
+}
 
 void post_message(uint8_t byte) {
     uint32_t at = rd32(kMessageNext);
@@ -480,6 +500,15 @@ void reg_write(uint32_t a, uint32_t v, unsigned n) {
     std::memcpy(&previous, g_regs + off, 4);
     uint32_t value = previous;
     std::memcpy(reinterpret_cast<uint8_t*>(&value) + (a & 3u), &v, n);
+    if (off == kMciEb || off == kMciPd || off == kMciRe) {
+        // The bits this write sets (a byte or halfword write leaves the others alone).
+        const uint32_t written = (n == 4 ? v : v & ((1u << (8 * n)) - 1u)) << (8 * (a & 3u));
+        if (off == kMciEb) set_chip_word(kMciEb, value & kMciBits);
+        else if (off == kMciPd) set_chip_word(kMciPd, previous | (written & kToSh4));  // the SH-4 can raise only its own
+        else set_chip_word(kMciPd, chip_word(kMciPd) & ~written);  // MCIRE itself keeps nothing: it reads 0
+        update_sh4_line();
+        return;
+    }
     store_register(off, previous, value);
     if (kRegLo + off == kArmReset && ((previous ^ value) & 1u)) {
         if (value & 1u) g_driver_started = false;

@@ -131,6 +131,10 @@ bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile) {
 
 std::optional<Rect> adjustment_frame_bounds(const ta::Scene& scene, const Rect& limits, float max_inset, float minimum_depth) {
     const float right = limits.x + limits.width, bottom = limits.y + limits.height;
+    // The same one-pixel allowance as frame_edge: a line at a zero border can
+    // reach a pixel past the native 639/479 limits.
+    constexpr float slack = 1.01f;
+    const auto within = [](float value, float low, float high) { return value >= low - slack && value <= high + slack; };
     Box frame{right, bottom, limits.x, limits.y};
     for_each_strip(scene, [&](size_t, const ta::Strip& strip) {
         if (strip.textured || strip.count < 3 || size_t(strip.first) + strip.count > scene.vertices.size()) return;
@@ -141,15 +145,15 @@ std::optional<Rect> adjustment_frame_bounds(const ta::Scene& scene, const Rect& 
         const auto& b = *box;
         const float width = b.x1 - b.x0, height = b.y1 - b.y0;
         const float x = (b.x0 + b.x1) * 0.5f, y = (b.y0 + b.y1) * 0.5f;
-        if (height <= 8.01f && width >= limits.width - 2 * max_inset &&
-            b.x0 >= limits.x && b.x0 <= limits.x + max_inset && b.x1 <= right && b.x1 >= right - max_inset &&
-            ((y >= limits.y && y <= limits.y + max_inset) || (y <= bottom && y >= bottom - max_inset))) {
+        if (height <= 8.01f && width >= limits.width - 2 * max_inset - 2 * slack &&
+            within(b.x0, limits.x, limits.x + max_inset) && within(b.x1, right - max_inset, right) &&
+            (within(y, limits.y, limits.y + max_inset) || within(y, bottom - max_inset, bottom))) {
             frame.x0 = std::min(frame.x0, b.x0);
             frame.x1 = std::max(frame.x1, b.x1);
         }
-        if (width <= 8.01f && height >= limits.height - 2 * max_inset &&
-            b.y0 >= limits.y && b.y0 <= limits.y + max_inset && b.y1 <= bottom && b.y1 >= bottom - max_inset &&
-            ((x >= limits.x && x <= limits.x + max_inset) || (x <= right && x >= right - max_inset))) {
+        if (width <= 8.01f && height >= limits.height - 2 * max_inset - 2 * slack &&
+            within(b.y0, limits.y, limits.y + max_inset) && within(b.y1, bottom - max_inset, bottom) &&
+            (within(x, limits.x, limits.x + max_inset) || within(x, right - max_inset, right))) {
             frame.y0 = std::min(frame.y0, b.y0);
             frame.y1 = std::max(frame.y1, b.y1);
         }

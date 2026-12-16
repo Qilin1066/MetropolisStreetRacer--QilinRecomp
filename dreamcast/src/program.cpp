@@ -34,6 +34,29 @@
 #ifndef QILIN_APP
 #error "QILIN_APP (the game's short name) is the host layer's: link qilin_host_<game>"
 #endif
+#ifndef QILIN_VERSION
+#error "QILIN_VERSION (the project's version) is the game's library's: define it where QILIN_DREAMCAST_SOURCES are built"
+#endif
+
+// The build line's system and processor (open_log).
+#if defined(_WIN32)
+#define QILIN_PROGRAM_OS "Windows"
+#elif defined(__ANDROID__)
+#define QILIN_PROGRAM_OS "Android"
+#elif defined(QILIN_IOS)
+#define QILIN_PROGRAM_OS "iOS"
+#elif defined(__APPLE__)
+#define QILIN_PROGRAM_OS "macOS"
+#else
+#define QILIN_PROGRAM_OS "Linux"
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+#define QILIN_PROGRAM_ARCH "x86-64"
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define QILIN_PROGRAM_ARCH "ARM64"
+#else
+#define QILIN_PROGRAM_ARCH "another processor"
+#endif
 
 // Where the game was: rt::g_pc, which checked and bring-up builds note.
 #if defined(QILIN_CHECKED_MEMORY) || defined(QILIN_BRINGUP)
@@ -46,6 +69,9 @@ namespace rt = qilin::rt;
 
 namespace {
 
+// (A literal: the signal handler writes it as it is.)
+constexpr const char* kBuildLine = QILIN_APP_TITLE " QilinRecomp " QILIN_VERSION " (" QILIN_PROGRAM_OS " " QILIN_PROGRAM_ARCH ")";
+
 #if defined(_WIN32)
 // The C runtime's own filter, which this one takes the place of: it is what turns an exception
 // nobody caught into std::terminate (and so into `terminated`'s line), so it is called on
@@ -55,6 +81,7 @@ LPTOP_LEVEL_EXCEPTION_FILTER g_runtime_filter = nullptr;
 LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
     for (std::FILE* out : {stderr, rt::log_file()}) {  // (and into the log file)
         if (!out) continue;
+        std::fprintf(out, "%s\n", kBuildLine);
 #ifdef QILIN_PROGRAM_KNOWS_PC
         std::fprintf(out, QILIN_APP ": crashed: exception %08lX at host %p; the game was at %08X\n",
                      static_cast<unsigned long>(e->ExceptionRecord->ExceptionCode), e->ExceptionRecord->ExceptionAddress, rt::g_pc);
@@ -76,7 +103,7 @@ int g_log_fd = -1;
 // ends the program as it would have (with its core dump or crash report).
 // It runs on a stack of its own, so a used-up stack is reported too.
 void crashed(int sig, siginfo_t* info, void*) {
-    char line[200];
+    char line[256];
     size_t n = 0;
     const auto text = [&](const char* t) {
         while (*t && n < sizeof line - 1) line[n++] = *t++;
@@ -84,7 +111,8 @@ void crashed(int sig, siginfo_t* info, void*) {
     const auto hex = [&](unsigned long long v, int digits) {
         for (int k = digits - 1; k >= 0 && n < sizeof line - 1; --k) line[n++] = "0123456789ABCDEF"[(v >> (4 * k)) & 15u];
     };
-    text(QILIN_APP ": crashed: ");
+    text(kBuildLine);
+    text("\n" QILIN_APP ": crashed: ");
     text(sig == SIGSEGV ? "a segmentation fault"
          : sig == SIGBUS ? "a bus error"
          : sig == SIGILL ? "an illegal instruction"
@@ -109,6 +137,7 @@ void crashed(int sig, siginfo_t* info, void*) {
 // says, before the program ends. (Not std::abort: that would be reported
 // again as a crash.)
 [[noreturn]] void terminated() {
+    rt::log("%s", kBuildLine);
     if (const std::exception_ptr e = std::current_exception()) {
         try {
             std::rethrow_exception(e);
@@ -133,7 +162,15 @@ void crashed(int sig, siginfo_t* info, void*) {
 
 }  // namespace
 
+const char* build_line() { return kBuildLine; }
+
 void open_log() {
+    static bool opened = false;  // (the iPad's main opens it before it looks for the disc, and run again)
+    if (opened) return;
+    opened = true;
+    // The first line, on stderr too (and alone there where the log can't be written).
+    rt::set_build_line(kBuildLine);
+    std::fprintf(stderr, "%s\n", kBuildLine);
 #if !defined(QILIN_IOS)
     const std::filesystem::path dir = qilin::host::user_folder(), log = dir / QILIN_APP ".log";
     std::error_code ec;
@@ -145,6 +182,7 @@ void open_log() {
         return;
     }
     std::setvbuf(f, nullptr, _IONBF, 0);
+    std::fprintf(f, "%s\n", kBuildLine);
 #if !defined(_WIN32)
     g_log_fd = fileno(f);
 #endif

@@ -114,7 +114,7 @@ public final class LauncherActivity extends Activity {
         if (copying) return;
         Uri uri = data.getData();
         copying = true; update();
-        status.setText(request == IMPORT ? "Copying disc imageâ€¦" : "Exporting logâ€¦");
+        status.setText(request == IMPORT ? "Copying disc image…" : "Exporting log…");
         new Thread(() -> {
             try {
                 if (request == IMPORT) {

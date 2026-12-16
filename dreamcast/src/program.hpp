@@ -9,12 +9,23 @@
 namespace dreamcast::program {
 
 // The log, beside the settings in the data folder: <game>.log for this run
-// (rt::log's lines, fatal errors, stop reports and crashes, as stderr has
-// them; F9's capture takes it), and <game>.old.log the run before, so that
-// starting the game again after a crash doesn't lose what the crash said
-// (from Punch-Out's and Ridge Racer 7's). Unbuffered: a crash loses none of
-// it. Nothing on iPadOS, where stderr is the log already (host/src/ios.cpp).
+// (the build line first, "<title> QilinRecomp <version> (<system>
+// <processor>)", say "Toy Commander QilinRecomp 0.19.9 (Windows x86-64)",
+// with the version (QILIN_VERSION) the game's library is compiled with, the
+// player kit's too; then rt::log's lines, fatal errors, stop reports and
+// crashes, as stderr has them; F9's capture takes it), and <game>.old.log the
+// run before, so that starting the game again after a crash doesn't lose what
+// the crash said (from Punch-Out's and Ridge Racer 7's). Unbuffered: a crash
+// loses none of it. On iPadOS, where stderr is the log already
+// (host/src/ios.cpp), only the build line. Fatal errors, stop reports, crash
+// reports and an exception nothing caught repeat the build line, so each
+// says on its own which build it came from (rt::set_build_line). Once: a
+// second call does nothing.
 void open_log();
+
+// The build line alone, for what a program prints before its log is open
+// (a usage error, say).
+const char* build_line();
 
 // A crash in native code has no stop report: say what it was and where (and,
 // in a checked build, the game's last noted instruction) before the system

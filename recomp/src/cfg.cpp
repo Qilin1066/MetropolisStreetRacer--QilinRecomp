@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <span>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -746,13 +749,20 @@ bool Cfg::acceptable(const Function& f, const std::vector<Kind>& kinds) const {
     for (const auto& [site, target] : f.calls)
         if (!could_be_code(target) && !std::ranges::binary_search(f.insns, target) && !hidden_entry(target)) return false;
     for (const auto& [site, target] : f.tails)
-        if (!could_be_code(target)) return false;
+        if (!could_be_code(target) && !splittable(target)) return false;
     return true;
 }
 
 bool Cfg::epilogue_before(uint32_t t) const {
-    // Back over the pops of saved registers (mov.l @r15+,rN; fmov @r15+,frN) to lds.l @r15+,pr.
-    for (uint32_t a = t - 2, pops = 0; a >= boot_.base() && pops <= 16; a -= 2, ++pops) {
+    // Back over the next function's arguments, if any (at most four `mov #imm,rN` or `mov rM,rN`
+    // into r4-r7: 0x8C0715E0 ends `lds.l @r15+,pr; mov #0,r4` and runs into 0x8C07160A), then
+    // over the pops of saved registers (mov.l @r15+,rN; fmov @r15+,frN) to lds.l @r15+,pr.
+    uint32_t a = t - 2;
+    for (int args = 0; args < 4 && a >= boot_.base(); ++args, a -= 2) {
+        const Insn in = insn(a);
+        if ((in.op != Op::mov_imm && in.op != Op::mov) || in.n() < 4 || in.n() > 7) break;
+    }
+    for (uint32_t pops = 0; a >= boot_.base() && pops <= 16; a -= 2, ++pops) {
         const Insn in = insn(a);
         if (in.op == Op::lds_l_pr && in.n() == 15) return true;
         const bool pop = (in.op == Op::mov_l_load_inc || in.op == Op::fmov_load_inc) && in.m() == 15 && in.n() != 15;
@@ -770,7 +780,105 @@ bool Cfg::hidden_entry(uint32_t t) const {
     if (epilogue_before(t)) return true;
     const Insn ender = insn(t - 4);
     const bool ends = ender.op == Op::rts || ender.op == Op::bra || ender.op == Op::jmp || ender.op == Op::braf;
-    return ends && o.slots.contains(t - 2);
+    if (ends && o.slots.contains(t - 2)) return true;
+    return splittable(t);
+}
+
+bool Cfg::splittable(uint32_t t) const {
+    if ((t & 1u) || starts_.contains(t) || !in_image(t)) return false;
+    const auto owner = funcs_.upper_bound(t);
+    if (owner == funcs_.begin()) return false;
+    const Function& o = std::prev(owner)->second;
+    // (A function entered in the interrupted code's or its caller's mode, the exception entry
+    // above all, is kept whole: its parts would be analysed as entered in the program's mode.)
+    if (!o.clean() || o.insns.empty() || o.arbitrary_fp_entry) return false;
+    if (build_) {
+        const auto names = [&](std::span<const uint32_t> list) { return std::ranges::find(list, o.start) != list.end(); };
+        if (o.start == build_->setjmp || names(build_->replaced) || names(build_->wrapped)) return false;
+        // (A function calling setjmp is lifted resumable at the call: kept whole.)
+        if (build_->setjmp && std::ranges::any_of(o.calls, [&](const auto& call) { return call.second == build_->setjmp; }))
+            return false;
+        for (const auto& range : build_->function_ranges)
+            if (range.entry == o.start) return false;
+    }
+    // Where the function may be cut: one of its instructions past its start, not a delay slot,
+    // and not where a jump the known-build table names resumes.
+    const auto cuttable = [&](uint32_t x) {
+        if (x <= o.start || o.slots.contains(x) || !std::ranges::binary_search(o.insns, x)) return false;
+        if (build_)
+            for (const auto& call : build_->jump_returns)
+                if (call.resume == x || call.jump == x) return false;
+        return true;
+    };
+    if (!cuttable(t)) return false;
+    // Cutting at `t` may turn other edges inside the function into edges between its parts: each
+    // must go forward (a backward one is a loop through a tail call, which would grow the host's
+    // stack on every turn), and its target becomes a cut too, until no new one appears.
+    std::set<uint32_t> cuts{t};
+    for (int round = 0; round < 16; ++round) {
+        std::vector<uint32_t> from{o.start};
+        from.insert(from.end(), cuts.begin(), cuts.end());
+        std::vector<Function> parts;
+        bool grew = false;
+        for (size_t i = 0; i < from.size(); ++i) {
+            const bool last = i + 1 == from.size();
+            const uint32_t lo = from[i], hi = last ? o.bound : from[i + 1];
+            Function p = explore(lo, hi);
+            if (!p.clean() || p.insns.empty() || p.insns.front() < lo || p.insns.back() >= (last ? o.end : hi)) return false;
+            for (const auto& [site, target] : p.tails) {
+                const auto had = o.tails.find(site);
+                if (had != o.tails.end() && had->second == target) continue;
+                if (target <= site || !cuttable(target)) return false;
+                grew |= cuts.insert(target).second;
+            }
+            for (const JumpTable& table : p.jtabs)
+                if (std::ranges::any_of(table.targets, [&](uint32_t x) { return x < lo || x >= hi; })) return false;
+            if (p.falls_into != (last ? o.falls_into : p.falls_into ? hi : 0)) return false;
+            parts.push_back(std::move(p));
+        }
+        if (grew) continue;
+        // Together, the parts must be exactly the function: the same instructions, literals,
+        // calls, jumps and tables, and the same floating-point modes (a part entered in a mode the
+        // function wasn't in there, or crossing to the next part in another mode, differs).
+        size_t count = 0;
+        for (const Function& p : parts) {
+            count += p.insns.size();
+            if (!std::ranges::includes(o.insns, p.insns)) return false;
+        }
+        if (count != o.insns.size()) return false;
+        // (Keyed by the site, the parts' entries are apart; a literal several parts read is shared.)
+        const auto same_map = [&](auto member, bool apart) {
+            std::remove_cvref_t<decltype(o.*member)> both;
+            size_t n = 0;
+            for (const Function& p : parts) {
+                both.insert((p.*member).begin(), (p.*member).end());
+                n += (p.*member).size();
+            }
+            return (!apart || both.size() == n) && both == o.*member;
+        };
+        const auto same_list = [&](auto member) {
+            std::remove_cvref_t<decltype(o.*member)> all, whole = o.*member;
+            for (const Function& p : parts) all.insert(all.end(), (p.*member).begin(), (p.*member).end());
+            std::ranges::sort(all);
+            std::ranges::sort(whole);
+            return all == whole;
+        };
+        if (!same_map(&Function::calls, true) || !same_map(&Function::jump_returns, true) || !same_map(&Function::jumps, true) ||
+            !same_map(&Function::literals, false) || !same_map(&Function::movas, false))
+            return false;
+        if (!same_list(&Function::icalls) || !same_list(&Function::itails) || !same_list(&Function::fp_modes) ||
+            !same_list(&Function::fp_unknown) || !same_list(&Function::fp_wrong) || !same_list(&Function::fp_leaks))
+            return false;
+        const auto key = [](const JumpTable& j) { return std::tuple(j.at, j.table, j.entry, j.targets); };
+        std::vector<decltype(key(JumpTable{}))> tables, whole;
+        for (const Function& p : parts)
+            for (const JumpTable& j : p.jtabs) tables.push_back(key(j));
+        for (const JumpTable& j : o.jtabs) whole.push_back(key(j));
+        std::ranges::sort(tables);
+        std::ranges::sort(whole);
+        return tables == whole;
+    }
+    return false;
 }
 
 bool Cfg::acceptable_stub(uint32_t c, const std::vector<Kind>& kinds) const {
@@ -833,7 +941,7 @@ bool Cfg::targets_acceptable(const Function& f, const std::vector<Kind>& kinds) 
     for (const auto& [site, target] : f.calls)
         if (!hidden_entry(target) && !ok(target)) return false;
     for (const auto& [site, target] : f.tails)
-        if (!ok(target)) return false;
+        if (!ok(target) && !splittable(target)) return false;
     return true;
 }
 
@@ -857,6 +965,30 @@ bool Cfg::seed_literals() {
         }
         add_start(c, Origin::Literal);
         claim(trial, kinds);
+        changed = true;
+    }
+    return changed;
+}
+
+bool Cfg::seed_inner_entries() {
+    std::vector<uint32_t> candidates;
+    for (const auto& [start, f] : funcs_)
+        for (const auto& [a, size] : f.literals)
+            if (size == 4 && boot_.mapped(a, 4)) candidates.push_back(guest_code_address(boot_.u32(a)));
+    std::ranges::sort(candidates);
+    candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+    std::set<uint32_t> split;  // owners split in this pass: explored again before another split
+    bool changed = false;
+    for (const uint32_t c : candidates) {
+        if (!in_image(c) || starts_.contains(c)) continue;
+        const auto owner = funcs_.upper_bound(c);
+        if (owner == funcs_.begin()) continue;
+        const Function& o = std::prev(owner)->second;
+        if (c <= o.start || !std::ranges::binary_search(o.insns, c) || split.contains(o.start)) continue;
+        if (!tried_.insert(c).second) continue;
+        if (!splittable(c)) continue;
+        split.insert(o.start);
+        add_start(c, Origin::Literal);
         changed = true;
     }
     return changed;
@@ -964,6 +1096,8 @@ std::string Cfg::trial(uint32_t a) const {
         if (!starts_.contains(t)) s += std::format("calls {:08x} (from {:08x}), which is {} and not a function\n", t, site, kind(t));
     for (const auto& [site, t] : f.tails)
         if (!starts_.contains(t)) s += std::format("jumps to {:08x} (from {:08x}), which is {} and not a function\n", t, site, kind(t));
+    if (!starts_.contains(a) && kinds[a - boot_.base()] == Kind::Code)
+        s += splittable(a) ? "its function can be split here without a change\n" : "its function can't be split here\n";
     if (!starts_.contains(a))
         s += acceptable(f, kinds) && targets_acceptable(f, kinds) ? "would be accepted\n" : "would be rejected\n";
     return s;
@@ -1017,7 +1151,9 @@ void Cfg::run() {
                 add_start(guest_code_address(boot_.u32(at)), Origin::Entry);
             }
     }
-    const auto seed = [&] { return seed_literals() || seed_data_pointers() || seed_gaps() || seed_stubs(); };
+    const auto seed = [&] {
+        return seed_literals() || seed_data_pointers() || seed_gaps() || seed_stubs() || seed_inner_entries();
+    };
     for (;;) {
         explore_all();
         if (seed()) continue;

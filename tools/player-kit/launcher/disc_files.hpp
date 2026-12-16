@@ -4,15 +4,116 @@
 #include <charconv>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "kit_text.hpp"
-#include "../../../recomp/runtime/disc_track_path.hpp"
 
 namespace qilin::launcher {
+
+// The launcher's own copies of what the Dreamcast runtime's disc reader does
+// with a sheet's track names (recomp/runtime/disc_track_path.hpp in the
+// Dreamcast projects). This folder is the same in every project, so it can't
+// include a file only some projects have: keep the two in step by hand.
+
+// A FILE line's fields after "FILE": a quoted name (no quote in it), or a
+// plain one whose last word is the type.
+struct CueFileFields {
+    std::string_view name, type;
+};
+
+inline std::expected<CueFileFields, std::string> parse_cue_file(std::string_view fields) {
+    fields = trim(fields);
+    if (fields.empty()) return std::unexpected(std::string("a FILE line needs a track name and type"));
+    CueFileFields out;
+    if (fields.front() == '"') {
+        const auto close = fields.find('"', 1);
+        if (close == std::string_view::npos) return std::unexpected(std::string("a FILE track name has no closing quote"));
+        if (close + 1 == fields.size() || (fields[close + 1] != ' ' && fields[close + 1] != '\t'))
+            return std::unexpected(std::string("separate the quoted FILE track name and type with whitespace"));
+        out.name = fields.substr(1, close - 1);
+        out.type = trim(fields.substr(close + 1));
+    } else {
+        const auto separator = fields.find_last_of(" \t");
+        if (separator == std::string_view::npos) return std::unexpected(std::string("a FILE line needs a track name and type"));
+        out.name = trim(fields.substr(0, separator));
+        out.type = fields.substr(separator + 1);
+    }
+    if (out.type.size() >= 2 && out.type.front() == '"' && out.type.back() == '"')
+        out.type = out.type.substr(1, out.type.size() - 2);
+    if (out.name.empty() || out.name.find('"') != std::string_view::npos ||
+        out.type.empty() || out.type.find_first_of(" \t\"") != std::string_view::npos)
+        return std::unexpected(std::string("a FILE line needs a track name and type"));
+    return out;
+}
+
+// A sheet made on Windows separates folders with backslashes.
+inline std::string portable_disc_track_name(std::string_view name) {
+    std::string portable(name);
+    std::replace(portable.begin(), portable.end(), '\\', '/');
+    return portable;
+}
+
+// A sheet made on a case-insensitive filesystem may spell a track differently
+// from the file. The exact path first; only for a missing component a unique
+// ASCII case match.
+inline std::expected<std::filesystem::path, std::string> resolve_disc_track(const std::filesystem::path& path) {
+    namespace fs = std::filesystem;
+    const auto text = [](const fs::path& p) {
+        const auto u8 = p.u8string();
+        return std::string(u8.begin(), u8.end());
+    };
+    std::error_code ec;
+    const auto error = [&] { return std::unexpected("cannot open " + text(path) + ": " + ec.message()); };
+    auto resolved = fs::canonical(path, ec);
+    if (!ec) return resolved;
+    if (ec != std::errc::no_such_file_or_directory) return error();
+    const auto fold = [](std::string name) {
+        for (char& c : name)
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        return name;
+    };
+    const auto absolute = fs::absolute(path, ec);
+    if (ec) return error();
+    resolved = absolute.root_path();
+    for (const auto& component : absolute.relative_path()) {
+        const auto exact = resolved / component;
+        if (fs::exists(exact, ec)) {
+            resolved = exact;
+            continue;
+        }
+        if (ec) return error();
+        const auto wanted = fold(text(component));
+        fs::path match;
+        for (fs::directory_iterator it(resolved, ec), end; !ec && it != end; it.increment(ec)) {
+            if (fold(text(it->path().filename())) != wanted) continue;
+            if (!match.empty()) return std::unexpected("ambiguous track path " + text(path) + " in " + text(resolved));
+            match = it->path();
+        }
+        if (ec) return error();
+        if (match.empty()) return std::unexpected("cannot open " + text(path) + ": missing " + text(component));
+        resolved = std::move(match);
+    }
+    auto canonical = fs::canonical(resolved, ec);
+    if (ec) return error();
+    return canonical;
+}
+
+// A sheet's track name beside the sheet in `folder`: as written, then (where
+// backslashes are ordinary characters) with them read as separators.
+inline std::expected<std::filesystem::path, std::string> resolve_disc_track_reference(const std::filesystem::path& folder,
+                                                                                      std::string_view name) {
+    // (Joined with the system's separator: `folder` may be a Windows \\?\ path, where '/' is no separator.)
+    const auto native = [&](std::string_view utf8) {
+        return (folder / std::filesystem::path(std::u8string(utf8.begin(), utf8.end()))).make_preferred();
+    };
+    auto original = resolve_disc_track(native(name));
+    if (original || name.find('\\') == std::string_view::npos) return original;
+    return resolve_disc_track(native(portable_disc_track_name(name)));
+}
 
 enum class DiscFileMode { portable_names, local_paths };
 

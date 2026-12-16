@@ -14,6 +14,7 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <string_view>
 #include <mutex>
 #include <thread>
 
@@ -194,7 +195,7 @@ size_t record_size(const std::string& name) { return (33 + name.size() + 1) & ~s
 class FolderDrive final : public Drive {
 public:
     bool build(const std::filesystem::path& folder, std::string& why) {
-        std::ifstream ip(folder / "IP.BIN", std::ios::binary);
+        std::ifstream ip(find_any_case(folder, "IP.BIN"), std::ios::binary);
         if (!ip) return why = "no IP.BIN in " + qilin::utf8_path(folder), false;
         ip_.resize(16 * kSector);
         if (!ip.read(reinterpret_cast<char*>(ip_.data()), static_cast<std::streamsize>(ip_.size())) ||
@@ -379,12 +380,24 @@ private:
         return t;
     }
 
+    // A file in dir named name (upper case) in any case, as scan() skips IP.BIN and DISC.JSON and
+    // the game finds its own files: a copy made on a system that lowers names (ip.bin) is the same
+    // disc on a case-sensitive file system too. The exact name is preferred when it is there.
+    static std::filesystem::path find_any_case(const std::filesystem::path& dir, std::string_view name) {
+        const std::filesystem::path exact = dir / std::string(name);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(exact, ec)) return exact;
+        for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+            if (upper(qilin::utf8_path(it->path().filename())) == name) return it->path();
+        return exact;
+    }
+
     // disc.json beside the folder (qilin extract --out <folder> writes it there) or in it: each
     // file's path, sector and size. Only those three fields of its "files" list are read.
     static bool read_layout(const std::filesystem::path& folder, std::map<std::string, std::pair<uint32_t, uint32_t>>& out,
                             std::string& why) {
-        std::ifstream in(folder / "disc.json", std::ios::binary | std::ios::ate);
-        if (!in) in.open(folder.parent_path() / "disc.json", std::ios::binary | std::ios::ate);
+        std::ifstream in(find_any_case(folder, "DISC.JSON"), std::ios::binary | std::ios::ate);
+        if (!in) in.open(find_any_case(folder.parent_path(), "DISC.JSON"), std::ios::binary | std::ios::ate);
         if (!in)
             return why = "no disc.json beside " + qilin::utf8_path(folder) +
                          " (qilin extract writes it; the files' sectors must be the disc's)", false;

@@ -51,8 +51,26 @@ constexpr uint32_t kMsrWrapped[] = {
     0x8C074204u, 0x8C07660Cu, 0x8C0AB7B8u,
     0x8C04D834u, 0x8C074532u, 0x8C04C5A8u, 0x8C03EC14u, 0x8C01CC20u, 0x8C036310u};
 
-// Test Drive calls this callback indirectly at 0x8C085B06.
-constexpr uint32_t kMsrExtraEntries[] = {0x8C071C54u};
+// Code the game reaches only through a pointer kept in a literal pool, which the CFG's trials
+// used to reject or fold into a neighbouring function (each would stop the game with "a jump or
+// call to an address with no function"). The CFG now finds each of them by itself, by splitting
+// the function that holds it (Cfg::splittable, docs/recompiler-core.md); they stay listed so
+// that a change there that loses one is still covered:
+// - 0x8C071C54: an object's step, stored by 0x8C071C98 and called at 0x8C085B06 (Test Drive, #12).
+// - 0x8C0715E0: the same kind of step, stored by 0x8C071A50 (literal at 0x8C071BFC) and called at
+//   0x8C085B06 (Test Drive, #9 and #12). It sets r4 and runs into 0x8C07160A, so it was found only
+//   when the order of discovery allowed it.
+// - 0x8C071ED4: a third step of the set, which ends in a branch to 0x8C07160A (#9).
+// - 0x8C03217E: a list node's callback, stored at +56 by 0x8C0317F2 and called by 0x8C032136 and
+//   0x8C03215A (which the CFG keeps inside 0x8C032120, so the trial of 0x8C03217E fails).
+// - 0x8C05A01C: inside 0x8C059E94, which also passes it in r4 to 0x8C059E3A, which keeps it in
+//   the object it makes.
+// - 0x8C0B7DB4: inside 0x8C0B7D34, which also passes it in r5, beside 0x8C0B8154 in r4, to
+//   0x8C0BE5E0.
+// - 0x8C11BAEA: the 8-byte copy entry of the copy routine at 0x8C11BAE0, called with jsr through
+//   r10 at 0x8C0298D6.
+constexpr uint32_t kMsrExtraEntries[] = {0x8C071C54u, 0x8C0715E0u, 0x8C071ED4u, 0x8C03217Eu,
+                                          0x8C05A01Cu, 0x8C0B7DB4u, 0x8C11BAEAu};
 
 // The North American disc, MK-51012 V1.010, dated 2000-11-30. Hashes
 // recorded from the Redump image in v0.3.0; docs/disc-and-boot-analysis.md

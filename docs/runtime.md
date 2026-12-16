@@ -15,11 +15,11 @@ build-game/msr path/to/game.cue                # or a folder with the extracted 
 - **Native code at guest addresses** (`system.cpp`): `rt::provide` registers native functions at addresses that have no lifted function. An indirect call finds its lifted function through a hash table of the function table; one to such an address runs the native code, which returns to PR. Anything else is a bad jump. It is used for the boot ROM, which this project doesn't have and doesn't use (`bios.cpp`).
 - **Reports** (`rt::report`, `rt::backtrace`): what stopped, where, the registers, and the return addresses on the guest stack. In the game build the registers are the context's as of the last call: the stopped function's own are host locals.
 - **The program** (`msr/src/main.cpp`):
-  - reads `MSR.BIN` and IP.BIN from the player's disc image (`.cue` or `.gdi`, read in place), or from a folder for development;
-  - checks the file is the one the build was lifted from (SHA-256 in `table.cpp`);
+  - reads `MSR.BIN` and IP.BIN from the player's disc image (`.cue`, `.gdi` or `.chd`, read in place), or from a folder for development (its names matched without regard to case; a folder without IP.BIN is logged and its place left empty), and the intro movie (`MOVIES/MSR.SFD`, at most 128 MB; a missing, unreadable or larger one is logged and skipped);
+  - checks the file is the one the build was lifted from (SHA-256 in `table.cpp`), and otherwise stops, telling the player that only the North American disc plays (qilin lift builds from nothing else) and to start it with an image of that disc;
   - loads both where the boot ROM would (`0x8C010000`, `0x8C008000`);
   - enters the game with r15 = `0x8C00F400` (start-up paints the stack below that address with `SEGA`), guest threads on (`dispatch.cpp`);
-  - opens the log (`msr.log`, the run before kept as `msr.old.log`), reports crashes and raises its priority on Windows through the Dreamcast layer's `dreamcast::program` (`dreamcast/src/program.hpp`), the same in every port;
+  - opens the log (`msr.log`, the run before kept as `msr.old.log`; its first line the build, `Metropolis Street Racer QilinRecomp <version> (<system> <processor>)`, which stop and crash reports repeat), reports crashes and raises its priority on Windows through the Dreamcast layer's `dreamcast::program` (`dreamcast/src/program.hpp`), the same in every port;
   - hands the sound chip the disc image's CD audio as `dreamcast::CdAudio` (`shinobi::DiscAudio`, `shinobi/src/disc_audio.hpp`, over `GdRom::read_audio`; none for a folder).
 - **The console below Shinobi** (`shinobi/src`, namespace `shinobi`, library `shinobi_hw`, built in CI without the game; the same files as 18 Wheeler--QilinRecomp's, mastered here: `docs/shared-code.md`):
   - `onchip.cpp`: the SH-4's control registers, one table entry each, saying what a write does here;
@@ -263,7 +263,7 @@ The changes made to fit this runtime:
 
   Each stops on a mode it doesn't do: another trigger, a length that isn't whole 32-byte blocks, or an address outside RAM, video memory or the sound chip.
 
-The game's side of `game.hpp` is `msr/src/game.cpp`. No interrupt handler is known yet, so the interrupt service holds every event back, and a system bus event that needs delivering stops.
+The game's side of `game.hpp` is `msr/src/game.cpp`. The interrupts go to the handlers the game's libraries install in their table at VBR + 0x200 (start-up's default there, `0x8C122F1C`, counts as none), called as the libraries' entry at VBR + 0x600 would call them: the timer unit's, the graphics chip's level-6 (INTEVT `0x320`) and the system bus's level-4 (`0x360`, which the game's own handler acknowledges event by event). An interrupt enabled with no handler installed stops, naming its INTEVT.
 
 Built in CI without the game: `dreamcast_hw` (the devices, the renderer and the program's frame), `dreamcast_menu_msr` (settings, menu, saves' history), `qilin_host_msr`, `shinobi_hw`, `msr_port`, and their tests. The renderer, the Vulkan layer and the pads are tested under Xvfb with Mesa's software Vulkan.
 
