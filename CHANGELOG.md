@@ -11,6 +11,9 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Android: every release now has an APK (`-android.apk`) that builds the game on the phone or tablet from your own disc, with no PC needed. It's signed with the same key every release, so updates install over it; an earlier preview APK must be uninstalled first. You can choose a CHD file, or a folder holding a GDI or CUE sheet and its track files. The game is now linked without OpenGL ES (it draws with Vulkan), which the phone's build was missing. Android's own rotation of the picture is used, so it's no longer shown sideways and stretched in landscape. CI builds the APK and runs its on-device toolchain in an Android emulator before each release.
+- The recompiler (shared with 18 Wheeler--QilinRecomp) now also finds functions that follow nop padding after data and are reached only through a table of pointers.
+
 ## [0.13.10] - 2026-12-16
 
 - Fix the Test Drive crash after choosing a city: the recompiler now finds the callbacks the game reaches only through stored pointers (#12, #9).

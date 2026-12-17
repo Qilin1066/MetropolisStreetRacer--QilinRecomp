@@ -525,6 +525,36 @@ void test_cfg() {
         CHECK(cfg2.trial(B + 0x1C).contains("would be rejected"));
         CHECK(cfg2.trial(B + 0x14).contains("already a function"));
     }
+    // A function after nop padding inside unclaimed data, known only from a
+    // pointer to it (18 Wheeler's 0x8C0A44C0); the same padding after a `bra`
+    // is a label inside a function and isn't a start.
+    {
+        const BootFile padded = program({
+            /* 00 */ 0x000B, 0x0009,  // rts ; nop
+            /* 04 */ 0xFFFF, 0xFFFF,  // data no code loads
+            /* 08 */ 0x0009, 0x0009,  // padding
+            /* 0c F */ 0xE000,        // mov #0,r0
+            /* 0e */ 0x000B, 0x0009,  // rts ; nop
+            /* 12 */ 0xFFFF,
+            /* 14 */ 0x000C, 0x8C01,  // a pointer to F
+        });
+        Cfg cfg4(padded);
+        cfg4.run();
+        CHECK(cfg4.functions().size() == 2);
+        CHECK(cfg4.functions().contains(B + 0x0C) && cfg4.functions().at(B + 0x0C).origin == Origin::DataPointer);
+        const BootFile label = program({
+            /* 00 */ 0x000B, 0x0009,
+            /* 04 */ 0xFFFF,
+            /* 06 */ 0xA002, 0x0009,  // bra 0x10 ; nop
+            /* 0a */ 0x0009,
+            /* 0c */ 0xE000, 0x000B, 0x0009,
+            /* 12 */ 0xFFFF,
+            /* 14 */ 0x000C, 0x8C01,
+        });
+        Cfg cfg5(label);
+        cfg5.run();
+        CHECK(!cfg5.functions().contains(B + 0x0C));
+    }
     // Bytes a function jumps over and nothing refers to are dead, not unknown.
     {
         // bra 0x0a ; nop ; six bytes of junk ; (0a) rts ; nop

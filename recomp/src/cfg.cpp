@@ -1026,7 +1026,12 @@ bool Cfg::seed_gaps() {
 
 // Longwords in unclaimed bytes that point at the first unclaimed word after
 // claimed ones: tables of function pointers. The boundary matters: a pointer
-// into the middle of unclaimed bytes could as well be a pointer to data.
+// into the middle of unclaimed bytes could as well be a pointer to data. A
+// word after two or more nops inside an unclaimed run is a boundary too: the
+// compiler pads to a function's alignment with nops, and data that isn't
+// claimed (a pool no reached code loads) can come before that padding. 18
+// Wheeler's 0x8C0A44C0, called through a table at 0x8C1F5870 as 0x0C0A44C0,
+// follows a few such words and then eleven nops, and wasn't found.
 bool Cfg::seed_data_pointers() {
     std::vector<Kind> kinds = claims();
     const uint32_t base = boot_.base(), end = boot_.end();
@@ -1042,6 +1047,22 @@ bool Cfg::seed_data_pointers() {
         uint32_t first = (a + 1) & ~1u, padding = 0;
         while (first + 2 <= e && is_padding_word(boot_.u16(first)) && padding < kMaxPadding) first += 2, padding += 2;
         if (first + 2 <= e && a > base) boundaries.insert(first);
+        // Not after `bra`, `braf` or `jmp` and its slot: the compiler pads a
+        // label inside a function the same way (18 Wheeler's 0x8C12E0F4 `bra`
+        // and the loop at 0x8C12E100).
+        uint32_t nops = 0;
+        uint16_t before = 0;
+        for (uint32_t w = first; w + 2 <= e; w += 2) {
+            const uint16_t word = boot_.u16(w);
+            if (word == 0x0009) {
+                ++nops;
+                continue;
+            }
+            const bool jump = (before & 0xF000) == 0xA000 || (before & 0xF0FF) == 0x0023 || (before & 0xF0FF) == 0x402B;
+            if (nops >= 2 && (w & 3) == 0 && !jump) boundaries.insert(w);
+            nops = 0;
+            before = word;
+        }
         a = e;
     }
     std::vector<uint32_t> candidates;
