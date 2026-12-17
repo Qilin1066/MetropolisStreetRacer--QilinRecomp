@@ -104,12 +104,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           zip="$PACKAGE-$VERSION-windows-x64.zip"
+          # The notes, the same whichever download's workflow creates the release
+          # (the Android APK's workflow waits for it; macOS adds its own paragraph).
+          notes=$(printf '%s\n\n%s\n%s\n%s\n%s\n\n%s\n\n%s' \
+            "You need your own disc, $DISC, as a .cue with its .bin tracks, a .gdi or a .chd (not a .cdi, an .iso or a .zip/.7z). Another region's or version's disc of the game (the European one, or Japan's) is taken unchecked: the port hasn't been checked with it, and it plays only as far as the recompiler's own analysis reaches, without widescreen, the frame-rate choices and the port's other additions." \
+            "- Windows: $PACKAGE-$VERSION-windows-x64.zip. Unzip it, open the folder and double-click Play $TITLE.exe." \
+            "- Linux x86-64: $PACKAGE-$VERSION-linux-x86_64.tar.gz. Unpack it and double-click Play $TITLE." \
+            "- Linux ARM64: $PACKAGE-$VERSION-linux-arm64.tar.gz, the same for a Raspberry Pi 4 or 5 on the 64-bit Raspberry Pi OS." \
+            "- Android: $PACKAGE-$VERSION-android.apk, for a 64-bit ARM phone or tablet with Android 13 or later and a Vulkan 1.3 driver. It builds the game on the device itself, no PC needed: choose a .chd, or a folder holding the .gdi or .cue and its track files, then Build game and Play, with a game controller. Uninstall an earlier preview APK first." \
+            "On Windows and Linux, choose your disc (or drag it onto the window); the first start builds the game from it in a few minutes." \
+            "Changes: $CHANGELOG.")
           attach() {
             if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
               gh release upload "$GITHUB_REF_NAME" "$zip" --clobber
             else
               gh release create "$GITHUB_REF_NAME" "$zip" --title "$TITLE QilinRecomp $VERSION" \
-                --notes "To play: download $zip below, unzip it, open the folder and double-click Play $TITLE.exe. Choose your disc (or drag it onto the window); the first start builds the game from it in a few minutes. You need your own disc, $DISC, as a .cue with its .bin tracks, a .gdi or a .chd. Changes: $CHANGELOG."
+                --notes "$notes"
             fi
           }
           attach || { sleep 20; attach; }
