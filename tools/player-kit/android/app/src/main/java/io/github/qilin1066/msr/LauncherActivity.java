@@ -18,16 +18,17 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 public final class LauncherActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT_LOG = 2;
-    private Button play, choose, log;
+    private static final int IMPORT = 1, EXPORT_LOG = 2, IMPORT_FOLDER = 3;
+    private Button play, choose, chooseFolder, log;
     private boolean copying;
     private TextView status;
+    // The imported disc: a folder holding a CHD, or a GDI or CUE sheet with its tracks.
     static File discFile(Context c) {
-        return DeviceBuild.importedImage(c, importDestination(c));
+        return DiscSet.image(DeviceBuild.importedImage(c, importDestination(c)));
     }
     private static File importDestination(Context c) {
         File dir = c.getExternalFilesDir(null);
-        return new File(dir != null ? dir : c.getFilesDir(), "disc.chd");
+        return new File(dir != null ? dir : c.getFilesDir(), "disc");
     }
     private boolean hasVulkan13() {
         for (FeatureInfo f : getPackageManager().getSystemAvailableFeatures())
@@ -49,7 +50,8 @@ public final class LauncherActivity extends Activity {
         status = new TextView(this); status.setTextSize(18);
         status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
         TextView instruction = new TextView(this);
-        instruction.setText("Choose your own CHD disc image and build the game on this device. The USA disc "
+        instruction.setText("Choose your own disc of Metropolis Street Racer: a CHD file, or a folder holding "
+            + "its GDI or CUE file and the track files. Then build the game on this device. The USA disc "
             + "is the one checked: another release is built unchecked and may stop early. "
             + "Connect a game controller to play.");
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
@@ -58,6 +60,9 @@ public final class LauncherActivity extends Activity {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(i, IMPORT);
         });
+        chooseFolder = new Button(this); chooseFolder.setAllCaps(false);
+        chooseFolder.setText("Choose a GDI or CUE folder"); view.addView(chooseFolder);
+        chooseFolder.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), IMPORT_FOLDER));
         play = new Button(this); play.setText("Play"); play.setAllCaps(false); view.addView(play);
         play.setOnClickListener(v -> {
             if (DeviceBuild.ready(this)) startActivity(new Intent(this, GameActivity.class));
@@ -72,6 +77,27 @@ public final class LauncherActivity extends Activity {
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(view); setContentView(scroll);
         update();
+        // CI's check of the toolchain in an emulator (a debug APK only): see DeviceBuild.selfTest.
+        // Once per launch: not again when the activity is recreated (a rotation, say).
+        if (BuildConfig.DEBUG && state == null && getIntent().getBooleanExtra("qilin.selftest", false)) selfTest();
+    }
+    private void selfTest() {
+        copying = true; update();
+        new Thread(() -> {
+            String result;
+            try {
+                DeviceBuild.selfTest(this, value -> runOnUiThread(() -> status.setText(value)));
+                result = "SELFTEST OK\n";
+            } catch (Exception e) {
+                result = "SELFTEST FAILED: " + e + "\n";
+            }
+            try {
+                java.nio.file.Files.write(DeviceBuild.log(this).toPath(), result.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (java.io.IOException ignored) {}
+            String shown = result.trim();
+            runOnUiThread(() -> { copying = false; update(); status.setText(shown); });
+        }, "self-test").start();
     }
     private File logFile() {
         File game = new File(getFilesDir(), "qilin/msr/msr.log");
@@ -79,14 +105,14 @@ public final class LauncherActivity extends Activity {
             ? game : DeviceBuild.log(this);
     }
     private void update() {
-        choose.setEnabled(!copying); log.setEnabled(!copying);
+        choose.setEnabled(!copying); chooseFolder.setEnabled(!copying); log.setEnabled(!copying);
         if (copying) { play.setEnabled(false); return; }
         boolean supported = hasVulkan13();
         boolean imported = discFile(this).isFile();
         boolean ready = imported && DeviceBuild.ready(this);
         status.setText(!supported ? "This device needs a Vulkan 1.3 driver to play."
             : ready ? "Ready to play" : imported ? "Ready to build your game" : "Choose your game to get started");
-        choose.setText(discFile(this).isFile() ? "Change game image" : "Choose game image");
+        choose.setText(discFile(this).isFile() ? "Change game (CHD file)" : "Choose game (CHD file)");
         play.setText(DeviceBuild.installed(this) && !ready ? "Build game" : "Play");
         play.setEnabled(supported && imported);
     }
@@ -115,11 +141,21 @@ public final class LauncherActivity extends Activity {
         if (copying) return;
         Uri uri = data.getData();
         copying = true; update();
-        status.setText(request == IMPORT ? "Copying disc image…" : "Exporting log…");
+        status.setText(request == EXPORT_LOG ? "Exporting log…" : "Copying disc image…");
         new Thread(() -> {
             try {
-                if (request == IMPORT) {
-                    DeviceBuild.importImage(this, importDestination(this), "disc.importing.chd", temporary -> {
+                if (request == IMPORT_FOLDER) {
+                    DeviceBuild.importImage(this, importDestination(this), "disc.importing", temporary -> {
+                        DiscSet.copyFolder(getContentResolver(), uri, temporary, copied -> {
+                            long mb = copied / (1024 * 1024);
+                            runOnUiThread(() -> status.setText("Preparing your game… " + mb + " MB copied"));
+                        });
+                        if (DeviceBuild.installed(this)) DeviceBuild.checkDisc(this, DiscSet.image(temporary));
+                    });
+                } else if (request == IMPORT) {
+                    DeviceBuild.importImage(this, importDestination(this), "disc.importing", folder -> {
+                        if (!folder.mkdir()) throw new java.io.IOException("Cannot create the game folder.");
+                        File temporary = new File(folder, "disc.chd");
                         try (InputStream in = getContentResolver().openInputStream(uri);
                              OutputStream out = new FileOutputStream(temporary)) {
                             if (in == null) throw new java.io.IOException("Cannot open the selected file.");
@@ -132,6 +168,12 @@ public final class LauncherActivity extends Activity {
                                     runOnUiThread(() -> status.setText("Preparing your game… " + mb + " MB copied"));
                                 }
                             }
+                        }
+                        byte[] magic = new byte[8];
+                        try (InputStream head = new FileInputStream(temporary)) {
+                            if (head.read(magic) != 8 || !new String(magic, java.nio.charset.StandardCharsets.US_ASCII).equals("MComprHD"))
+                                throw new java.io.IOException("That file isn't a CHD disc image. For a GDI or CUE disc, "
+                                    + "use \"Choose a GDI or CUE folder\" and pick the folder holding it and its track files.");
                         }
                         if (DeviceBuild.installed(this)) DeviceBuild.checkDisc(this, temporary);
                     });

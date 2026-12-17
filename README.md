@@ -74,6 +74,16 @@ On a Mac with Xcode, the app can also build the game for an iPad and install it 
 
 The download's `README.txt` has the details: what each system needs (Vulkan 1.3 above all), where the logs, saves and settings go, updates, and the first-start warnings Windows and macOS show for unsigned programs. The downloads are built by `.github/workflows/player-kit*.yml` (`tools/player-kit/`, the launcher shared with Toy Commander--QilinRecomp).
 
+### Android
+
+Each release also has `MetropolisStreetRacer--QilinRecomp-X.Y.Z-android.apk`, for a 64-bit ARM phone or tablet with Android 13 or later and a Vulkan 1.3 driver. It builds the game on the device itself; no PC is needed.
+
+1. Download the APK on the device and open it (allow your browser or file manager to install apps when Android asks). If you installed an earlier preview APK, uninstall it first: the release APK is signed with the project's own key, which is the same for every release, so later updates install over it.
+2. Open **Metropolis Street Racer** and choose your disc: **Choose game (CHD file)** for a `.chd`, or **Choose a GDI or CUE folder** for a folder holding the `.gdi` or `.cue` and its track files. It's copied into the app.
+3. Tap **Build game**: the app recompiles and compiles the game on the device (it takes a while), then **Play**. Connect a game controller to play.
+
+The APK is built by `.github/workflows/android-apk.yml` (`tools/player-kit/build-android-apk.sh`, the app in `tools/player-kit/android/`), which also runs the app's on-device toolchain in an Android emulator before each release.
+
 ### Building it yourself
 
 Unpack the image so the `.cue` (or `.gdi`) and its tracks are in one folder, or use the `.chd`, then:

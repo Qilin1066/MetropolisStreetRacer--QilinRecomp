@@ -40,6 +40,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - The download's README lines up its "What's in here" list (the long "Play Metropolis Street Racer" name pushed the first line out of its column).
 - The launcher: a build that fails because the drive filled up says so, naming the drive and its free space (it said only "failed (exit code 1)", with "No space left on device" in build.log), and its text wraps only between words (a file type such as `.wbfs` was split as "(." and "wbfs").
 - Windows: the data folder's `.lock` file is no longer left behind after the game closes. It is deleted when it is let go, by the game or by Windows however the game ends, as in Billy Hatcher; a player took the one left there for a sign the game hadn't closed properly.
+- Android: every release now has an APK (`-android.apk`) that builds the game on the phone or tablet from your own disc, with no PC needed. It's signed with the same key every release, so updates install over it; an earlier preview APK must be uninstalled first. You can choose a CHD file, or a folder holding a GDI or CUE sheet and its track files. The game is now linked without OpenGL ES (it draws with Vulkan), which the phone's build was missing. Android's own rotation of the picture is used, so it's no longer shown sideways and stretched in landscape. CI builds the APK and runs its on-device toolchain in an Android emulator before each release.
+- The recompiler (shared with 18 Wheeler--QilinRecomp) now also finds functions that follow nop padding after data and are reached only through a table of pointers.
 
 ## [0.13.10] - 2026-12-16
 
