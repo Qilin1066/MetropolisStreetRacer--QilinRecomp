@@ -63,9 +63,8 @@ namespace rt = qilin::rt;
 
 namespace {
 
-// The build's places (game_places.hpp, msr/recomp/known_builds.cpp): the setters, the blanks a
-// picture, the pictures a second (float) and the display's refresh (float) as the game keeps it.
-const GamePlaces* g_places = nullptr;
+// The build's places (game_places.hpp, msr/recomp/known_builds.cpp): the blanks a picture, the
+// pictures a second (float) and the display's refresh (float) as the game keeps them.
 uint32_t g_blanks_per_picture = 0, g_pictures_per_second = 0, g_refresh = 0;
 // The refresh the program starts with (60.0 on the North American disc; 50.0 would be a PAL
 // build's 50 Hz): the vertical blanks' rate before the game asks for one, and after a restart.
@@ -1046,7 +1045,6 @@ void restart_frame_rate() {
 void set_after_camera(void (*hook)(rt::Context& c)) { g_after_camera = hook; }
 
 void install_frame_rate(const GamePlaces& places, double own_refresh) {
-    g_places = &places;
     g_blanks_per_picture = places.frame_rate.blanks_per_picture;
     g_pictures_per_second = places.frame_rate.pictures_per_second;
     g_refresh = places.frame_rate.refresh;
