@@ -40,7 +40,8 @@ void vblank();
 maple::Controls controls(unsigned port);
 
 // Called at each vertical blank, before anything else (the port's progress
-// report); and the pictures shown so far.
+// report), with QILIN_PROGRESS set (and not starting with 0): off, nothing is
+// called; and the pictures shown so far.
 void on_blank(void (*hook)());
 uint64_t pictures_shown();
 

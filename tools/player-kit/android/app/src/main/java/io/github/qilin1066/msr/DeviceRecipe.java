@@ -26,7 +26,9 @@ final class DeviceRecipe {
         DeviceBuild.run(context, stage, "Disc extraction", List.of(qilin,
             "extract", disc.getPath(), "--file", "MSR.BIN", "--file", "SOUND/MANATEE.DRV", "--out", extract.toString()));
         String program = extract.resolve("MSR.BIN").toString();
-        DeviceBuild.run(context, stage, "Game recompiler", List.of(qilin, "lift", program, "--out", output.toString()));
+        // --unchecked, as the desktop launcher's steps (tools/game.conf): another release, which the
+        // disc check takes as unchecked; the known build ignores it.
+        DeviceBuild.run(context, stage, "Game recompiler", List.of(qilin, "lift", program, "--out", output.toString(), "--unchecked"));
         DeviceBuild.run(context, stage, "Audio recompiler", List.of(qilin, "armlift", extract.resolve("SOUND/MANATEE.DRV").toString(), "--out", output.toString()));
     }
 }

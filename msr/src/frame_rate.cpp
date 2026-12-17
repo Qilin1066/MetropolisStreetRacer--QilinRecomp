@@ -35,6 +35,7 @@
 //
 // Runtime code: no std::format.
 #include "frame_rate.hpp"
+#include "game_places.hpp"
 
 #include <algorithm>
 #include <array>
@@ -62,10 +63,16 @@ namespace rt = qilin::rt;
 
 namespace {
 
-constexpr uint32_t kBlanksPerPicture = 0x8C1AC2B4u;
-constexpr uint32_t kPicturesPerSecond = 0x8C1BB95Cu;  // float
-constexpr uint32_t kRefresh = 0x8C1BB960u;            // float: the display's, 60.0 here (the console's NTSC)
-constexpr double kMinRate = 30.0, kMaxRate = dreamcast::kFrameRateMax;
+// The build's places (game_places.hpp, msr/recomp/known_builds.cpp): the setters, the blanks a
+// picture, the pictures a second (float) and the display's refresh (float) as the game keeps it.
+const GamePlaces* g_places = nullptr;
+uint32_t g_blanks_per_picture = 0, g_pictures_per_second = 0, g_refresh = 0;
+// The refresh the program starts with (60.0 on the North American disc; 50.0 would be a PAL
+// build's 50 Hz): the vertical blanks' rate before the game asks for one, and after a restart.
+double g_own_refresh = 60.0;
+constexpr double kMaxRate = dreamcast::kFrameRateMax;
+// Slower than half the game's refresh isn't a rate to draw a race at (30 at 60 Hz, 25 at 50).
+double min_rate() { return g_own_refresh / 2; }
 
 uint32_t g_asked = 0;  // the blanks a picture the game last asked for (0: it hasn't yet)
 unsigned g_rate = dreamcast::kFrameRateOriginal;  // the player's choice (Settings::frame_rate)
@@ -74,40 +81,41 @@ double g_display_hz = 0;                          // the display's refresh, for 
 // code's polls: inside a game step, at_game_rate's float and share in force): stored at the next
 // task runner, between the game's pictures.
 bool g_choice_changed = false;
-double g_unlimited_rate = 60;                     // unlimited: the rate the last picture went at
+double g_unlimited_rate = 0;                      // unlimited: the rate the last picture went at (0: none yet)
 
-float refresh() { return rt::f32(rt::ld32(kRefresh)); }
+float refresh() { return rt::f32(rt::ld32(g_refresh)); }
 float game_rate() { return refresh() / static_cast<float>(g_asked); }
 
 // The port's pictures a second in a race, or 0 for the game's own.
 double chosen_rate() {
     switch (g_rate) {
     case dreamcast::kFrameRateOriginal: return 0;
-    case dreamcast::kFrameRateDisplay: return g_display_hz >= kMinRate ? g_display_hz : 60.0;
-    case dreamcast::kFrameRateUnlimited: return g_unlimited_rate;
+    // A display refresh unknown or slower than that: the game's own refresh (60 at 60 Hz).
+    case dreamcast::kFrameRateDisplay: return g_display_hz >= min_rate() ? g_display_hz : refresh();
+    case dreamcast::kFrameRateUnlimited: return g_unlimited_rate > 0 ? g_unlimited_rate : refresh();
     default: return g_rate;
     }
 }
 
 void set_rate(float pictures_per_second) {
-    rt::st32(kPicturesPerSecond, rt::b32(pictures_per_second));
+    rt::st32(g_pictures_per_second, rt::b32(pictures_per_second));
     rt::g_frame_share = game_rate() / pictures_per_second;
 }
 
 uint64_t g_stores = 0;  // store()s so far: at_game_rate keeps one made inside its body
 void store() {
     ++g_stores;
-    if (!(refresh() > 0.0f)) rt::fatal("the game's display refresh (0x%08X) is %g", kRefresh, double(refresh()));
+    if (!(refresh() > 0.0f)) rt::fatal("the game's display refresh (0x%08X) is %g", g_refresh, double(refresh()));
     const double rate = g_asked >= 2 ? chosen_rate() : 0;
     if (rate > game_rate()) {  // a race drawn faster than the game's own rate: a picture every blank
-        rt::st32(kBlanksPerPicture, 1);
+        rt::st32(g_blanks_per_picture, 1);
         dreamcast::set_blank_rate(g_rate == dreamcast::kFrameRateUnlimited ? 0.0 : rate);
         set_rate(static_cast<float>(rate));
         return;
     }
-    rt::st32(kBlanksPerPicture, g_asked);
+    rt::st32(g_blanks_per_picture, g_asked);
     dreamcast::set_blank_rate(refresh());
-    rt::st32(kPicturesPerSecond, rt::b32(game_rate()));
+    rt::st32(g_pictures_per_second, rt::b32(game_rate()));
     rt::g_frame_share = 1.0;
 }
 
@@ -147,7 +155,7 @@ void count_one(uint32_t rate) {
 float g_count_before = 0, g_count_after = 0;  // the count before and after the last of the game's pictures counted
 void count_pictures(rt::Context& c) {
     if (rt::g_frame_share >= 1.0) {
-        count_one(rt::ld32(kPicturesPerSecond));
+        count_one(rt::ld32(g_pictures_per_second));
         g_count_before = g_count_after = rt::f32(rt::ld32(kPictureCount));
     } else
         for (unsigned i = 0; i < g_due; ++i) {
@@ -159,11 +167,6 @@ void count_pictures(rt::Context& c) {
     rt::call_guest(c, 0x8C02CF0Cu);
 }
 
-constexpr std::array<rt::Provided, 3> kNatives{{
-    {0x8C02D0D0u, "MSR: a picture every vertical blank", every_blank},
-    {0x8C02D0E6u, "MSR: a picture every second vertical blank", every_second_blank},
-    {0x8C098278u, "MSR: the count of the game's pictures and seconds", count_pictures},
-}};
 
 // A body at the game's own frame rate: the pictures-a-second float and the shared-out steps as
 // it asked, as the original ran it.
@@ -176,11 +179,11 @@ void at_game_rate(rt::Context& c, rt::Body body) {
         uint64_t stores;
         ~Restore() {
             if (g_stores != stores) return;  // the game asked for a rate meanwhile: that's in force
-            rt::st32(kPicturesPerSecond, fps);
+            rt::st32(g_pictures_per_second, fps);
             rt::g_frame_share = share;
         }
-    } restore{rt::ld32(kPicturesPerSecond), rt::g_frame_share, g_stores};
-    rt::st32(kPicturesPerSecond, rt::b32(game_rate()));
+    } restore{rt::ld32(g_pictures_per_second), rt::g_frame_share, g_stores};
+    rt::st32(g_pictures_per_second, rt::b32(game_rate()));
     rt::g_frame_share = 1.0;
     body(c);
 }
@@ -442,6 +445,13 @@ void task_runner(rt::Context& c, rt::Body body) {
         // own rate's path (a share of 1) and measure no more.
         g_unlimited_rate = std::clamp(game_rate() / games, game_rate() * 1.001, kMaxRate);
         set_rate(static_cast<float>(g_unlimited_rate));
+    } else if (games > 0) {
+        // A rate chosen (a number, the display's) that the PC can't keep: the game's timing was
+        // told the chosen rate while the pictures came slower, so what it moves a picture (the
+        // race clock, the scenery, the sound's position) went in slow motion beside the physics,
+        // which goes by the time. Told the rate the last picture went at, at most the chosen one.
+        const double chosen = chosen_rate();
+        set_rate(static_cast<float>(std::max(std::min(game_rate() / games, chosen), game_rate() * 1.001)));
     }
     g_in_tasks = true;
     try {
@@ -1005,7 +1015,7 @@ void restart_frame_rate() {
     // them back here or in the next frame would corrupt the new image.
     g_asked = 0;
     g_choice_changed = false;
-    g_unlimited_rate = 60;
+    g_unlimited_rate = 0;
     g_stores = 0;
     g_time = 0;
     g_due = 0;
@@ -1026,13 +1036,33 @@ void restart_frame_rate() {
     g_fades.clear();
     rt::g_frame_share = 1.0;
     rt::reset_frame_steps();
+    // The blanks back at the program's own refresh (the console's 60 Hz), as at the first start: a race drawn faster left them
+    // at its rate (1 ms for unlimited), and the restarted game's start-up, until it asks for a
+    // frame rate, would run that much faster.
+    dreamcast::set_blank_rate(g_own_refresh);
     // Keep the player's chosen rate and display refresh across the restart.
 }
 
 void set_after_camera(void (*hook)(rt::Context& c)) { g_after_camera = hook; }
 
-void install_frame_rate() {
-    rt::provide(kNatives);
+void install_frame_rate(const GamePlaces& places, double own_refresh) {
+    g_places = &places;
+    g_blanks_per_picture = places.frame_rate.blanks_per_picture;
+    g_pictures_per_second = places.frame_rate.pictures_per_second;
+    g_refresh = places.frame_rate.refresh;
+    // The program's own refresh, as it starts (50 or 60; anything else is taken as 60).
+    g_own_refresh = own_refresh == 50.0 ? 50.0 : 60.0;
+    if (g_own_refresh != 60.0) dreamcast::set_blank_rate(g_own_refresh);  // (the blanks start at 60 Hz)
+    // (The table's names and functions; the addresses this build's.)
+    static std::array<rt::Provided, 3> natives{{
+        {0, "MSR: a picture every vertical blank", every_blank},
+        {0, "MSR: a picture every second vertical blank", every_second_blank},
+        {0, "MSR: the count of the game's pictures and seconds", count_pictures},
+    }};
+    natives[0].entry = places.frame_rate.every_blank;
+    natives[1].entry = places.frame_rate.every_second_blank;
+    natives[2].entry = places.count_pictures;
+    rt::provide(natives);
     rt::provide_wrappers(kWrappers);
 }
 

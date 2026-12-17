@@ -61,7 +61,7 @@ Read from the disassembly of both programs (`qilin insns`, with the function bou
 
 1. On a cold start: play the intro movie (skippable), then start the game with an argument block holding one string and nothing else.
 2. When the game asks to start `1st_read.bin <args>`: start the game afresh (its image and RAM as on a first start) with the arguments the launcher would pass: `-DEMO=-1`, then the ones it was given.
-3. When the game asks to start `sg_dpldr.bin`: there is no browser. What the menu entry does instead is to be decided; until then the runtime stops and says so.
+3. When the game asks to start `sg_dpldr.bin`: there is no browser. The game starts afresh as on a cold start (without the intro movie), as the console does when the browser hands back, and the log says why.
 4. Stop loudly on a request to start anything else.
 
 **Done, in `msr/src/launcher.cpp`.**

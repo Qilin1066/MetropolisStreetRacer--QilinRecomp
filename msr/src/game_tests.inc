@@ -6,7 +6,15 @@
 #include "adx.hpp"
 #include "console.hpp"
 #include "frame_rate.hpp"
+#include "game_places.hpp"
 #include "launcher.hpp"
+
+// The North American disc's places (msr/recomp/known_builds.cpp), which the tests' addresses are.
+const msr::GamePlaces& usa_places() {
+    const msr::GamePlaces* places = msr::game_places(qilin::known_sha256("MSR.BIN", "MK-51012"));
+    if (!places) std::abort();  // the known build always has its row
+    return *places;
+}
 #ifdef QILIN_TEST_FRAME_RATE
 #include "clock.hpp"
 #include "game.hpp"
@@ -296,7 +304,7 @@ void test_camera_easing() {
 unsigned g_bodies_run = 0;
 void counted_body(rt::Context&) { ++g_bodies_run; }
 void test_port_tables() {
-    msr::install_launcher();
+    msr::install_launcher(usa_places().start_program);
     const qilin::KnownBuild* game = nullptr;
     for (const qilin::KnownBuild& b : qilin::known_builds())
         if (b.file == "MSR.BIN") game = &b;
@@ -446,7 +454,7 @@ void test_console() {
     if (!memory.ok()) return;
     uint8_t* const saved = rt::g_mem;
     rt::g_mem = memory.base();
-    msr::install_console_settings();
+    msr::install_console_settings(usa_places());
     dreamcast::game::set_console(3, false);  // French, mono
     dreamcast::game::on_sound_mode([](bool stereo) { g_saved_mode = stereo ? 1 : 0; });
     constexpr uint32_t kGetLanguage = 0x8C1304BCu, kGetSound = 0x8C13043Eu, kSetSound = 0x8C130408u;
@@ -473,9 +481,55 @@ void test_console() {
     rt::g_mem = saved;
 }
 
+// The frame-rate places by shape (msr/recomp/game_places.cpp): the two setters as the North
+// American disc has them, written out as instructions, and the race clock's step; then, with
+// QILIN_MSR_BIN naming a copy of that disc's MSR.BIN, the real program against its row and its
+// KnownBuild::frame_steps.
+void test_game_places() {
+    // Little-endian halfwords from 0x8C02D0D0, literals at 0x8C02D120 (blanks), 0x8C02D124 (base),
+    // 0x8C02D128 (the refresh's offset from it).
+    const uint16_t setters[] = {
+        0xD414, 0xE201, 0xD014, 0xF39D, 0xD111, 0x2122, 0xF246, 0x70FC, 0xF233, 0x000B, 0xF427,  // every blank
+        0xF39D, 0xF330, 0xD00F, 0xE302, 0xD40D, 0xD20B, 0x2232, 0xF246, 0x70FC, 0xF233, 0x000B, 0xF427,  // every second
+        0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+        0x0000, 0x0000, 0x0000, 0x0000,
+        0xC2B4, 0x8C1A, 0xDC5C, 0x8C1A, 0xDD04, 0x0000};
+    std::vector<uint8_t> image;
+    for (const uint16_t h : setters) image.push_back(static_cast<uint8_t>(h)), image.push_back(static_cast<uint8_t>(h >> 8));
+    const auto found = msr::find_frame_rate(image, 0x8C02D0D0u);
+    CHECK(found && *found == usa_places().frame_rate);
+    // A setter dividing by another number than the blanks it stores isn't one.
+    std::vector<uint8_t> wrong = image;
+    wrong[2] = 0x02;  // mov #2,r2 in the every-blank setter
+    CHECK(!msr::find_frame_rate(wrong, 0x8C02D0D0u));
+    // The step: mov.l #pictures_per_second,r1; fmov.s @r1,fr2; float fpul,fr3; fdiv fr3,fr2;
+    // fdiv fr2,fr15; ftrc fr15,fpul; rts; nop; the literal.
+    const uint16_t step[] = {0xD103, 0xF218, 0xF32D, 0xF233, 0xFF23, 0xFF3D, 0x000B, 0x0009, 0xB95C, 0x8C1B};
+    std::vector<uint8_t> clock;
+    for (const uint16_t h : step) clock.push_back(static_cast<uint8_t>(h)), clock.push_back(static_cast<uint8_t>(h >> 8));
+    CHECK(msr::find_frame_steps(clock, 0x8C07E000u, 0x8C1BB95Cu) == std::vector<uint32_t>{0x8C07E00Au});
+    CHECK(msr::find_frame_steps(clock, 0x8C07E000u, 0x8C1BB960u).empty());
+
+    const char* path = std::getenv("QILIN_MSR_BIN");
+    if (!path || !*path) return;
+    std::FILE* f = std::fopen(path, "rb");
+    CHECK(f != nullptr);
+    if (!f) return;
+    std::vector<uint8_t> program;
+    for (int ch; (ch = std::fgetc(f)) != EOF;) program.push_back(static_cast<uint8_t>(ch));
+    std::fclose(f);
+    const auto real = msr::find_frame_rate(program, 0x8C010000u);
+    CHECK(real && *real == usa_places().frame_rate);
+    const qilin::KnownBuild* game = qilin::known_build(qilin::known_sha256("MSR.BIN", "MK-51012"));
+    const auto steps = msr::find_frame_steps(program, 0x8C010000u, usa_places().frame_rate.pictures_per_second);
+    CHECK(game && std::ranges::equal(steps, game->frame_steps));
+    std::fprintf(stderr, "game places: the real MSR.BIN's setters %08X %08X, %zu steps, by shape\n", real ? real->every_blank : 0,
+                 real ? real->every_second_blank : 0, steps.size());
+}
+
 void test_game() {
 #ifdef QILIN_TEST_FRAME_RATE
-    msr::install_frame_rate();
+    msr::install_frame_rate(usa_places());
     test_frame_rate_restart();
     test_frame_rate_moved_car(120);
     test_frame_rate_moved_car(144);
@@ -484,6 +538,7 @@ void test_game() {
     test_frame_rate_choices();
     test_camera_easing();
 #endif
+    test_game_places();
     test_launcher();
     test_adx();
     test_console();

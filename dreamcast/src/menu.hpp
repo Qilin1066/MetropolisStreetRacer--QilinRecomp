@@ -86,13 +86,15 @@ public:
     void frame_shown();
 
     void finish_pending_capture();
+    // Closes the menu, saving its settings when it was open (also when the window closes under it).
+    void close();
 
 private:
     qilin::MenuShortcut menu_shortcut_;
     qilin::MenuPreviewInput preview_input_;
     bool handle(const void* sdl_event);
     void toggle();
-    void close();
+    void settings_not_saved();
     void draw_menu();
     void controls_page();
     void display_page();

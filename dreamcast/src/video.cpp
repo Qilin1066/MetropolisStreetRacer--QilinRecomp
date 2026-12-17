@@ -25,6 +25,7 @@
 #include "qilin/host/file_store.hpp"
 #include "game.hpp"
 #include "guest.hpp"
+#include "interrupts.hpp"
 #include "menu.hpp"
 #include "path.hpp"
 #include "pvr.hpp"
@@ -66,6 +67,29 @@ bool g_screen_shot_failed = false;
 uint32_t g_target_width = 0, g_target_height = 0;
 bool g_drawn = false;  // new guest render since the last vertical blank
 bool g_present_pending = false;  // the compositor still needs the latest frame
+
+// A screen slower than the console's vertical blank (a 50 Hz television or monitor; the game's
+// blanks are 60 a second): with vsync each present waited for the screen on the game's thread,
+// the blanks after it came late and were merged, and the game, timed by its blanks, ran a sixth
+// slow. There a picture is presented at most at the screen's rate, the rest left pending for a
+// later blank, so the game keeps its 60. Only at the console's own blank rate: a port drawing
+// faster (MSR's frame rates) is paced by its presents on purpose.
+bool present_due() {
+    static std::chrono::steady_clock::time_point last{};
+    static double credit = 2.0;  // presents the screen can take now, at most two
+    const auto now = std::chrono::steady_clock::now();
+    const double since = last == std::chrono::steady_clock::time_point{} ? 0.0 : std::chrono::duration<double>(now - last).count();
+    last = now;
+    const double screen = g_settings.vsync ? g_display->refresh_rate() : 0.0, blanks = blank_rate();
+    if (!(screen >= 20.0) || !(std::fabs(blanks - 60.0) < 1.0) || screen >= blanks * 0.95) {
+        credit = 2.0;
+        return true;
+    }
+    credit = std::min(2.0, credit + since * screen);
+    if (credit < 1.0) return false;
+    credit -= 1.0;
+    return true;
+}
 // The widening the screen asks for (screen_widening), kept by the window's
 // thread for the guest's.
 std::atomic<float> g_screen_widening{1.0f};
@@ -525,7 +549,12 @@ void run_menu() {
     pause_guest_time(true);
     g_menu->set_parked(true);
     while (g_menu->wants_pause()) {
-        if (!g_display->poll()) quit();
+        if (!g_display->poll()) {
+            // The window closed with the menu open: what was changed in it is saved, as closing
+            // the menu saves it (lost before, back as it was at the next start).
+            g_menu->close();
+            quit();
+        }
         keep_fullscreen();
         park_in_background(true);
         g_menu->tick();
@@ -549,7 +578,12 @@ void run_menu() {
 }
 
 void (*g_blank_hook)() = nullptr;
-void on_blank(void (*hook)()) { g_blank_hook = hook; }
+// A debug option: a player's run doesn't fill its errors log (the launcher shows its last lines
+// after a crash) with a progress line every few seconds.
+void on_blank(void (*hook)()) {
+    const char* wanted = std::getenv("QILIN_PROGRESS");
+    g_blank_hook = wanted && *wanted && *wanted != '0' ? hook : nullptr;
+}
 uint64_t pictures_shown() { return g_pictures; }
 
 static void log_presentation() {
@@ -616,7 +650,8 @@ void vblank() {
         }
     }
     // 4:3, widened as it was drawn: never stretched (a movie is never widened).
-    if (g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / p.scale, true, p.revision)) {
+    if (present_due() &&
+        g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / p.scale, true, p.revision)) {
         if (!g_screen_shots.pictures.empty()) {
             const auto pixels = g_display->read_back();
             for (const uint64_t picture : g_screen_shots.pictures)

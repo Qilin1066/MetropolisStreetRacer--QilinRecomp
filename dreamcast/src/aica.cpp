@@ -305,6 +305,13 @@ void run_command(const uint8_t* cmd) {
     case 0x98: set_pitch(port, static_cast<int32_t>(u32(8)), u32(4), false, false); break;  // relative, for now
     case 0xAC: set_pitch(port, static_cast<int32_t>(u32(8)), u32(4), true, true); break;    // [4] FNS, [8] octave
     case 0x9C:  // play several: [2] loop; key on together at the end
+        // A port whose sound has played to its end is still keyed on until driver_frame reaps it
+        // (every 5 ms): keyed off first, as the console's channel is off by then, or its key-on
+        // below found it on and the sound was dropped (a loop asked for here stayed silent).
+        // A pass of its own, before any is loaded: the strobe keys on every channel with KYONB.
+        each_port(cmd, [&](unsigned p) {
+            if (sound::finished(p)) set_hw(p, 0, (hw(p, 0) & 0x07FFu) | 0x8000u);
+        });
         g_deferred_key_on = true;
         {
             int last = -1;

@@ -34,7 +34,8 @@ Playing
    follow Apple's installer (a few minutes), then click "Check again".
 4. Click "Choose your disc" and pick your disc's .cue, .gdi or .chd file,
    or drag the file onto the window. It tells you straight away if the disc
-   is the wrong game or another version.
+   is the wrong game. Another region's or version's disc of the game is
+   built unchecked: it may stop early, and its message says what to report.
 5. Wait for the first build: a few minutes. Your game files never leave your
    Mac.
 6. Click Play. The window hides while the game runs.
@@ -92,7 +93,8 @@ What's in the app
 -----------------
 Right-click @TITLE@.app, Show Package Contents:
 
-Contents/MacOS/Play @TITLE@       chooses your disc, builds the game (once)
+Contents/MacOS/Play @TITLE@
+                                  chooses your disc, builds the game (once)
                                   and starts it
 @IF RECOMPILES=boot-file@
 Contents/Resources/kit/qilin      the recompiler: turns the disc's @BOOT@

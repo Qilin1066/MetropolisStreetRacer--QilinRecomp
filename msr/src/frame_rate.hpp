@@ -12,11 +12,16 @@ struct Context;
 
 namespace msr {
 
-// Registers the natives for MSR.BIN's 0x8C02D0D0 and 0x8C02D0E6, the game's two frame-rate
-// setters (msr/recomp/known_builds.cpp lists them as replaced), and the wrappers of its physics:
-// the race's world step, a car's step and a car's update (0x8C03BAD4, 0x8C03C14E, 0x8C0AB7B8,
-// wrapped).
-void install_frame_rate();
+struct GamePlaces;
+
+// Registers the natives for the game's two frame-rate setters (MSR.BIN's 0x8C02D0D0 and
+// 0x8C02D0E6; msr/recomp/known_builds.cpp lists them as replaced) and its picture count, at the
+// build's places (game_places.hpp), and the wrappers of its physics: the race's world step, a
+// car's step and a car's update (0x8C03BAD4, 0x8C03C14E, 0x8C0AB7B8, wrapped). own_refresh: the
+// display refresh the program starts with (the float at GamePlaces' frame_rate.refresh in its
+// file: 60.0, or a PAL build's 50.0), the vertical blanks' own rate before the game asks for one
+// and after a restart.
+void install_frame_rate(const GamePlaces& places, double own_refresh = 60.0);
 // Discard interpolation and timeline state before loading a fresh game image.
 void restart_frame_rate();
 // Called after each run of the camera's drawing (0x8C01CC20, wrapped here), once it has set up the
@@ -26,5 +31,8 @@ void set_after_camera(void (*hook)(qilin::rt::Context& c));
 // set up by the screen's widening, and forgets what it widened before a fresh game image.
 void widen_view(qilin::rt::Context& c);
 void restart_widescreen();
+// The build's places for the interrupts' default handler and the widescreen (game.cpp): null for
+// an unchecked build (no widescreen; every handler the table has is called).
+void use_game_places(const GamePlaces* places);
 
 }  // namespace msr

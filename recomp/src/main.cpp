@@ -112,6 +112,7 @@ struct Args {
     uint32_t base = 0;
     bool list = false;
     bool test_program = false;  // lift: a program that isn't the game (no known-build facts)
+    bool unchecked = false;     // lift, armlift: another build of the game (automatic control flow only)
     std::set<std::string, std::less<>> options;  // the options given, to check against the command's
 };
 
@@ -122,8 +123,8 @@ const std::map<std::string_view, std::set<std::string_view>>& command_options() 
         {"disc", {"--json"}},           {"extract", {"--out", "--file"}}, {"info", {"--ip", "--json"}},
         {"insns", {"-o"}},              {"disasm", {"--base", "-o"}},     {"profile", {}},
         {"cfg", {"--json"}},            {"coverage", {"--list"}},         {"suspects", {}},
-        {"trial", {"--base"}},          {"armdis", {"--base"}},           {"armlift", {"--out"}},
-        {"hardware", {"--list"}},       {"fpmode", {"--list"}},           {"lift", {"--out", "--test-program"}},
+        {"trial", {"--base"}},          {"armdis", {"--base"}},           {"armlift", {"--out", "--unchecked"}},
+        {"hardware", {"--list"}},       {"fpmode", {"--list"}},           {"lift", {"--out", "--test-program", "--unchecked"}},
     };
     return kOptions;
 }
@@ -160,6 +161,7 @@ Args parse_args(std::span<char*> argv) {
         else if (arg == "--file") a.files.push_back(value());
         else if (arg == "--list") a.list = true;
         else if (arg == "--test-program") a.test_program = true;
+        else if (arg == "--unchecked") a.unchecked = true;
         else if (arg.starts_with("-")) throw Failure{std::format("unknown option {}", arg)};
         else if (a.input.empty()) a.input = arg;
         else throw Failure{std::format("unexpected argument {}", arg)};
@@ -307,6 +309,17 @@ int cmd_extract(const Args& a) {
         chosen.push_back(*it);
     }
     const std::vector<GdFile>& files = a.files.empty() ? d.files : chosen;
+    // The room the files need, checked first: a full disk otherwise failed after most of a
+    // gigabyte, as "cannot write <file>", which didn't say why. (Files already there, from an
+    // earlier extraction, are replaced: their room counts.)
+    uint64_t needed = 0;
+    for (const GdFile& file : files) {
+        const uint64_t there = std::filesystem::file_size(dir / native_path(file.path), ec);
+        needed += ec || there >= file.size ? (ec ? file.size : 0) : file.size - there;
+    }
+    if (const auto room = std::filesystem::space(dir, ec); !ec && room.available < needed)
+        throw Failure{std::format("{} needs {} MB free for the disc's files and has {} MB", utf8_path(dir), (needed >> 20) + 1,
+                                  room.available >> 20)};
     if (a.files.empty()) {
         for (const GdFile& file : files) {
             std::string name = file.path;
@@ -466,7 +479,24 @@ int cmd_lift(const Args& a) {
     // facts a known build of the game has (no setjmp, wait loops, replaced or wrapped functions).
     static constexpr KnownBuild kTestProgram{};
     const KnownBuild* build = a.test_program ? &kTestProgram : known_build(boot.sha256);
-    if (!build) throw Failure{std::format("{}: not a supported program (SHA-256 {})", a.input, boot.sha256)};
+    // --unchecked: another build of the game (another region's or version's disc), which none of
+    // the known builds' facts fit. It is lifted with the control flow the analysis finds on its
+    // own: no jump or callback tables, entries, natives or wait loops. The game made from it stops
+    // at the first indirect jump or call to code that wasn't found (or anything else the port
+    // doesn't do for it), with the disc and its hashes to report (dreamcast/src/program.hpp).
+    static constexpr KnownBuild kUnchecked{};
+    if (!build && a.unchecked) {
+        build = &kUnchecked;
+        std::println("{}: unchecked: SHA-256 {} is none of the builds this port knows, so it is lifted with the control "
+                     "flow the recompiler finds on its own, without any build's tables, entries or native parts. The game "
+                     "stops at the first indirect jump or call to code it didn't find: please report that message, with this "
+                     "hash and the disc's.",
+                     a.input, boot.sha256);
+    }
+    if (!build)
+        throw Failure{std::format("{}: not a supported program (SHA-256 {}). If it is the game from another region's or version's "
+                                  "disc, `qilin lift --unchecked` lifts it with the control flow found on its own",
+                                  a.input, boot.sha256)};
     Cfg cfg(boot);
     cfg.run();
     const Lifter lifter(cfg, build->setjmp, build->idle, build->frame_steps, build->variable_fp_bank);
@@ -702,6 +732,16 @@ int cmd_armlift(const Args& a) {
             throw Failure{"embedded sound driver extends beyond the boot file"};
         driver = driver.subspan(offset, bytes);
         dispatch = build->sound_dispatch_tables;
+    } else if (a.unchecked) {
+        // Another build of the game: a known build's driver, the same bytes elsewhere in it.
+        const auto found = find_sound_driver(file);
+        if (!found)
+            throw Failure{std::format("{}: unchecked: SHA-256 {} carries none of the known builds' sound drivers byte for byte",
+                                      a.input, sha256_hex(file))};
+        std::println("{}: unchecked: the sound driver of {} at offset {:#x} ({} bytes)", a.input, found->build->title, found->offset,
+                     found->size);
+        driver = driver.subspan(found->offset, found->size);
+        dispatch = found->build->sound_dispatch_tables;
     }
     arm::ArmLifter lifter(arm::Image::of_driver(driver));
     lifter.run(dispatch);
@@ -803,6 +843,9 @@ int cmd_identify(int argc, char** argv) {
             id.message = std::format("The recompiler failed: {}.", e.what());
         }
     }
+    // An unchecked release: its program's and IP.BIN's hashes, to report (kept in the launcher's
+    // work/logs/identify-errors.txt too).
+    if (!id.report.empty()) std::println(stderr, "qilin identify: unchecked release {} ({} {}): {}", id.title, id.id, id.version, id.report);
     std::print("{}", to_json(id));
     std::fflush(stdout);
     return id.code;

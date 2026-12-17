@@ -92,6 +92,7 @@ void play_intro(std::vector<uint8_t> sfd) {
     skip_pressed(held);
     using clock = std::chrono::steady_clock;
     clock::time_point start = clock::now();
+    bool ended = true;  // the last picture shown, not skipped or cut short
     while (plm_frame_t* frame = plm_decode_video(plm)) {
 #if defined(QILIN_IOS)
         // iPadOS: an app sent to the background parks in poll (video.cpp)
@@ -103,6 +104,7 @@ void play_intro(std::vector<uint8_t> sfd) {
 #else
         dreamcast::video::poll();
 #endif
+        ended = false;
         if (skip_pressed(held)) break;
         if (!(frame->time >= 0) || !std::isfinite(frame->time)) break;
         // A time stamp far ahead of the movie's clock (a damaged stream) would wait that long
@@ -134,6 +136,32 @@ void play_intro(std::vector<uint8_t> sfd) {
         std::this_thread::sleep_until(due);
         plm_frame_to_rgba(frame, rgba.data(), static_cast<int>(width * 4));
         dreamcast::video::show(width, height, rgba.data());
+        ended = true;
+    }
+    // The sound was pushed only a little ahead of the pictures, and the output closes on return:
+    // after the last picture, the rest of it (at most 3 s more) is played out, the last picture
+    // held, still skippable. Before, the intro's last notes were cut off.
+    if (out && ended) {
+        size_t last = std::min(frames, decoded + static_cast<size_t>(3 * decoder->rate()));
+        const double target = out->target_ms() / 1000.0;
+        for (;;) {
+            const double elapsed = std::chrono::duration<double>(clock::now() - start).count();
+            const size_t until = std::min(last, static_cast<size_t>(std::max(0.0, (elapsed + target) * decoder->rate())));
+            while (decoded < until) {
+                const size_t count = decoder->read(std::span(pcm).first(std::min(until - decoded, pcm.size() / 2) * 2));
+                if (!count) {
+                    last = decoded;  // the stream ended early
+                    break;
+                }
+                out->push(pcm.data(), count, decoder->rate());
+                decoded += count;
+            }
+            if (decoded >= last && elapsed >= double(decoded) / decoder->rate()) break;
+            dreamcast::video::poll();
+            if (skip_pressed(held)) break;
+            if (const std::string note = out->keep_playing(); !note.empty()) rt::log("%s", note.c_str());
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
     }
 }
 

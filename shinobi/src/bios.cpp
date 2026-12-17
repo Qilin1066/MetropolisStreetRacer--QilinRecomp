@@ -10,6 +10,7 @@
 #include "transfer.hpp"
 #include "romfont.hpp"
 #include "flash.hpp"
+#include "save_history.hpp"
 #include "guest.hpp"
 #include "bus.hpp"
 #include "system.hpp"
@@ -217,6 +218,9 @@ void hint_stream(uint64_t bytes) {
 }
 
 uint32_t g_next_id = 1;
+// The stream call 1 last reported as complete (its id then forgotten): the loader's one extra call
+// 6 from its DMA-end callback, and its call 7, can still name it when they come after that poll.
+uint32_t g_ended_stream = 0;
 // The GD-ROM DMA's end (event 0xA40), raised as the DMA is done. Raising it only marks the
 // event in the system bus's interrupt status (the port's main.cpp): the game takes it at its next
 // poll with level 4 unmasked, after the call that started the DMA, as on the console. (It was
@@ -344,7 +348,7 @@ void gd_check_command(rt::Context& c) {
         const uint32_t sent = static_cast<uint32_t>(g_stream.sent);
         rt::st32(status, 0), rt::st32(status + 4, 0), rt::st32(status + 8, sent), rt::st32(status + 12, 1);
         c.r[0] = !g_stream.left ? 2 : g_stream.to_report ? 3 : 1;
-        if (!g_stream.left) g_stream.id = 0;
+        if (!g_stream.left) g_ended_stream = g_stream.id, g_stream.id = 0;
         return;
     }
     if (id == 0) {  // no request: nothing active (the stream server asks once its stream has ended)
@@ -360,6 +364,10 @@ void gd_check_command(rt::Context& c) {
 // Call 6: the next `bytes` of stream r4 to the buffer, {buffer, bytes} at r5, by DMA (ending
 // with event 0xA40). Returns 0, started (here: done).
 void gd_dma_transfer(rt::Context& c) {
+    if (c.r[4] != 0 && c.r[4] == g_ended_stream) {  // the stream that has ended: nothing more (as below)
+        c.r[0] = static_cast<uint32_t>(-1);
+        return;
+    }
     if (c.r[4] == 0 || c.r[4] != g_stream.id) gd_stop(c, "a transfer from a stream that isn't open", c.r[4]);
     uint32_t to = (rt::ld32(c.r[5]) & 0x1FFFFFFFu) | 0x80000000u;  // DMA addresses are physical
     uint32_t bytes = rt::ld32(c.r[5] + 4);
@@ -399,6 +407,12 @@ void gd_dma_transfer(rt::Context& c) {
 // Call 7: the bytes of stream r4 not yet transferred, to the word at r5 (each piece moves at
 // once, so none of it is in flight).
 void gd_dma_check(rt::Context& c) {
+    if (c.r[4] != 0 && c.r[4] == g_ended_stream) {  // the stream that has ended: none of it left
+        deliver_pending(c);
+        rt::st32(c.r[5], 0);
+        c.r[0] = 0;
+        return;
+    }
     if (c.r[4] == 0 || c.r[4] != g_stream.id) gd_stop(c, "the progress of a stream that isn't open", c.r[4]);
     deliver_pending(c);
     rt::st32(c.r[5], static_cast<uint32_t>(g_stream.left));
@@ -499,6 +513,9 @@ void gdrom_call(rt::Context& c) {
 // leaves through it (the soft reset, A + B + X + Y + Start, or its exit): the program ends.
 void system(rt::Context& c) {
     rt::log("%s: the game hands back to the console (SYSTEM, r4 = %d): exiting", rt::app_name(), static_cast<int>(c.r[4]));
+    // The saves still being written (the memory card's, flash memory's: a save just made, then
+    // the soft reset) are finished first, as closing the window does; they were lost.
+    if (!dreamcast::finish_saves()) rt::log("saves: exiting with unwritten save data");
     // rt::end, not std::exit: the sound and interrupt threads are still running, and static
     // destructors would destroy what they use under them.
     rt::end(0);
@@ -522,6 +539,7 @@ void restart_bios() {
     g_dma_end_unreported = false;
     g_last = Request{};
     cancel_stream();
+    g_ended_stream = 0;
     g_dma_end_pending = false;
 }
 

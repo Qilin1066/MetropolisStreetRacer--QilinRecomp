@@ -190,8 +190,14 @@ void SaveWriter::run() {
         bool ok = false;
         try {
             std::string error;
-            ok = (!backup || backup_save(file.parent_path(), qilin::utf8_path(file.filename()), error)) &&
-                 write_file_safely(file, bytes.data(), bytes.size(), error);
+            // A history copy that can't be made (the save a link into a synced folder, the
+            // history folder not writable) is said, and the save is written all the same: the
+            // game's save matters more than its history, and refusing it failed every save after.
+            if (backup && !backup_save(file.parent_path(), qilin::utf8_path(file.filename()), error)) {
+                qilin::rt::log("saves: no history copy of %s before this save: %s (saved all the same)", what_, error.c_str());
+                error.clear();
+            }
+            ok = write_file_safely(file, bytes.data(), bytes.size(), error);
             if (!ok) {
                 qilin::rt::log("saves: cannot save %s to %s: %s", what_, qilin::utf8_path(file).c_str(), error.c_str());
             }
@@ -702,6 +708,15 @@ void restart_program(std::string& error) {
     // (disc folders often have them) stay quoted as the player quoted them.
     STARTUPINFOW si{};
     si.cb = sizeof si;
+    // The same standard output and error (the launcher's run.log and run-errors.log): the game
+    // started again wrote its messages nowhere.
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
+    const bool pass_std = out && out != INVALID_HANDLE_VALUE && err && err != INVALID_HANDLE_VALUE;
+    if (pass_std) {
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        si.hStdOutput = out, si.hStdError = err;
+    }
     PROCESS_INFORMATION pi{};
     std::wstring executable(MAX_PATH, L'\0');
     for (;;) {
@@ -717,7 +732,7 @@ void restart_program(std::string& error) {
         executable.resize(executable.size() * 2);
     }
     std::wstring line = GetCommandLineW();
-    if (!CreateProcessW(executable.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(executable.c_str(), line.data(), nullptr, nullptr, pass_std ? TRUE : FALSE, 0, nullptr, nullptr, &si, &pi)) {
         restart_failed({static_cast<int>(GetLastError()), std::system_category()});
         return;
     }

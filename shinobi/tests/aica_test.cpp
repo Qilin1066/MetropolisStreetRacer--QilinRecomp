@@ -389,8 +389,10 @@ void sound_dma() {
 void restart_sound_cpu() {
     using namespace qilin::rt;
     using namespace std::chrono_literals;
+    // 30 s bounds a hang: the sound CPU's thread may get no core for seconds while other builds load the computer
+    // (2 s wasn't always enough then).
     const auto wait_for = [](auto ready, const char* message) {
-        const auto until = std::chrono::steady_clock::now() + 2s;
+        const auto until = std::chrono::steady_clock::now() + 30s;
         while (!ready()) {
             expect(std::chrono::steady_clock::now() < until, message);
             std::this_thread::sleep_for(1ms);

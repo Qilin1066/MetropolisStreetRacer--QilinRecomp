@@ -129,9 +129,11 @@ endforeach()
 
 # ---- Disc image, IP.BIN and boot-file loaders: runtime code too (no std::format) ----
 # msr/recomp/known_builds.cpp: the game's own builds and disc, the one part that isn't shared.
+# msr/recomp/game_places.cpp: the frame-rate setters found by their shape (game_places.hpp).
 add_library(qilin_disc STATIC recomp/src/gdrom.cpp recomp/src/bootfile.cpp recomp/src/sha256.cpp
-    msr/recomp/known_builds.cpp)
-target_include_directories(qilin_disc PUBLIC recomp/src recomp/runtime)  # recomp/runtime: path.hpp, command_line.hpp
+    msr/recomp/known_builds.cpp msr/recomp/game_places.cpp)
+# msr/recomp: game_places.hpp, the places of the port's own parts in each known build.
+target_include_directories(qilin_disc PUBLIC recomp/src recomp/runtime msr/recomp)  # recomp/runtime: path.hpp, command_line.hpp
 target_link_libraries(qilin_disc PRIVATE chdr-static qilin_warnings)
 if(WIN32)
     target_link_libraries(qilin_disc PUBLIC shell32)  # CommandLineToArgvW (command_line.hpp)

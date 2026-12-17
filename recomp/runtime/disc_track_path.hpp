@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <limits>
 #include <optional>
@@ -24,7 +25,16 @@ inline std::expected<std::filesystem::path, std::string> resolve_disc_track(cons
     const auto error = [&] { return std::unexpected("cannot open " + utf8_path(path) + ": " + ec.message()); };
     auto resolved = fs::canonical(path, ec);
     if (!ec) return resolved;
-    if (ec != std::errc::no_such_file_or_directory) return error();
+    if (ec != std::errc::no_such_file_or_directory) {
+        // Some volumes (RAM disks, network and user-space mounts) can't give a file's final
+        // path on Windows ("Incorrect function"): a file that is there is opened as named.
+        std::error_code there;
+        if (fs::is_regular_file(path, there)) {
+            auto named = fs::absolute(path, there);
+            if (!there) return named;
+        }
+        return error();
+    }
 
     const auto fold = [](std::string name) {
         for (char& c : name)
@@ -53,7 +63,7 @@ inline std::expected<std::filesystem::path, std::string> resolve_disc_track(cons
         resolved = std::move(match);
     }
     auto canonical = fs::canonical(resolved, ec);
-    if (ec) return error();
+    if (ec) return fs::is_regular_file(resolved, ec) ? std::expected<fs::path, std::string>(resolved) : error();
     return canonical;
 }
 
@@ -100,11 +110,19 @@ inline std::string portable_disc_track_name(std::string_view name) {
 
 inline std::expected<std::filesystem::path, std::string> resolve_disc_track_reference(
     const std::filesystem::path& folder, std::string_view name) {
-    auto original = resolve_disc_track(folder / native_path(name));
-    if (original || name.find('\\') == std::string_view::npos) return original;
-    // On a filesystem where backslashes are literal, try the path spelling
-    // used by disc sheets created on Windows after checking the original.
-    return resolve_disc_track(folder / native_path(portable_disc_track_name(name)));
+    // A name that isn't UTF-8 (a sheet saved by an older tool in the system's code page) can't
+    // become a Windows path: the conversion throws, which the recompiler reported as its own
+    // failure, in the system's words.
+    try {
+        auto original = resolve_disc_track(folder / native_path(name));
+        if (original || name.find('\\') == std::string_view::npos) return original;
+        // On a filesystem where backslashes are literal, try the path spelling
+        // used by disc sheets created on Windows after checking the original.
+        return resolve_disc_track(folder / native_path(portable_disc_track_name(name)));
+    } catch (const std::exception&) {
+        return std::unexpected("the disc's sheet names a track file in a text that isn't UTF-8: open the .cue or .gdi in a "
+                               "text editor and save it as UTF-8 (or rename the track files and the names in it to plain letters)");
+    }
 }
 
 

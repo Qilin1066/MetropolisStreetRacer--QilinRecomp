@@ -1386,6 +1386,30 @@ int renderer() {
     expect(near(4, 20, 0, 255, 0), "shadows: the translucent surface outside the volume");
     expect(near(12, 20, 0, 128, 0), "shadows: the translucent surface inside the volume, halved");
     expect(near(12, 44, 0, 255, 0), "shadows: the translucent surface below the volume");
+    // More translucent modifier volumes than pvr.frag holds (64): the rest are left out, and the
+    // render goes on with the first ones (it used to stop the game).
+    {
+        ta::Scene busy = shadow;
+        for (int k = 0; k < 70; ++k) {
+            const uint32_t first = uint32_t(busy.modifier_triangles.size() / 9);
+            const float x = 60.0f, y = float(k % 40);
+            const float tri[9] = {x, y, 0.9f, x + 1, y, 0.9f, x, y + 1, 0.9f};
+            busy.modifier_triangles.insert(busy.modifier_triangles.end(), std::begin(tri), std::end(tri));
+            busy.modifiers(ta::kTranslucentModifier).push_back({ta::kTranslucentModifier, 0x80000000u | uint32_t(ta::kTranslucentModifier) << 24,
+                                                                1u << 29, first, 1});
+        }
+        dreamcast::renderer::Source bsrc = ssrc;
+        bsrc.scene = &busy;
+        bool drew = true;
+        try {
+            r.draw(bsrc);
+        } catch (const qilin::rt::Stop&) {
+            drew = false;
+        }
+        const std::vector<uint8_t> bp = drew ? r.read_back() : std::vector<uint8_t>{};
+        expect(drew && bp.size() == sp.size() && bp[size_t(20 * 64 + 12) * 4 + 1] == sp[size_t(20 * 64 + 12) * 4 + 1],
+               "shadows: past 64 translucent modifier volumes the render goes on, the first ones still drawn");
+    }
 
     // Pixel-scale X and Y differ once a very wide target reaches the GPU's
     // image limit. Modifier volumes and their clips must still cover the same

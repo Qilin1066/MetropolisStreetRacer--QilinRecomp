@@ -53,11 +53,15 @@ vec4 blend_fragment(vec4 background, vec4 source, uint word) {
                  background * factor((word >> 26) & 7u, false, source, background), 0.0, 1.0);
 }
 
-// Farther fragments come first. Break depth ties by draw order, then
-// preserve list order for fragments from the same draw.
+// Farther fragments come first. Break depth ties by draw order, then, for
+// fragments from the same draw, by the order sent: the list is newest first
+// (its position in `link`, 0 the newest), so the higher position was sent
+// earlier and is blended first, under the later one, as the CPU sort's
+// `first` does (renderer.cpp). Merged strips at one depth (a glyph's drop
+// shadow and the glyph) were blended the wrong way round.
 bool before(SortNode a, SortNode b) {
     const uint oa = a.blend_and_coverage & 0x0003FFFFu, ob = b.blend_and_coverage & 0x0003FFFFu;
-    return a.depth < b.depth || (a.depth == b.depth && (oa < ob || (oa == ob && a.link < b.link)));
+    return a.depth < b.depth || (a.depth == b.depth && (oa < ob || (oa == ob && a.link > b.link)));
 }
 
 void main() {

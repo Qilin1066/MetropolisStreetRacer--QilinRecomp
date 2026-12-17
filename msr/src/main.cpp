@@ -26,7 +26,9 @@
 #include "aica.hpp"
 #include "bios.hpp"
 #include "drive.hpp"
+#include "bootfile.hpp"
 #include "game.hpp"
+#include "game_places.hpp"
 #include "gdrom.hpp"
 #include "guest.hpp"
 #include "memory.hpp"
@@ -185,7 +187,8 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
 
 // Bring-up: every five seconds of guest time, a line saying where the game is (the instruction
 // of its last access outside the CPU's registers) and how many pictures it has shown, so a
-// run that shows nothing still says whether the game is running and where.
+// run that shows nothing still says whether the game is running and where. Only with
+// QILIN_PROGRESS=1 (dreamcast::video::on_blank): a player's errors log stays free of it.
 void progress() {
     // Every five seconds of guest time (the blanks' rate can change: frame_rate.cpp).
     static uint64_t reported = 0;
@@ -225,7 +228,11 @@ int run(int argc, char** argv) {
     dreamcast::set_command_line(argc, argv);  // for the menu's "Restore and restart"
     const char* headless = std::getenv("QILIN_HEADLESS");
     const bool load_intro = !(headless && *headless && *headless != '0');
-    Disc disc = read_disc(qilin::native_path(argv[1]), load_intro);
+    // Static, as the memory below: the CD audio (the sound thread) reads the image and the boot
+    // ROM's GD-ROM calls use the drive until the process ends, after run has returned (a stop's
+    // report, the game's end). A local here was freed under them as run returned.
+    static Disc disc;
+    disc = read_disc(qilin::native_path(argv[1]), load_intro);
     // The game this build was lifted from, and nothing else: lifted code is that file's.
     const std::string sha = qilin::sha256_hex(disc.program);
     // qilin lift builds only from the supported disc's MSR.BIN (known_builds.cpp), so a mismatch
@@ -237,6 +244,19 @@ int run(int argc, char** argv) {
                   "or a patched or damaged copy. Start the game with an image of that disc, such as the one it was "
                   "built from",
                   sha.c_str(), rt::g_lifted_sha256);
+    // Another build of the game than the port's (qilin lift --unchecked made it from this disc's
+    // MSR.BIN): no places for the port's own parts (game_places.hpp), and every stop says what the
+    // disc is and what to report.
+    const msr::GamePlaces* const places = msr::game_places(sha);
+    if (!places) {
+        const auto ip = qilin::IpBin::parse(disc.ip_bin);
+        static const std::string ip_sha = qilin::sha256_hex(disc.ip_bin);
+        static const std::string title = ip ? ip->title : std::string(), product = ip ? ip->product_number : std::string(),
+                                 version = ip ? ip->version : std::string();
+        dreamcast::program::set_unchecked({.game = "Metropolis Street Racer", .title = title, .product = product, .version = version,
+                                           .boot_file = "MSR.BIN", .boot_sha256 = sha, .ip_sha256 = ip_sha,
+                                           .issues = "https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues"});
+    }
 
     // Static: run returns (a stop's report, the game's end) with the sound, interrupt and display
     // threads still using guest memory, and main ends the process without destructors. A local
@@ -256,17 +276,27 @@ int run(int argc, char** argv) {
     // carries is.
     const shinobi::sound_cpu::Session sound_cpu(std::nullopt);
     // CD audio from the disc image (a folder of extracted files has none).
-    std::optional<shinobi::DiscAudio> disc_audio;
+    static std::optional<shinobi::DiscAudio> disc_audio;  // static, as the disc: the sound thread reads it to the end
     if (const qilin::GdRom* image = disc.drive->image()) disc_audio.emplace(*image);
     dreamcast::map_aica(disc_audio ? &*disc_audio : nullptr);
     dreamcast::video::start();
     msr::play_intro(std::move(disc.movie));  // the launcher's cold start, before the game's sound starts
     dreamcast::sound::start();
     shinobi::install_bios(*disc.drive);
-    msr::install_launcher();
-    msr::install_console_settings();
-    msr::install_frame_rate();
-    msr::set_after_camera(msr::widen_view);  // widescreen (game.cpp)
+    msr::use_game_places(places);
+    if (places) {  // (an unchecked build has none of the port's own parts: game_places.hpp)
+        msr::install_launcher(places->start_program);
+        msr::install_console_settings(*places);
+        // The refresh the program starts with, from its file (where it's loaded: kProgram).
+        double own_refresh = 60.0;
+        if (const uint32_t at = places->frame_rate.refresh - kProgram; at < disc.program.size() && disc.program.size() - at >= 4) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, disc.program.data() + at, 4);
+            own_refresh = static_cast<double>(rt::f32(bits));
+        }
+        msr::install_frame_rate(*places, own_refresh);
+        msr::set_after_camera(msr::widen_view);  // widescreen (game.cpp)
+    }
     // A GD-ROM DMA's end is the system bus's normal event 14 (0xA40), delivered at the next poll.
     // (Only the normal events 0xA00-0xAE0 are that; another would wrap into a wrong event.)
     shinobi::set_bus_event([](rt::Context& c, uint32_t event) {
@@ -282,6 +312,7 @@ int run(int argc, char** argv) {
         rt::Context c;
         c.r[15] = kStackTop;
         c.fpscr = 0x00040000u;  // DN = 1: denormals flushed, as the console starts
+        rt::set_rounding(c.fpscr);  // to nearest: a restart can come from code rounding to zero
         c.vbr = 0x8C000000u;    // the boot ROM's: start-up copies its exception code there (0x8C130918)
         try {
             rt::call_guest(c, kProgram);

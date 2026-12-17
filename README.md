@@ -6,6 +6,18 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 
 > **No game data is included, and none ever will be.** You need your own copy of the game: the North American disc (`MK-51012`, `V1.010`), as a Redump-style `.cue` with its `.bin` tracks, a `.gdi` or a `.chd`. The tools read the disc image, or its extracted files, from a path you give them.
 
+## Your disc
+
+**Supported release:** Metropolis Street Racer (USA), the North American disc, product `MK-51012`, version 1.010 (the recompiler's known build, `msr/recomp/known_builds.cpp`).
+
+**Files:** a `.cue` with its `.bin` tracks beside it, a `.gdi` with its track files beside it, or a `.chd` on its own. The download reads them where they are: nothing else is needed, and nothing is uploaded. Other kinds are refused: a `.cdi`, an `.iso`, or a `.zip`/`.7z` of the dump (unpack it first).
+
+**Make one from your own console:** dump your own GD-ROM as a Redump-style dump (a `.cue` and one `.bin` per track); this repository has no dumping guide of its own.
+
+**Check your dump:** the launcher checks it as soon as you choose it, or run `qilin identify <disc.cue> --json` (exit 0 the right disc, or another release of the game, built unchecked; 3 another disc; 2 unreadable). It hashes the game's program on the disc, `MSR.BIN`, whose SHA-256 must be `7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888`. The right disc: "This is Metropolis Street Racer (USA), MK-51012 version 1.010: the right disc." Another game's disc: "This disc isn't a version this download knows…", naming what the disc says it is (product, version, region, kind of file) and what is needed.
+
+**Other versions:** another region's or version's disc of the game (the European one, or Japan's), whose bootstrap (IP.BIN) names it, is taken *unchecked*: identify answers exit 0, "a release of the game this port hasn't been checked with, so it is built unchecked", with its title, product, version, `MSR.BIN`'s and IP.BIN's SHA-256 (also on standard error), and the launcher builds it with `qilin lift --unchecked`. It plays only as far as the recompiler's own analysis reaches, without widescreen, the frame-rate choices and the port's other additions (a 50 Hz disc runs at its own 50 Hz). When it stops, its message names the disc and its hashes: please [open an issue](https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues) with it, so the release can be added. Saves are the game's, not the region's: one memory card (`memory_card_a1.bin`) in the one data folder (`msr`), whichever disc the game was built from.
+
 ## Features
 
 ### Picture
@@ -46,7 +58,7 @@ The game boots through its title cards to the title screen and the attract demo,
 | Differential test against QEMU's SH-4 | 🔨 0 failures; 5,241 of 5,252 functions conclusive in the v0.9.0 run (`docs/recompiler-core.md`) |
 | Sound | 🔨 the game's sound driver (`MANATEE.DRV`) is lifted from ARM7 to C++ and runs on its own thread (`docs/sound.md`) |
 | Runtime: start-up, guest threads, interrupts, GD-ROM, memory card, clock, launcher replaced natively | ✅ enough for the menus and the first race (`docs/runtime.md`) |
-| Graphics | ✅ the menus, the attract demo and the race are drawn; widescreen races and attract demo to 21:9 and beyond, the menus and HUD 4:3 (`docs/runtime.md`, "Widescreen") |
+| Graphics | ✅ the menus, the attract demo and the race are drawn; widescreen races and attract demo to 21:9 and beyond (the HUD's corner pieces at the screen's corners), the menus 4:3 (`docs/runtime.md`, "Widescreen") |
 | Intro movie (Sofdec, through pl_mpeg and an ADX decoder) | 🔨 written (`msr/src/movie.cpp`, `adx.cpp`) |
 
 ## Playing
@@ -84,8 +96,8 @@ build-game/msr path/to/game.cue                            # or the extracted fo
 A controller, or the keyboard, is the pad on port A. Keys: Z X A S for A B X Y, Return for Start, I J K L for the d-pad, arrows for the stick, Q and W for the triggers; all can be rebound.
 
 - **F1** or **Esc** (controller: Back + Start): settings. **F3**: frame times. **F9**: capture the next frames for a bug report (with the log and the settings, one `.tar` in `captures` in the data folder: send it). **F11** or **Alt+Enter**: full screen.
-- The menu sets resolution, the aspect ratio (wider than 4:3, races and the attract demo show more of the world; the menus and HUD stay 4:3), the frame rate in races (`original` 30, a number up to 1000, the display's refresh or unlimited, with the cars' physics kept at the original's step), anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode.
-- `msr.ini`, the memory card, flash memory, F9's captures and the log (`msr.log`, and `msr.old.log` the run before) live in `%LOCALAPPDATA%\qilin\msr`, `~/Library/Application Support/qilin/msr` or `$XDG_DATA_HOME/qilin/msr` (default `~/.local/share/qilin/msr`); `QILIN_SAVE_DIR` overrides.
+- The menu sets resolution, the aspect ratio (wider than 4:3, races and the attract demo show more of the world, with the HUD's corner pieces at the screen's corners; the menus stay 4:3), the frame rate in races (`original` 30, a number up to 1000, the display's refresh or unlimited, with the cars' physics kept at the original's step), anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode (this USA disc's text is English whatever the language).
+- `msr.ini`, the memory card, flash memory, F9's captures and the log (`msr.log`, and `msr.old.log` the run before) live in `%LOCALAPPDATA%\qilin\msr`, `~/Library/Application Support/qilin/msr` or `$XDG_DATA_HOME/qilin/msr` (default `~/.local/share/qilin/msr`); `MSR_SAVE_DIR` overrides, and `QILIN_SAVE_DIR` when `MSR_SAVE_DIR` isn't set.
 - The game's own Clock Settings screen comes up at every start: its races follow the time of day.
 
 Test runs: `QILIN_HEADLESS=1`, `QILIN_SHOT=<folder>,<every>[,<from>-<to>]` (PPM screenshots), `QILIN_PRESS` (scripted presses) and `QILIN_DUMP` (RAM dumps); syntax and a script to the first race in `docs/runtime.md`.

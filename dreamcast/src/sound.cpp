@@ -147,14 +147,17 @@ void advance(Channel& c, uint32_t lsa, uint32_t lea, bool loop) {
     c.before = c.now;
     if (c.index + 1 >= lea) {
         c.looped = true;
-        if (!loop) {
+        // A loop whose start isn't before its end (the game's loop points, or LSA changed while
+        // the channel plays) ends the sound as a sound without a loop: PCM stuck on one sample
+        // (a DC offset) and ADPCM, with no decoded loop start to go back to, ended the game.
+        const bool adpcm = (Format == kDynamicFormat ? c.format : Format) == 2;
+        if (!loop || lsa >= lea || (adpcm && !c.saved)) {
             c.ended = true;
             c.now = 0;
             return;
         }
         c.index = lsa;
-        if ((Format == kDynamicFormat ? c.format : Format) == 2) {
-            if (!c.saved) rt::fatal("sound: an ADPCM loop back to a start never played");
+        if (adpcm) {
             c.signal = c.saved_signal, c.step = c.saved_step, c.now = c.saved_sample;
         } else {
             c.now = decode_next<Format>(c, lsa);

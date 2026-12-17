@@ -6,6 +6,9 @@
 // Runtime code: no std::format.
 #pragma once
 
+#include <string>
+#include <string_view>
+
 namespace dreamcast::program {
 
 // The log, beside the settings in the data folder: <game>.log for this run
@@ -43,5 +46,31 @@ void report_crashes();
 // Threads that lower themselves (the renderer's pipeline saver) stay below
 // the game's. Nothing elsewhere: raising a priority there needs privileges.
 void run_above_background();
+
+// An unchecked build: the disc is the game, but its boot program is none of
+// the builds the port was made and checked with (the game's
+// recomp/known_builds.cpp), and `qilin lift --unchecked` lifted it with the
+// control flow its analysis finds on its own: no jump or callback tables, no
+// native replacements, none of the port's game-specific parts. It runs until
+// the first indirect jump or call to code the analysis didn't find, or the
+// first thing the port doesn't provide, and stops there. What the disc is:
+struct UncheckedDisc {
+    std::string_view game;          // the port's game, "Metropolis Street Racer"
+    std::string_view title;         // IP.BIN's title, as the disc gives it
+    std::string_view product;       // IP.BIN's product number, "MK-51012"
+    std::string_view version;       // IP.BIN's version, "V1.010"
+    std::string_view boot_file;     // the program's name on the disc, "MSR.BIN"
+    std::string_view boot_sha256;   // its SHA-256, lower-case hex
+    std::string_view ip_sha256;     // IP.BIN's (empty: not known)
+    std::string_view issues;        // where to report it (the project's issues page)
+};
+// The note for such a build: what it is, its hashes, and what to send.
+std::string unchecked_note(const UncheckedDisc& disc);
+// Says so in the log now, and makes every stop report and fatal error end
+// with that note (rt::set_report_note), so the player has the disc, its
+// build and its hashes to report. Once, before the game starts.
+void set_unchecked(const UncheckedDisc& disc);
+// Whether set_unchecked was called: the game's own parts stay off.
+bool unchecked();
 
 }  // namespace dreamcast::program

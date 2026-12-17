@@ -115,7 +115,10 @@ void device_info(uint32_t command, uint32_t to, uint32_t recipient, uint32_t sen
 // ---- the memory card (Sega's Visual Memory): a sub-unit with three
 // functions, storage, its screen and its clock. The storage is 256 blocks
 // of 512 bytes, kept as a file in the data folder (memory_card_a1.bin, an
-// image any Visual Memory tool reads). Sega's Maple bus and Visual Memory
+// image any Visual Memory tool reads). One card for the game, whatever the
+// region of the disc played: the data folder is the game's (QILIN_APP), not
+// the build's, so another region's disc of the same game finds the saves its
+// own region's made, under the names the game gives them. Sega's Maple bus and Visual Memory
 // specifications, cited by title, have the commands' formats and the file
 // system's.
 constexpr uint32_t kStorage = 0x02000000u, kScreen = 0x04000000u, kClock = 0x08000000u;

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <string>
 #include <filesystem>
 #include <system_error>
 
@@ -210,6 +211,33 @@ void report_crashes() {
         if (sigaction(sig, &action, nullptr) != 0) rt::log(QILIN_APP ": signal %d's crash report can't be set up", sig);
 #endif
 }
+
+std::string unchecked_note(const UncheckedDisc& d) {
+    const auto text = [](std::string_view v) { return std::string(v.empty() ? std::string_view("(none)") : v); };
+    std::string note = "unchecked build: " + text(d.title) + " (" + text(d.product) + " " + text(d.version) + "), " +
+                       text(d.boot_file) + " SHA-256 " + text(d.boot_sha256);
+    if (!d.ip_sha256.empty()) note += ", IP.BIN SHA-256 " + std::string(d.ip_sha256);
+    note += ".\n  This disc is " + text(d.game) + ", but not a build this port has been checked with: it was lifted with "
+            "the control flow the recompiler finds on its own, without the jump tables, callbacks and native parts a "
+            "checked build has, so it stops at the first indirect jump or call to code it didn't find, or at the first "
+            "thing the port doesn't do for it.\n  Please report this message, with the hashes above";
+    if (!d.issues.empty()) note += ", at " + std::string(d.issues);
+    note += ": they say which disc to add.";
+    return note;
+}
+
+namespace {
+std::string g_unchecked_note;  // (kept: rt::set_report_note keeps its pointer)
+}
+
+void set_unchecked(const UncheckedDisc& disc) {
+    if (!g_unchecked_note.empty()) return;
+    g_unchecked_note = unchecked_note(disc);
+    rt::log("%s", g_unchecked_note.c_str());
+    rt::set_report_note(g_unchecked_note.c_str());
+}
+
+bool unchecked() { return !g_unchecked_note.empty(); }
 
 void run_above_background() {
 #if defined(_WIN32)

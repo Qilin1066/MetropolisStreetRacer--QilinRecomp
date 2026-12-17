@@ -103,6 +103,8 @@ void set_blank_rate(double hz) {
     if (g_blank_ns.exchange(period, std::memory_order_relaxed) != period) interrupt_pending();
 }
 
+double blank_rate() { return 1e9 / static_cast<double>(g_blank_ns.load(std::memory_order_relaxed)); }
+
 void interrupt_pending() { rt::request_irq_poll(); }
 
 void start_interrupts() {

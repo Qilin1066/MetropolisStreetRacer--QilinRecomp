@@ -178,6 +178,14 @@ void Menu::notify(const std::string& text, uint64_t ms) {
     banner_until_ = SDL_GetTicks() + ms;
 }
 
+// Logged, and shown: only a failure at start-up was shown before, so a full disk or a locked
+// file mid-session lost the player's changes without a word.
+void Menu::settings_not_saved() {
+    const std::string file = qilin::utf8_path(settings_file(folder_));
+    qilin::rt::log("the settings can't be saved to %s", file.c_str());
+    notify("The settings couldn't be saved to " + file + ": the changes last only until the game closes", kBannerMs);
+}
+
 bool Menu::take_reload_textures() {
     const bool was = reload_textures_;
     reload_textures_ = false;
@@ -260,8 +268,7 @@ bool Menu::handle(const void* event) {
             }
             if (!e.key.repeat && e.key.key == SDLK_F3) {  // the frame-time readout, kept in the settings
                 s_.performance_overlay = !s_.performance_overlay;
-                if (!save_settings(folder_, s_))
-                    qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
+                if (!save_settings(folder_, s_)) settings_not_saved();
                 return true;
             }
             if (!e.key.repeat && e.key.key == SDLK_F9) {  // a capture of the next frames, for a report
@@ -312,8 +319,7 @@ void Menu::toggle() {
 void Menu::close() {
     if (open_) {
         s_.fullscreen = display_.fullscreen();
-        if (!save_settings(folder_, s_))
-            qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
+        if (!save_settings(folder_, s_)) settings_not_saved();
     }
     if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = opening_ = peek_ = false;
@@ -328,7 +334,7 @@ void Menu::close() {
 void Menu::begin_capture(int control) {
     capture_ = control;
     capture_until_ = SDL_GetTicks() + kCaptureMs;
-    capture_held_ = display_.buttons_for_menu();
+    capture_held_ = display_.buttons_for_binding();
     wait_release_ = false;
     note_.clear();
     auto& io = ImGui::GetIO();
@@ -385,7 +391,7 @@ void Menu::tick() {
     ImGuiIO& io = ImGui::GetIO();
     if (open_ && capture_ >= 0 && capture_ready()) {
         // A pad button or a click pressed since it began sets the control.
-        const uint32_t held = display_.buttons_for_menu();
+        const uint32_t held = display_.buttons_for_binding();
         const uint32_t fresh = held & ~capture_held_;
         capture_held_ &= held;  // let go, a button counts again
         if (fresh) {
@@ -394,7 +400,7 @@ void Menu::tick() {
         }
     }
     // The mouse and the pad's navigation come back once the press that set a control is let go.
-    if (wait_release_ && (display_.buttons_for_menu() & capture_held_) == 0) {
+    if (wait_release_ && (display_.buttons_for_binding() & capture_held_) == 0) {
         io.ConfigFlags = (io.ConfigFlags | ImGuiConfigFlags_NavEnableGamepad) & ~ImGuiConfigFlags_NoMouse;
         wait_release_ = false;
     }

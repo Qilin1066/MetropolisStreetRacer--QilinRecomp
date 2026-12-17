@@ -525,6 +525,36 @@ void test_cfg() {
         CHECK(cfg2.trial(B + 0x1C).contains("would be rejected"));
         CHECK(cfg2.trial(B + 0x14).contains("already a function"));
     }
+    // A function after nop padding inside unclaimed data, known only from a
+    // pointer to it (18 Wheeler's 0x8C0A44C0); the same padding after a `bra`
+    // is a label inside a function and isn't a start.
+    {
+        const BootFile padded = program({
+            /* 00 */ 0x000B, 0x0009,  // rts ; nop
+            /* 04 */ 0xFFFF, 0xFFFF,  // data no code loads
+            /* 08 */ 0x0009, 0x0009,  // padding
+            /* 0c F */ 0xE000,        // mov #0,r0
+            /* 0e */ 0x000B, 0x0009,  // rts ; nop
+            /* 12 */ 0xFFFF,
+            /* 14 */ 0x000C, 0x8C01,  // a pointer to F
+        });
+        Cfg cfg4(padded);
+        cfg4.run();
+        CHECK(cfg4.functions().size() == 2);
+        CHECK(cfg4.functions().contains(B + 0x0C) && cfg4.functions().at(B + 0x0C).origin == Origin::DataPointer);
+        const BootFile label = program({
+            /* 00 */ 0x000B, 0x0009,
+            /* 04 */ 0xFFFF,
+            /* 06 */ 0xA002, 0x0009,  // bra 0x10 ; nop
+            /* 0a */ 0x0009,
+            /* 0c */ 0xE000, 0x000B, 0x0009,
+            /* 12 */ 0xFFFF,
+            /* 14 */ 0x000C, 0x8C01,
+        });
+        Cfg cfg5(label);
+        cfg5.run();
+        CHECK(!cfg5.functions().contains(B + 0x0C));
+    }
     // Bytes a function jumps over and nothing refers to are dead, not unknown.
     {
         // bra 0x0a ; nop ; six bytes of junk ; (0a) rts ; nop
@@ -1944,14 +1974,14 @@ void test_identify() {
     const std::string sha = sha256_hex(s.boot);
     const std::string zero(64, '0');
     const SupportedDisc discs[] = {
-        {"Fixture (World)", "T-00000", "V1.002", "1ST_READ.BIN", sha},
-        {"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", zero},
+        {"Fixture (World)", "T-00000", "V1.002", "1ST_READ.BIN", sha, "", ""},
+        {"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", zero, "", ""},
     };
     const SupportedDisc other_first[] = {
-        {"Fixture (World)", "T-00000", "V1.002", "1ST_READ.BIN", zero},
-        {"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", sha},
+        {"Fixture (World)", "T-00000", "V1.002", "1ST_READ.BIN", zero, "", ""},
+        {"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", sha, "", ""},
     };
-    const SupportedDisc elsewhere[] = {{"Fixture (World)", "T-00000", "V1.002", "ALT.BIN", sha}};
+    const SupportedDisc elsewhere[] = {{"Fixture (World)", "T-00000", "V1.002", "ALT.BIN", sha, "", ""}};
 
     const Identity right = identify(cue, "Fixture (World)", discs);
     CHECK(right.ok && right.code == 0 && right.title == "Fixture (World)" && right.id == "T-00000" && right.version == "1.002");
@@ -1965,14 +1995,43 @@ void test_identify() {
     // A version nobody knows: what the bootstrap says, and what's needed.
     const Identity unknown = identify(cue, "Other Game (Europe)", std::span(discs + 1, 1));
     CHECK(!unknown.ok && unknown.code == 3 && unknown.title == "A SYNTHETIC DISC" && unknown.id == "T-00000" && unknown.version == "1.002");
-    CHECK(unknown.message == "This disc isn't a version this download knows. Its bootstrap says it is A SYNTHETIC DISC, product T-00000, "
-                             "version 1.002. This download is for Other Game (Europe), T-99999 version 2.010.");
+    CHECK(unknown.message == "This disc isn't a version this download knows. It is a .cue image whose bootstrap says it is A SYNTHETIC "
+                             "DISC, product T-00000, version 1.002, regions Japan, USA and Europe. This download is for Other Game "
+                             "(Europe), T-99999 version 2.010.");
+    // Without --build: every disc this download is for.
+    const Identity unknown_any = identify(cue, "", std::span(discs + 1, 1));
+    CHECK(unknown_any.code == 3 && unknown_any.message.ends_with("Europe. This download is for Other Game (Europe), T-99999 version 2.010."));
     // A Dreamcast disc without the game's program.
     const Identity absent = identify(cue, "Fixture (World)", elsewhere);
     CHECK(!absent.ok && absent.code == 3 && absent.title == "A SYNTHETIC DISC");
-    CHECK(absent.message == "This disc (A SYNTHETIC DISC, product T-00000, version 1.002) has no ALT.BIN, the game's program. "
-                            "This download is for Fixture (World), T-00000 version 1.002.");
+    CHECK(absent.message == "This disc (A SYNTHETIC DISC, product T-00000, version 1.002, regions Japan, USA and Europe) has no ALT.BIN, "
+                            "the game's program. This download is for Fixture (World), T-00000 version 1.002.");
     CHECK(identify(cue, "No Such Build", discs).code == 2);
+    // Another release of a supported game: the bootstrap names the game (its title, or its product
+    // number's family) and the disc has its program, which none of the known builds is. It is built
+    // unchecked: exit 0, "checked": false, and the hashes to report.
+    const SupportedDisc by_title[] = {
+        {"Fixture (USA)", "MK-51000", "V1.000", "1ST_READ.BIN", zero, "A Synthetic  Disc", "https://example.invalid/issues"}};
+    const Identity unchecked = identify(cue, "Fixture (USA)", by_title);
+    CHECK(unchecked.ok && unchecked.code == 0 && !unchecked.checked && unchecked.title == "Fixture (Japan, USA and Europe)" &&
+          unchecked.id == "T-00000" && unchecked.version == "1.002");
+    CHECK(unchecked.message.starts_with("This is Fixture (Japan, USA and Europe), T-00000 version 1.002 (1ST_READ.BIN): a release of the "
+                                        "game this port hasn't been checked with, so it is built unchecked."));
+    CHECK(unchecked.message.ends_with("please report it at https://example.invalid/issues, with the game's message or with these: " +
+                                      unchecked.report + "."));
+    CHECK(unchecked.report.starts_with("1ST_READ.BIN SHA-256 " + sha + ", IP.BIN SHA-256 ") && unchecked.report.size() == 21 + 64 + 17 + 64);
+    CHECK(to_json(unchecked).ends_with(", \"checked\": false}\n"));
+    CHECK(identify(cue, "", by_title).code == 0);
+    const SupportedDisc by_product[] = {{"Fixture (USA)", "T-00000", "V1.000", "1ST_READ.BIN", zero, "ANOTHER GAME", ""}};
+    const Identity by_number = identify(cue, "Fixture (USA)", by_product);
+    CHECK(by_number.code == 0 && !by_number.checked && by_number.message.contains("please report it, with the game's message"));
+    // Wanted is another game: what this one is, exit 3.
+    const SupportedDisc two_games[] = {{"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", zero, "", ""}, by_title[0]};
+    const Identity elsewise = identify(cue, "Other Game (Europe)", two_games);
+    CHECK(!elsewise.ok && elsewise.code == 3 && elsewise.title == "Fixture (Japan, USA and Europe)");
+    CHECK(elsewise.message == "This is Fixture (Japan, USA and Europe), T-00000 version 1.002, a release this port hasn't been checked "
+                              "with. This download is for Other Game (Europe), T-99999 version 2.010.");
+    // Neither the title nor the product number: not the game (above, `unknown`).
     // The real table: this synthetic disc isn't the game.
     CHECK(supported_discs().size() == 1 && supported_discs()[0].sha256.size() == 64);
     const SupportedDisc& ours = supported_discs()[0];
@@ -1984,7 +2043,7 @@ void test_identify() {
     Identity quoted = right;
     quoted.message = "a \"quote\"\\ and\na line";
     CHECK(to_json(quoted) == "{\"ok\": true, \"title\": \"Fixture (World)\", \"id\": \"T-00000\", \"version\": \"1.002\", "
-                             "\"message\": \"a \\\"quote\\\"\\\\ and\\na line\"}\n");
+                             "\"message\": \"a \\\"quote\\\"\\\\ and\\na line\", \"checked\": true}\n");
     CHECK(to_json(Identity{}).starts_with("{\"ok\": false, "));
 
     // Unreadable: the program's sectors say they are elsewhere; a missing

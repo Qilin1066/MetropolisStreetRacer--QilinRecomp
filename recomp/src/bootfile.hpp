@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <filesystem>
 #include <span>
 #include <stdexcept>
@@ -126,12 +127,26 @@ struct KnownBuild {
     uint32_t sound_driver_size = 0;
     std::span<const ArmDispatchTable> sound_dispatch_tables = {};  // in that driver (qilin armlift)
     StartupCopy startup_copy = {};
+    // The embedded driver's SHA-256 (its sound_driver_size bytes): how another build of the game
+    // that carries the same driver is found to (find_sound_driver).
+    std::string_view sound_driver_sha256 = {};
 };
 // The game's own table (<game>/recomp/known_builds.cpp), and lookups in it.
 std::span<const KnownBuild> known_builds();
 const KnownBuild* known_build(std::string_view sha256_hex);
 // The SHA-256 of the known build that is `file` on disc `product`: a programming error if none.
 std::string_view known_sha256(std::string_view file, std::string_view product);
+// A known build's embedded sound driver (KnownBuild::sound_driver_sha256), byte for byte, in
+// another program: an unchecked build of the game (qilin lift --unchecked), which carries its
+// region's copy of the same driver somewhere else. Where it is, and the build it is the driver of
+// (whose dispatch tables it has); nothing if no known driver is there. The driver's first two
+// words are the ARM's exception vectors (branches, or loads into PC): only offsets that start
+// so are hashed.
+struct FoundDriver {
+    uint32_t offset = 0, size = 0;
+    const KnownBuild* build = nullptr;
+};
+std::optional<FoundDriver> find_sound_driver(std::span<const uint8_t> program);
 
 // Thrown only for programming errors: reading outside the image.
 struct BootFileError : std::runtime_error {

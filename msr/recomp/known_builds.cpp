@@ -6,6 +6,7 @@
 #include <span>
 
 #include "bootfile.hpp"
+#include "game_places.hpp"
 #include "identify.hpp"
 
 namespace qilin {
@@ -83,15 +84,41 @@ constexpr std::array<KnownBuild, 2> kKnownBuilds{{
      kMsrExtraEntries},
 }};
 
+// What the port's own parts work on in each build (game_places.hpp): Shinobi's settings queries
+// and their work area, the launcher's start-a-program, start-up's unhandled-exception reporter,
+// the frame-rate setters (also found by their shape: msr/recomp/game_places.cpp) and the picture
+// count, and the view the widescreen widens, with the camera's drawing and the game's projection
+// copy and multiply.
+constexpr msr::GamePlaces kGamePlaces[] = {
+    {.sha256 = "7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888",
+     .settings_work_area = 0x8C151E08u, .get_language = 0x8C1304BCu, .get_sound_mode = 0x8C13043Eu, .set_sound_mode = 0x8C130408u,
+     .start_program = 0x8C02F68Au, .unhandled_exception = 0x8C122F1Cu,
+     .frame_rate = {.every_blank = 0x8C02D0D0u, .every_second_blank = 0x8C02D0E6u, .blanks_per_picture = 0x8C1AC2B4u,
+                    .pictures_per_second = 0x8C1BB95Cu, .refresh = 0x8C1BB960u},
+     .count_pictures = 0x8C098278u, .view = 0x8C1AC3F0u, .camera_draw = 0x8C01CC20u,
+     .copy_projection = 0x8C0979B0u, .multiply = 0x8C097A4Au},
+};
+
 }  // namespace
 
 std::span<const KnownBuild> known_builds() { return kKnownBuilds; }
+
+}  // namespace qilin
+
+const msr::GamePlaces* msr::game_places(std::string_view sha256) {
+    for (const GamePlaces& p : qilin::kGamePlaces)
+        if (p.sha256 == sha256) return &p;
+    return nullptr;
+}
+
+namespace qilin {
 
 std::span<const SupportedDisc> supported_discs() {
     // The North American disc (above): MSR.BIN is the game, lifted;
     // 1ST_READ.BIN, the launcher, is replaced natively and not lifted.
     static const SupportedDisc kDiscs[] = {
-        {"Metropolis Street Racer (USA)", "MK-51012", "V1.010", "MSR.BIN", known_sha256("MSR.BIN", "MK-51012")},
+        {"Metropolis Street Racer (USA)", "MK-51012", "V1.010", "MSR.BIN", known_sha256("MSR.BIN", "MK-51012"), "METROPOLIS STREET RACER",
+         "https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues"},
     };
     return kDiscs;
 }

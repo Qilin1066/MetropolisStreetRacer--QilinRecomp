@@ -20,9 +20,17 @@
 #include <cstdlib>
 
 #include "frame_rate.hpp"
+#include "game_places.hpp"
 #include "guest.hpp"
 #include "pvr.hpp"
 #include "system.hpp"
+
+namespace msr {
+// The build's places (msr::use_game_places): null for an unchecked build, which has none of the
+// port's own parts (no widescreen) and whose start-up's default handler isn't known.
+const GamePlaces* g_places = nullptr;
+void use_game_places(const GamePlaces* places) { g_places = places; }
+}  // namespace msr
 
 namespace dreamcast::game {
 
@@ -31,14 +39,15 @@ namespace rt = qilin::rt;
 namespace {
 
 constexpr uint32_t kVbr = 0x8C000000u;      // the boot ROM's; the game doesn't move it
-constexpr uint32_t kUnhandled = 0x8C122F1Cu;  // start-up's default for every entry
+// Start-up's default for every entry (0x8C122F1C, the unhandled-exception reporter): the build's.
+uint32_t unhandled() { return msr::g_places ? msr::g_places->unhandled_exception : 0; }
 
 uint32_t table_handler(uint32_t intevt) {
     // INTEVT codes for interrupts are 0x200 to 0xFE0 in steps of 0x20: another would read a word
     // below the table, or between its entries.
     if (intevt < 0x200u || intevt > 0xFE0u || (intevt & 0x1Fu)) throw rt::Stop{rt::Stop::Unsupported, 0, intevt};
     const uint32_t h = rt::ld32(kVbr + 0x200u + (intevt - 0x200u) / 8u);
-    return h == kUnhandled ? 0 : h;
+    return h == unhandled() ? 0 : h;
 }
 
 // The entry's call: IMASK 15, FPSCR 0x00040000 and FPUL 0 (the entry loads both, 0x8C130BE8),
@@ -51,7 +60,10 @@ void call_handler(rt::Context& c, uint32_t handler, uint32_t intevt) {
     c.r[4] = intevt;
     rt::call_guest(c, handler);
     c = saved;
-    rt::lds_fpscr(c.fpscr, saved.fpscr, handler);
+    // The host's rounding back to the interrupted code's: lds_fpscr compared with c.fpscr, already
+    // put back, so it did nothing, and code interrupted in round-to-zero went on rounding to
+    // nearest (or the other way round), as 18 Wheeler's take() doesn't.
+    rt::set_rounding(c.fpscr);
 }
 
 // The handler the table has for `intevt`, called; an interrupt enabled with none installed stops.
@@ -132,10 +144,9 @@ namespace rt = qilin::rt;
 
 namespace {
 
-constexpr uint32_t kView = 0x8C1AC3F0u;
-constexpr uint32_t kSidePlane = kView + 0x2Cu, kSidePlaneX = kView + 0x34u;
-constexpr uint32_t kCameraMatrix = kView + 0x15Cu, kProjectionView = kView + 0x19Cu, kProjection = kView + 0x1DCu;
-constexpr uint32_t kCopyProjection = 0x8C0979B0u, kMultiply = 0x8C097A4Au;
+// The view (GamePlaces::view, 0x8C1AC3F0 on the North American disc) and what's in it.
+constexpr uint32_t kSidePlaneAt = 0x2Cu, kSidePlaneXAt = 0x34u;
+constexpr uint32_t kCameraMatrixAt = 0x15Cu, kProjectionViewAt = 0x19Cu, kProjectionAt = 0x1DCu;
 constexpr uint32_t kTaIspBase = 0x005F8128u, kParamBase = 0x005F8020u;
 
 // A value this port widened: the game's own, and what was written in its place.
@@ -179,6 +190,11 @@ void remember(uint32_t base, float widen) {
 }  // namespace
 
 void widen_view(rt::Context& c) {
+    if (!g_places) return;  // (only a known build's camera drawing is wrapped to call it)
+    const uint32_t view = g_places->view;
+    const uint32_t kSidePlane = view + kSidePlaneAt, kSidePlaneX = view + kSidePlaneXAt;
+    const uint32_t kCameraMatrix = view + kCameraMatrixAt, kProjectionView = view + kProjectionViewAt;
+    const uint32_t kProjection = view + kProjectionAt;
     const float w = g_target;
     g_renders_since_camera = 0;
     const uint32_t base = dreamcast::pvr_register(kTaIspBase) & 0x00FFFFFCu;
@@ -196,12 +212,12 @@ void widen_view(rt::Context& c) {
         // As 0x8C092F1C ends: the projection copied to 0x8C5454A4, then multiplied by the camera's
         // matrix into +0x19C. The game's functions, entered as the game enters them (single
         // precision, 32-bit moves, bank 0), with the registers put back after.
-        if (c.fpscr & (rt::kFpscrPr | rt::kFpscrSz | rt::kFpscrFr)) throw rt::Stop{rt::Stop::Unsupported, 0x8C01CC20u, c.fpscr};
+        if (c.fpscr & (rt::kFpscrPr | rt::kFpscrSz | rt::kFpscrFr)) throw rt::Stop{rt::Stop::Unsupported, g_places->camera_draw, c.fpscr};
         const rt::Context saved = c;
         c.r[4] = kProjection;
-        rt::call_guest(c, kCopyProjection);
+        rt::call_guest(c, g_places->copy_projection);
         c.r[4] = kProjectionView, c.r[5] = kCameraMatrix;
-        rt::call_guest(c, kMultiply);
+        rt::call_guest(c, g_places->multiply);
         c = saved;
     }
     g_scale = {scale, scale_widened, scale_widened != scale};

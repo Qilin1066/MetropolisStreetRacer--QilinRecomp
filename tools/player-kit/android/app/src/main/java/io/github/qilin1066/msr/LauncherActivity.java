@@ -49,7 +49,8 @@ public final class LauncherActivity extends Activity {
         status = new TextView(this); status.setTextSize(18);
         status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
         TextView instruction = new TextView(this);
-        instruction.setText("Choose your own USA CHD disc image and build the game on this device. "
+        instruction.setText("Choose your own CHD disc image and build the game on this device. The USA disc "
+            + "is the one checked: another release is built unchecked and may stop early. "
             + "Connect a game controller to play.");
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);
