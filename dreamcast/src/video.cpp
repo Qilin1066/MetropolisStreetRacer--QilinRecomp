@@ -735,7 +735,9 @@ maple::Controls pad_controls(unsigned port, bool accepts_input) {
     if (!c.connected || !accepts_input) return c;
     if (!g_inputs_ready || (g_menu && g_menu->take_controls_changed())) look_up_controls();
     using namespace qilin::host;
-    const uint32_t held = p.buttons | (p.lt > 0.5f ? uint32_t{kPadLT} : 0u) | (p.rt > 0.5f ? uint32_t{kPadRT} : 0u);
+    // (Back and Start as the game may see them: not while they may be the menu's shortcut.)
+    const uint32_t buttons = g_menu ? g_menu->game_pad_buttons(p.controller_instance, p.buttons) : p.buttons;
+    const uint32_t held = buttons | (p.lt > 0.5f ? uint32_t{kPadLT} : 0u) | (p.rt > 0.5f ? uint32_t{kPadRT} : 0u);
     bool on[kControlCount] = {};
     const float source_pressure[] = {p.lt, p.rt};
     float pressure[2] = {};

@@ -64,6 +64,9 @@ public:
     void set_parked(bool parked) { parked_ = parked; }
     // Asked to open: the game should park (video.cpp), then tick() opens it.
     bool wants_pause() const { return opening_ || open_; }
+    // A controller's buttons (qilin::host::kPad*) as the game may see them: Back
+    // and Start held back while they may be the menu's shortcut (menu_shortcut.hpp).
+    uint32_t game_pad_buttons(uint32_t controller, uint32_t buttons);
     // The internal resolution the game runs at (a change waits for the next start).
     void set_running_scale(unsigned scale) { running_scale_ = scale; }
     // The game can be drawn at other frame rates (game::frame_rate_choice): the Display page

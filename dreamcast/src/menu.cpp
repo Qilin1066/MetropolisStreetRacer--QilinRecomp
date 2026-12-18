@@ -38,6 +38,20 @@ constexpr uint64_t kBannerMs = 6000;    // how long a capture's file name shows
 constexpr unsigned kCaptureFrames = 4;  // F9: this many pictures in a row
 constexpr const char* kLanguages[] = {"", "English", "German", "French", "Spanish"};
 
+// A binding as the menu shows it: a key by the name the player's keyboard layout gives it (the
+// file keeps SDL's scancode names, the US layout's: AZERTY's A key was shown as "Q"). The
+// scancode's name where the layout has none.
+std::string shown_binding(const Binding& b) {
+    if (b.kind == Binding::kKey) {
+        const SDL_Scancode code = SDL_GetScancodeFromName(b.key.c_str());
+        if (code != SDL_SCANCODE_UNKNOWN) {
+            const char* name = SDL_GetKeyName(SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, false));
+            if (name && *name) return name;
+        }
+    }
+    return binding_label(b);
+}
+
 // ImGui's Vulkan backend loads its functions through volk's loader.
 VkInstance g_instance = VK_NULL_HANDLE;
 PFN_vkVoidFunction load(const char* name, void*) { return vkGetInstanceProcAddr(g_instance, name); }
@@ -186,6 +200,14 @@ void Menu::settings_not_saved() {
     notify("The settings couldn't be saved to " + file + ": the changes last only until the game closes", kBannerMs);
 }
 
+uint32_t Menu::game_pad_buttons(uint32_t controller, uint32_t buttons) {
+    using qilin::MenuShortcut;
+    constexpr uint32_t back = qilin::host::kPadBack, start = qilin::host::kPadStart;
+    const unsigned physical = ((buttons & back) ? MenuShortcut::kBack : 0u) | ((buttons & start) ? MenuShortcut::kStart : 0u);
+    const unsigned shown = menu_shortcut_.game_buttons(controller, physical, SDL_GetTicks());
+    return (buttons & ~(back | start)) | ((shown & MenuShortcut::kBack) ? back : 0u) | ((shown & MenuShortcut::kStart) ? start : 0u);
+}
+
 bool Menu::take_reload_textures() {
     const bool was = reload_textures_;
     reload_textures_ = false;
@@ -221,7 +243,8 @@ bool Menu::handle(const void* event) {
         (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
         pad_shortcut = menu_shortcut_.button(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_START,
                                              e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, open_,
-                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_);
+                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_,
+                                             SDL_GetTicks());
     }
     if (capture_ >= 0 && lost_focus) {
         end_capture(0);
@@ -366,7 +389,7 @@ void Menu::bind(const Binding& b) {
     for (unsigned c = 0; c < kControlCount; ++c) {
         auto& list = s_.controls[c];
         if (!std::erase(list, b)) continue;
-        if (int(c) != capture_) note_ = binding_label(b) + " moved here from " + control_label(Control(c)) + ".";
+        if (int(c) != capture_) note_ = shown_binding(b) + " moved here from " + control_label(Control(c)) + ".";
     }
     s_.controls[capture_].push_back(b);
     controls_changed_ = true;
@@ -656,7 +679,7 @@ void Menu::controls_page() {
                 for (size_t i = 0; i < list.size(); ++i) {
                     ImGui::PushID(int(i));
                     if (i) ImGui::SameLine();
-                    if (ImGui::SmallButton(binding_label(list[i]).c_str())) {
+                    if (ImGui::SmallButton(shown_binding(list[i]).c_str())) {
                         list.erase(list.begin() + std::ptrdiff_t(i));
                         controls_changed_ = true;
                         note_.clear();
