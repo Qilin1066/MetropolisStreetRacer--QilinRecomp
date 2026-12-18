@@ -22,6 +22,7 @@
 #   BUILD_DIR               where to build (default build-ios-kit-<device|simulator>)
 #   CMAKE_EXTRA             more cmake arguments (e.g. -DFETCHCONTENT_SOURCE_DIR_IMGUI=...)
 set -eu
+[ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: tools/player-kit/package-ios-kit.sh <game> <version> <out folder> [device|simulator]" >&2; exit 2; }
 game=$1
 version=$2
 destination_arg=$3

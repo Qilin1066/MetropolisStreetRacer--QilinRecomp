@@ -115,6 +115,8 @@ Contents/Resources/kit/lib, include
                                   runtime, the renderer, sound, the window
                                   and controls (SDL3), the menu (Dear ImGui)
 Contents/Resources/kit/files.txt  every file this release holds (see below)
+Contents/Resources/ios-kit        the same for an iPad or iPhone: "Play on
+                                  iPad" builds the game from it with Xcode
 Contents/Frameworks/libMoltenVK.dylib
                                   MoltenVK: Vulkan over Metal (Khronos)
 Contents/Resources/LICENSES       the licences of everything included

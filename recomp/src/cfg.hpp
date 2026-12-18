@@ -121,6 +121,7 @@ struct Function {
     std::vector<uint32_t> fp_leaks;    // calls and tail calls made in a mode other than the entry mode
     // The mode it returns in (the meet over its returns and tail calls): bits | known bits << 4.
     // Callers go on in it after a direct call; most functions return in the entry mode.
+    std::set<uint32_t> derefs;  // constants code reads or writes through (pointers to data)
     uint8_t fp_exit = 0, fp_exit_known = 0;
     bool fp_exit_seen = false;
     bool changes_fp_mode = false;      // writes FPSCR, or has fschg or frchg
@@ -167,6 +168,8 @@ std::string percent(uint64_t part, uint64_t whole, int decimals);
 
 // Which of PR, SZ and FR an instruction's meaning depends on (kFpPr | kFpSz | kFpFr).
 uint8_t fp_needs(const sh4::Insn& in);
+// The value PR must have for an instruction defined in one precision only: 0, 1, or -1 for either.
+int fp_required_pr(sh4::Op op);
 
 class Cfg {
 public:
@@ -229,6 +232,7 @@ private:
     // `lds.l @r15+,pr` then only pops of saved registers, ending just before `t`.
     bool epilogue_before(uint32_t t) const;
     bool seed_literals();
+    bool uses_unset_address(uint32_t start) const;
     bool seed_stubs();
     // Longwords reached code loads from its pools that point at an instruction inside a known
     // function, past its start: an entry the program keeps a pointer to (a callback stored in an

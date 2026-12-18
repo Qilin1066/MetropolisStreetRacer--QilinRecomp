@@ -286,7 +286,7 @@ void run_command(const uint8_t* cmd) {
         set_shadow(port, 0, shadow(port, 0) | ((address >> 16) & 0x7Fu) | format << 7);
         set_shadow(port, 1, address & 0xFFFFu);
         set_shadow(port, 2, 0);
-        set_shadow(port, 3, samples - 1);
+        set_shadow(port, 3, samples ? samples - 1 : 0);  // (an empty sample: not 65,535 samples of whatever follows)
         set_shadow(port, 6, static_cast<uint32_t>(cmd[13]) << 8 | cmd[14]);
         break;
     }

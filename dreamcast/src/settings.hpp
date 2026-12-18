@@ -14,6 +14,7 @@
 #include <memory>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "qilin/host/picture.hpp"
@@ -93,6 +94,10 @@ struct Settings {
     // [console]: what the game reads as the Dreamcast's own settings
     unsigned language = 1;  // 1 English, 2 German, 3 French, 4 Spanish (the disc's)
     bool stereo = true;     // false: mono
+
+    // Lines the file had that this version doesn't know (a later version's settings, an unknown
+    // [section] with its lines): (section, the line as written), written back in their sections.
+    std::vector<std::pair<std::string, std::string>> other_lines;
 
     // Session state, never written to the INI. A failed recovery must not
     // let a later menu save or autosave discard the original file.

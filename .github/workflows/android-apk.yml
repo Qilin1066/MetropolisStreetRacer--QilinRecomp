@@ -67,9 +67,14 @@ jobs:
           echo "ZSTD_LICENSE=$(cd .. && pwd)/zstd-LICENSE" >> "$GITHUB_ENV"
       - name: Version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
-          else version="$(git describe --tags --always --match 'v*')"; version="${version#v}"; fi
+          # As the other downloads' workflows: a release tag must be the version CMakeLists.txt
+          # gives (an APK named for another version than the game inside it said nothing).
+          version="$(sh tools/player-kit/game-info.sh version msr)"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Check the launcher's Java
+        # Every Java file against the Android platform with warnings as errors, and the
+        # launcher's plain-Java test (gradle's own compile lets warnings by).
+        run: sh tools/player-kit/android/check-java.sh
       - name: Release key
         env:
           KEYSTORE_BASE64: ${{ secrets.QILIN_ANDROID_KEYSTORE }}
@@ -97,7 +102,9 @@ jobs:
 
   # The toolchain the APK carries, run as the phone runs it, on a program that
   # isn't the game (DeviceBuild.selfTest): no game data goes to GitHub. The
-  # emulator is x86_64 and runs the ARM64 app and its tools translated.
+  # emulator is x86_64 and runs the self-test APK, an x86_64 build of the app
+  # with x86_64 tools (zig's static compiler doesn't start under ARM
+  # translation): the ARM64 APK's own compiler isn't run here.
   emulator:
     needs: apk
     timeout-minutes: 120

@@ -289,10 +289,13 @@ namespace {
 // Every line; a bad one stops it, or with keep_going is said and skipped (the rest still read).
 bool parse_lines(const std::string& text, Settings& out, std::vector<std::string>& errors, bool keep_going) {
     Settings s = default_settings();
-    std::istringstream in(text.starts_with("\xEF\xBB\xBF") ? text.substr(3) : text);
+    // (UTF-16 from Notepad's "Unicode", a BOM, \r\n or a lone \r: as UTF-8 lines.)
+    std::istringstream in(qilin::settings_io::text_as_utf8(text));
     std::string line, section;
     bool seen[kControlCount] = {};
+    const auto known_section = [](const std::string& name) { return name == "display" || name == "controls" || name == "console"; };
     for (int n = 1; std::getline(in, line); ++n) {
+        const std::string raw = line;  // (as written: an unknown line is kept so)
         const auto fail = [&](const std::string& why) {
             errors.push_back("line " + std::to_string(n) + ": " + why);
             return false;
@@ -326,8 +329,9 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         if (line.front() == '[') {
             if (line.back() != ']') return fail("a section is written [name]");
             section = lower(trim(line.substr(1, line.size() - 2)));
-            if (section != "display" && section != "controls" && section != "console")
-                return fail("there's no section [" + section + "] (display, controls, console)");
+            if (section.empty() || section == "?") return fail("a section is written [name]");
+            // A section this version doesn't know (a later one's): kept as written, with its lines.
+            if (!known_section(section)) s.other_lines.emplace_back(section, trim(raw));
             return true;
         }
         const size_t eq = line.find('=');
@@ -335,6 +339,15 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         const std::string name = lower(trim(line.substr(0, eq)));
         if (section == "?") return true;  // under a section that isn't one (said once, at its line)
         if (section.empty()) return fail("'" + name + "' comes before any [section]");
+        if (!known_section(section)) {
+            s.other_lines.emplace_back(section, raw);
+            return true;
+        }
+        // A name the section doesn't know (a later version's setting): kept as written, said in the log.
+        const auto keep_unknown = [&] {
+            s.other_lines.emplace_back(section, raw);
+            return true;
+        };
         const std::string v = lower(value);
         bool ok = true;
         const auto boolean = [&](bool& to) {
@@ -443,10 +456,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             } else if (name == "variable_refresh") {
                 if (!boolean(s.variable_refresh)) return false;
             } else {
-                return fail("[display] has no '" + name +
-                            "' (fullscreen monitor aspect scaling smooth look scanlines mask internal_scale anisotropy msaa texture_packs "
-                            "dump_textures antialiasing fsr sharpness vsync low_latency frame_rate gpu "
-                            "performance_overlay match_refresh variable_refresh)");
+                return keep_unknown();
             }
             return true;
         }
@@ -458,7 +468,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 else if (v == "stereo") s.stereo = true;
                 else return fail("sound is mono or stereo");
             } else {
-                return fail("[console] has no '" + name + "' (language sound)");
+                return keep_unknown();
             }
             return true;
         }
@@ -489,8 +499,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         }
         unsigned c = 0;
         while (c < kControlCount && name != kControlNames[c]) ++c;
-        if (c == kControlCount)
-            return fail("'" + name + "' isn't a control (a b x y start up down left right stick_up stick_down stick_left stick_right l r), rumble, rumble_strength, stick_deadzone, volume mute_unfocused or sound_device");
+        if (c == kControlCount) return keep_unknown();
         if (seen[c]) return fail("'" + name + "' is set twice");
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
         for (size_t from = 0; from <= value.size();) {
@@ -643,12 +652,21 @@ std::string settings_text(const Settings& s) {
         "#   key:<name>    a key, as SDL names it: A-Z, 0-9, Up, Down, Left, Right, Space, Return, Backspace,\n"
         "#                 Tab, Left Shift, Right Ctrl, F2 ... (not Escape, F1, F3, F9 or F11: they're the program's)\n"
         "#   mouse         the mouse's left button\n";
+    // The lines of a section this version doesn't know, as they were written.
+    const auto others = [&s](const char* section) {
+        std::string lines;
+        for (const auto& [in, line] : s.other_lines)
+            if (in == section) lines += line + "\n";
+        return lines.empty() ? lines : "# Not settings this version knows: kept as they were written.\n" + lines;
+    };
+    t.insert(t.find("\n[controls]\n"), others("display"));
     for (unsigned c = 0; c < kControlCount; ++c) {
         t += kControlNames[c];
         t += " =";
         for (size_t i = 0; i < s.controls[c].size(); ++i) t += (i ? ", " : " ") + binding_text(s.controls[c][i]);
         t += "\n";
     }
+    t += others("controls");
     t += "\n"
          "[console]\n"
          "# What the game reads as the Dreamcast's own settings, from the next start.\n"
@@ -656,6 +674,15 @@ std::string settings_text(const Settings& s) {
          "language = " + std::to_string(s.language) + "\n"
          "# sound: mono or stereo.\n"
          "sound = " + (s.stereo ? "stereo" : "mono") + "\n";
+    t += others("console");
+    // Sections this version doesn't know, each with its lines, as written.
+    bool first = true;
+    for (const auto& [in, line] : s.other_lines) {
+        if (in == "display" || in == "controls" || in == "console") continue;
+        if (first) t += "\n# Sections this version doesn't know: kept as they were written.\n";
+        first = false;
+        t += (line.starts_with("[") ? "\n" : "") + line + "\n";
+    }
     return t;
 }
 
@@ -668,6 +695,15 @@ bool save_settings(const std::filesystem::path& folder, const Settings& s) {
     return qilin::host::atomic_write(settings_file(folder), text);
 }
 
+namespace {
+// Said once a start, not as a mistake: a later version's settings, or a misspelt name, stay in the file.
+void log_other_lines(const Settings& s, const std::string& shown) {
+    for (const auto& [section, line] : s.other_lines)
+        qilin::rt::log("settings: %s: [%s] %s isn't a setting this version knows: kept as written", shown.c_str(),
+                       section.c_str(), trim(line).c_str());
+}
+}  // namespace
+
 Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems) {
     const std::filesystem::path file = settings_file(folder);
     const std::string shown = qilin::utf8_path(file), name = qilin::utf8_path(file.filename());
@@ -678,6 +714,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         std::string error;
         if (parse_settings(text, s, error)) {
             qilin::rt::log("settings: read %s", shown.c_str());
+            log_other_lines(s, shown);
             return s;
         }
         // A mistake in the file (an edit, a setting from another version) needn't stop the game
@@ -686,6 +723,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         // written, and the caller is told.
         std::vector<std::string> errors;
         s = parse_settings_keeping_going(text, errors);
+        log_other_lines(s, shown);
         const auto bad = qilin::settings_io::keep_bad_copy(file, text);
         const bool backed_up = !bad.empty();
         if (!backed_up)

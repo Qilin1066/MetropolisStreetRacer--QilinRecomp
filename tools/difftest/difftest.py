@@ -968,16 +968,13 @@ def differences(ours, theirs, ours_mem, theirs_mem):
 
 
 def any_mode_functions(gen):
-    """Lifted functions that read the floating-point mode at run time (their trials vary it)."""
-    found = set()
-    for name in os.listdir(gen):
-        if name.startswith("lifted_"):
-            with open(os.path.join(gen, name)) as f:
-                text = f.read()
-            for m in re.finditer(r"^void fn_([0-9a-f]{8})\(rt::Context& c\) \{\n(.*?)^\}\n", text, re.S | re.M):
-                if "entry_fp_mode" in m.group(2):
-                    found.add(int(m.group(1), 16))
-    return found
+    """Lifted functions right in any floating-point mode (their trials vary it): table.cpp's third
+    field. (Looked for as "entry_fp_mode" in the code, which no lifted function has had since the
+    lifter reads the mode at run time with a switch on c.fpscr, the set was always empty, and no
+    trial ran a function in any mode but the entry's.)"""
+    with open(os.path.join(gen, "table.cpp")) as f:
+        text = f.read()
+    return {int(m[1], 16) for m in re.finditer(r"\{0x([0-9a-f]{8})u, gen::\w+, true, (?:true|false)\}", text)}
 
 
 def fpscr_readers(gen):
@@ -991,7 +988,10 @@ def fpscr_readers(gen):
         for m in re.finditer(r"^void fn_([0-9a-f]{8})\(rt::Context& c\) \{\n(.*?)^\}\n", text, re.S | re.M):
             fn = int(m[1], 16)
             calls[fn] = {int(x, 16) for x in re.findall(r"fn_([0-9a-f]{8})\(c\)", m[2])}
-            if "= c.fpscr;" in m[2] or ", c.fpscr)" in m[2]:
+            # (Not the mode stops' `rt::fp_mode_stop(pc, c.fpscr);`: they read no value into the
+            # program, and counting them let status-bit differences pass in every dynamic function.)
+            body = re.sub(r"rt::fp_mode_stop\([^;]*;", "", m[2])
+            if "= c.fpscr;" in body or ", c.fpscr)" in body:
                 direct.add(fn)
     reach, grew = set(direct), True
     while grew:
@@ -1033,7 +1033,11 @@ def main():
     readers = fpscr_readers(args.gen)
     any_mode = any_mode_functions(args.gen)
     # A function that only returns (rts ; nop): where repaired indirect calls go.
-    ret_fn = next(f for f in all_lifted if struct.unpack_from("<2H", program, f - BASE) == (0x000B, 0x0009))
+    ret_fn = next((f for f in all_lifted if 0 <= f - BASE <= len(program) - 4
+                   and struct.unpack_from("<2H", program, f - BASE) == (0x000B, 0x0009)), None)
+    if ret_fn is None:
+        sys.exit(f"difftest: no lifted function in {args.gen} is only rts ; nop: is --gen the output of "
+                 f"qilin lift {args.bin}?")
     repaired = collections.Counter()
     crashed = set()
     hw_trials = collections.Counter()  # per function: trials with hardware accesses that reached the original
@@ -1209,7 +1213,11 @@ def main():
     if crashed:
         print("  functions whose lifted code crashed the harness: " + " ".join(f"{f:08x}" for f in sorted(crashed)))
     print("  trials by input repairs: " + ", ".join(f"{k if k < 4 else '4+'}: {repaired[k]}" for k in sorted(repaired)))
-    return 1 if failed else 0
+    # A run that tested nothing (a harness crashing on every case, say) isn't a pass.
+    if not failed and passed + passed_cut == 0:
+        print("  nothing was tested conclusively: check the harness and QEMU")
+        return 1
+    return 1 if failed or crashed else 0
 
 
 if __name__ == "__main__":

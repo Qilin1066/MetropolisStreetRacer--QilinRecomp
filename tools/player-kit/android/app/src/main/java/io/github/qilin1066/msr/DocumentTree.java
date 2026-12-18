@@ -22,31 +22,45 @@ final class DocumentTree {
     static final class Entry {
         final String id, name;
         final boolean folder;
+        final long size;  // in bytes; -1 when the provider doesn't say
 
-        Entry(String id, String name, boolean folder) {
+        Entry(String id, String name, boolean folder, long size) {
             this.id = id;
             this.name = name;
             this.folder = folder;
+            this.size = size;
         }
     }
 
     private DocumentTree() {}
 
     static List<Entry> children(ContentResolver resolver, Uri tree, String parent, boolean ignoreHidden) throws IOException {
+        return children(resolver, tree, parent, ignoreHidden, false);
+    }
+
+    // lenient: an entry that couldn't be copied by its name (none, or one with a slash, which a
+    // cloud drive allows) is passed over, and two entries of one name (a cloud drive allows that
+    // too) are both listed, for the caller to refuse only if it needs that name. Otherwise either
+    // refuses the whole folder, as a copy of all of it must.
+    static List<Entry> children(ContentResolver resolver, Uri tree, String parent, boolean ignoreHidden, boolean lenient)
+            throws IOException {
         List<Entry> entries = new ArrayList<>();
         Set<String> names = new HashSet<>();
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
-        String[] columns = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE };
+        String[] columns = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE };
         try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
             if (cursor == null) throw new IOException("Cannot read the chosen folder.");
             while (cursor.moveToNext()) {
                 String id = cursor.getString(0), name = cursor.getString(1), mime = cursor.getString(2);
+                long size = cursor.isNull(3) ? -1 : cursor.getLong(3);
                 if (ignoreHidden && name != null && name.startsWith(".") && !name.equals(".") && !name.equals("..")) continue;
                 if (id == null || id.isEmpty() || mime == null || mime.isEmpty() || name == null || name.isEmpty() ||
-                    name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\"))
+                    name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\")) {
+                    if (lenient) continue;
                     throw new IOException("The chosen folder contains an invalid file or directory entry.");
-                if (!names.add(name)) throw new IOException("The chosen folder contains duplicate entries named " + name + ".");
-                entries.add(new Entry(id, name, Document.MIME_TYPE_DIR.equals(mime)));
+                }
+                if (!names.add(name) && !lenient) throw new IOException("The chosen folder contains duplicate entries named " + name + ".");
+                entries.add(new Entry(id, name, Document.MIME_TYPE_DIR.equals(mime), size));
             }
         }
         return entries;

@@ -217,11 +217,32 @@ int run(int argc, char** argv) {
     argv = command_line.values();
     // A wrong command line opens no log (that would move the last run's to <game>.old.log):
     // the build line and the usage to stderr.
-    if (argc != 2) {
-        std::fprintf(stderr, "%s\nusage: msr <disc image (.cue, .gdi or .chd), or a folder of the extracted disc>\n",
-                     dreamcast::program::build_line());
-        return 1;
+    // --version and --help answer on stdout and exit 0, as qilin's do: taken as a disc's path, they
+    // opened the log (moving the last run's to msr.old.log) only to stop on a file not found.
+    if (argc == 2 && (std::strcmp(argv[1], "--version") == 0 || std::strcmp(argv[1], "-V") == 0)) {
+        std::printf("%s\n", dreamcast::program::build_line());
+        return 0;
     }
+    const bool help = argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0);
+    if (argc != 2 || help) {
+        std::fprintf(help ? stdout : stderr,
+                     "%s\nusage: msr <disc image (.cue, .gdi or .chd), or a folder of the extracted disc>\n"
+                     "       msr --version | --help\n",
+                     dreamcast::program::build_line());
+        return help ? 0 : 1;
+    }
+#if !defined(QILIN_IOS)  // (an app runs once, in a container of its own)
+    // One copy of the game to a data folder (qilin/host/paths.hpp), before the log is turned over:
+    // a second (Play pressed twice, a shortcut beside the launcher) moved the first's log to
+    // msr.old.log and wrote its settings and memory cards over the first's. 3 s: a restart (the
+    // menu's "Restore and restart") starts the next copy just before this one ends.
+    if (!qilin::host::lock_user_folder(3000)) {
+        std::fprintf(stderr, "%s\n", dreamcast::program::build_line());
+        rt::fatal("Metropolis Street Racer is already running with the data folder %s. Close it first: two copies would "
+                  "overwrite each other's saves and settings",
+                  qilin::utf8_path(qilin::host::user_folder()).c_str());
+    }
+#endif
     // The log, crash reports and the process's priority (dreamcast/src/program.hpp).
     dreamcast::program::open_log();
     dreamcast::program::report_crashes();
@@ -241,6 +262,13 @@ int run(int argc, char** argv) {
     // qilin lift builds only from the supported disc's MSR.BIN (known_builds.cpp), so a mismatch
     // means this image is another disc: another region's, or a patched or damaged copy. Building
     // again from it can't help; say which disc the game plays, not only what differs.
+    // A build made unchecked from another release's disc (no places of the port's for it) started
+    // with some other image: "plays only the North American disc" was wrong there.
+    if (sha != rt::g_lifted_sha256 && !msr::game_places(rt::g_lifted_sha256))
+        rt::fatal("this disc's MSR.BIN (SHA-256 %s) isn't the one this build was made from (%s), another release's "
+                  "disc built unchecked. Start the game with that disc's image, or build again from this one (the "
+                  "launcher builds again when you choose it)",
+                  sha.c_str(), rt::g_lifted_sha256);
     if (sha != rt::g_lifted_sha256)
         rt::fatal("this disc's MSR.BIN (SHA-256 %s) isn't the one this build was made from (%s). The game plays "
                   "only the North American disc (MK-51012 V1.010), unchanged: this image is another region's disc, "

@@ -1,6 +1,7 @@
 // The settings file (dreamcast/src/settings.cpp): what it writes reads
 // back the same, edits are read, and mistakes are reported with their line.
 // (From Punch-Out's.)
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +22,7 @@
 #endif
 
 #include "qilin/host/pad.hpp"
+#include "qilin/host/settings_storage.hpp"
 #include "settings.hpp"
 #include "system.hpp"
 
@@ -125,7 +127,43 @@ int main() {
         untouched.controls[tc::kCtlStart] = d.controls[tc::kCtlStart];
         check(ok && same(untouched, d), "controls not mentioned keep their defaults");
     }
-    check(error_of("[controls]\njump = pad:A\n").rfind("line 2: 'jump' isn't a control", 0) == 0, "an unknown control is reported with its line");
+    {
+        // A name or a section this version doesn't know (a later version's setting): not a mistake,
+        // kept as written and written back in its place (it was reported, and the file rewritten without it).
+        tc::Settings s, back;
+        std::string e;
+        check(tc::parse_settings("[controls]\njump = pad:A  # later\n[display]\nhdr = true\n[audio]\nreverb = 3\n[console]\nsound = mono\n", s, e) &&
+                  s.other_lines.size() == 4 && s.other_lines[0].first == "controls" && s.other_lines[0].second == "jump = pad:A  # later" &&
+                  s.other_lines[2].second == "[audio]" && !s.stereo,
+              "unknown names and sections are kept, the known ones around them read");
+        const std::string text = tc::settings_text(s);
+        check(text.find("\njump = pad:A  # later\n") != std::string::npos && text.find("\nhdr = true\n") < text.find("[controls]") &&
+                  text.find("\n[audio]\nreverb = 3\n") > text.find("[console]"),
+              "and written back in their sections");
+        check(tc::parse_settings(text, back, e) && same(back, s) && back.other_lines.size() == s.other_lines.size() && tc::settings_text(back) == text,
+              "a second save keeps them once (no copies piling up)");
+    }
+    {
+        // Notepad's "Unicode" (UTF-16 with its byte order mark, either order) and an old Mac editor's
+        // lone \r line ends: read as the same lines (every line failed before, and the file was replaced).
+        const std::string plain = "[display]\nmonitor = \xC3\xA9" "cran \xF0\x9F\x98\x80\n[controls]\nvolume = 40\n";
+        std::string le = "\xFF\xFE", be = "\xFE\xFF";
+        const std::u16string units = u"[display]\r\nmonitor = \u00E9cran \U0001F600\r\n[controls]\r\nvolume = 40\r\n";
+        for (char16_t u : units) {
+            le += char(u & 0xFF), le += char(u >> 8);
+            be += char(u >> 8), be += char(u & 0xFF);
+        }
+        tc::Settings a, b, c, ref;
+        std::string e;
+        check(tc::parse_settings(plain, ref, e) && ref.monitor == "\xC3\xA9" "cran \xF0\x9F\x98\x80" && ref.volume == 40, "the UTF-8 reference reads");
+        check(tc::parse_settings(le, a, e) && same(a, ref), "UTF-16 little-endian (Notepad's Unicode) reads");
+        check(tc::parse_settings(be, b, e) && same(b, ref), "UTF-16 big-endian reads");
+        std::string mac = plain;
+        std::replace(mac.begin(), mac.end(), '\n', '\r');
+        check(tc::parse_settings(mac, c, e) && same(c, ref), "CR-only line ends read as lines");
+        check(qilin::settings_io::text_as_utf8(std::string("\xFF\xFE\x00\xD8\x41\x00", 6)) == "\xEF\xBF\xBD" "A",
+              "a lone surrogate becomes U+FFFD");
+    }
     check(error_of("[controls]\na = pad:Z\n").rfind("line 2: 'Z' isn't a pad button", 0) == 0, "an unknown pad button");
     check(error_of("[controls]\na = Z\n").rfind("line 2: 'Z' isn't an input", 0) == 0, "an input without its kind");
     {
@@ -253,7 +291,8 @@ int main() {
     check(error_of("[display]\nmsaa = 0\n").find("msaa is 1, 2, 4 or 8") != std::string::npos, "msaa of 0");
     check(error_of("[controls]\nvolume = 101\n").find("from 0 to 100") != std::string::npos, "a volume out of range");
     check(error_of("scale = 2\n").rfind("line 1: 'scale' comes before any [section]", 0) == 0, "a setting outside a section");
-    check(error_of("[audio]\n").rfind("line 1: there's no section [audio]", 0) == 0, "an unknown section");
+    check(error_of("[audio]\n").empty() && error_of("[]\n").rfind("line 1: a section is written [name]", 0) == 0,
+          "an unknown section is kept; an empty name is a mistake");
     check(error_of("[controls]\na = pad:A\na = pad:B\n").rfind("line 3: 'a' is set twice", 0) == 0, "a control set twice");
     check(error_of("[controls]\r\na = pad:A\r\n").empty(), "Windows line endings");
     check(error_of("\xEF\xBB\xBF[controls]\na = pad:A\n").empty(), "UTF-8 BOM from Windows editors");
@@ -317,8 +356,9 @@ int main() {
         check(kept.look == host::Look::crt && kept.vsync == d.vsync && kept.anisotropy == d.anisotropy && kept.msaa == d.msaa &&
                   kept.volume == 40 && kept.controls[tc::kCtlA] == d.controls[tc::kCtlA] && kept.controls[tc::kCtlB].size() == 1 &&
                   kept.controls[tc::kCtlB][0].key == "W",
-              "past its mistakes, every line that reads is kept; the others (and a whole unknown section) are the defaults");
-        check(errors.size() == 5 && errors[0].rfind("line 3: vsync is true or false", 0) == 0, "and each mistake is told with its line: five of them");
+              "past its mistakes, every line that reads is kept; the others are the defaults (an unknown section's lines are its own)");
+        check(errors.size() == 4 && errors[0].rfind("line 3: vsync is true or false", 0) == 0, "and each mistake is told with its line: four of them");
+        check(kept.other_lines.size() == 2 && kept.other_lines[1].second == "volume = 3", "the unknown section is kept, with its line");
         check(error_of("[console]\nlanguage = 9\n").rfind("line 2: language is 1 (English)", 0) == 0, "one sentence for one mistake");
         check(error_of("[display]\nmsaa = 16\n").rfind("line 2: msaa is 1, 2, 4 or 8", 0) == 0, "for msaa too");
         errors.clear();

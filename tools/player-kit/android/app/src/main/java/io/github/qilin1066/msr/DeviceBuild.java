@@ -263,7 +263,7 @@ final class DeviceBuild {
         });
     }
 
-    private static void clearTree(Path root) throws IOException {
+    static void clearTree(Path root) throws IOException {
         if (Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) return;
         Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
@@ -305,10 +305,10 @@ final class DeviceBuild {
         String clang = tool(context, "qilin_clang").getPath();
         Path include = kit.resolve("sysroot/usr/include");
         List<String> objects = new ArrayList<>();
+        List<List<String>> compiles = new ArrayList<>();
         for (int i = 0; i < sources.size(); ++i) {
             Path source = sources.get(i);
             String object = stage.resolve("chunk-" + i + ".o").toString();
-            progress.accept("Compiling " + (i + 1) + " of " + sources.size() + " files…");
             List<String> compile = new ArrayList<>(List.of(clang, "clang", "--target=" + PLATFORM,
                 "-std=c++23", "-O2", "-DNDEBUG", "-fPIC", "-ffp-contract=off", "-w", "-nostdinc",
                 "-isystem", include.resolve("c++/v1").toString(),
@@ -317,8 +317,51 @@ final class DeviceBuild {
                 "-I", kit.resolve("include").toString()));
             compile.addAll(DeviceRecipe.compilerFlags());
             compile.addAll(List.of("-c", source.toString(), "-o", object));
-            run(context, stage, "Native compilation", compile);
+            compiles.add(compile);
             objects.add(object);
+        }
+        // Several files at once, as many as the processor's cores and the free memory allow (the
+        // desktop launcher's compile_memory_mb a compile): one at a time left most of a phone's
+        // eight cores idle for the longest step of the build.
+        android.app.ActivityManager.MemoryInfo memory = new android.app.ActivityManager.MemoryInfo();
+        android.app.ActivityManager manager = context.getSystemService(android.app.ActivityManager.class);
+        if (manager != null) manager.getMemoryInfo(memory);
+        int workers = compileWorkers(memory.availMem, memory.threshold, Runtime.getRuntime().availableProcessors(), compiles.size());
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(workers);
+        java.util.concurrent.atomic.AtomicInteger compiled = new java.util.concurrent.atomic.AtomicInteger();
+        progress.accept("Compiling " + compiles.size() + " files, " + workers + " at a time…");
+        try {
+            List<java.util.concurrent.Future<Void>> jobs = new ArrayList<>();
+            for (List<String> compile : compiles)
+                jobs.add(pool.submit(() -> {
+                    run(context, stage, "Native compilation", compile);
+                    progress.accept("Compiled " + compiled.incrementAndGet() + " of " + compiles.size() + " files…");
+                    return null;
+                }));
+            for (java.util.concurrent.Future<Void> job : jobs) {
+                try {
+                    job.get();
+                } catch (java.util.concurrent.ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof IOException) throw (IOException) cause;
+                    if (cause instanceof InterruptedException) throw (InterruptedException) cause;
+                    if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                    throw new IOException(cause);
+                }
+            }
+        } finally {
+            // The others stopped (run destroys its compiler when interrupted) before the stage
+            // folder they write in is removed.
+            pool.shutdownNow();
+            boolean interrupted = false;
+            for (;;) {
+                try {
+                    if (pool.awaitTermination(1, java.util.concurrent.TimeUnit.MINUTES)) break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
         }
         progress.accept("Linking the game runtime…");
         Path abiLib = kit.resolve("sysroot/usr/lib").resolve(TRIPLE);
@@ -337,6 +380,17 @@ final class DeviceBuild {
             "--end-group", "-ldl", "-lm", "-lc", apiLib.resolve("crtend_so.o").toString()));
         run(context, stage, "Native linker", link);
         return output;
+    }
+
+    // How many compiles at once: half the cores (the other half for the system and the game's
+    // copy), at most four, and only as many as fit in the memory free above the system's
+    // low-memory line, 1.2 GB each (game.conf's COMPILE_MEMORY_MB, 1000, and the compiler's own);
+    // at least one.
+    static int compileWorkers(long availableMemory, long lowMemoryLine, int cores, int files) {
+        long perCompile = 1200L << 20;
+        long byMemory = (availableMemory - lowMemoryLine - (512L << 20)) / perCompile;
+        long workers = Math.min(Math.min(byMemory, cores / 2), Math.min(4, files));
+        return (int) Math.max(1, workers);
     }
 
     // The toolchain on this device, end to end, on a few instructions of a program that isn't the

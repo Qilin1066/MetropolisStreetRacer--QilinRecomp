@@ -83,7 +83,9 @@ Fiber::Fiber() {
 
 Fiber::Fiber(Entry entry, void* arg, size_t stack_size) : stack_size_(stack_size), entry_(entry), arg_(arg) {
     current();  // the thread must be a fiber before it can switch to one
-    sp_ = CreateFiber(stack_size, fiber_main, this);
+    // stack_size reserved, a little committed: CreateFiber's size is the commit, its reserve the
+    // program's own, so the stack's depth differed from the other systems'.
+    sp_ = CreateFiberEx(64u << 10, stack_size, 0, fiber_main, this);
     ok_ = sp_ != nullptr;
 }
 

@@ -870,15 +870,14 @@ void light_fade(rt::Context& c, rt::Body body) {
             break;
         }
     if (rt::ld32(at) != it->to) it->from = it->to = rt::ld32(at);  // set by something else meanwhile
-    if (it->step != g_step) {  // the game's pictures due since this light last faded
-        const uint64_t due = it->step == UINT64_MAX ? 1 : std::min<uint64_t>(g_step - it->step, 8);
+    // Once for a game picture this light is drawn in, as the original faded it once a drawing: the
+    // timeline moves on at most one step a picture, so a gap of more steps is pictures the light
+    // wasn't drawn in (its car out of view), and catching those up (up to 8) snapped a rival's
+    // lights on as it came back into view instead of fading them in.
+    if (it->step != g_step) {
         it->step = g_step;
         it->from = rt::ld32(at);
-        const uint32_t r4 = c.r[4], r5 = c.r[5];
-        for (uint64_t i = 0; i < due; ++i) {
-            c.r[4] = r4, c.r[5] = r5;
-            body(c);
-        }
+        body(c);
         it->to = rt::ld32(at);
     }
     if (it->from == it->to) return;
@@ -961,17 +960,28 @@ void car_step(rt::Context& c, rt::Body body) {
     body(c);
 }
 
+// Car physics run outside the world step, at the game's rate, on the cars as the physics left them:
+// their true poses and per-picture values in the game's units (put back, as corners does), then
+// the picture shown again. Run on the cars as shown, a race restarted mid-race settled them from
+// velocities in the port's units (a quarter of the game's at 120 a second) and poses between steps.
+void on_true_cars(rt::Context& c, rt::Body body) {
+    const bool stepped = g_stepped;
+    if (stepped) put_back();
+    at_game_rate(c, body);
+    if (stepped && g_stepped) show(shown());
+}
+
 // A car's update on its own (the race's setup calls it): at the game's rate.
 void car_update(rt::Context& c, rt::Body body) {
     if (g_in_world_step || rt::g_frame_share >= 1.0) return body(c);
-    at_game_rate(c, body);
+    on_true_cars(c, body);
 }
 
 // The race's setup (a task: the cars put on the grid and settled, their updates run in loops):
 // at the game's rate throughout, as the original settled them.
 void race_setup(rt::Context& c, rt::Body body) {
     if (rt::g_frame_share >= 1.0) return body(c);
-    at_game_rate(c, body);
+    on_true_cars(c, body);
 }
 
 constexpr std::array<rt::Wrapper, 30> kWrappers{{

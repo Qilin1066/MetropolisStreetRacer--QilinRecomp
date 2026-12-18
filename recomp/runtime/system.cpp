@@ -144,12 +144,15 @@ void backtrace(std::FILE* out, const Context& c, uint32_t stack_top, unsigned mo
     // stale one from an earlier call).
     std::fprintf(out, "  called from (return addresses on the stack, innermost first):\n");
     unsigned shown = 0;
-    for (uint32_t a = c.r[15] & ~3u; a + 4 <= stack_top && shown < most; a += 4) {
-        if (!in_ram(a)) break;
+    // A stop on a guest thread (a task, on a stack of its own above the main thread's): its own
+    // stack, 16 KB of it, where the walk to the main stack's top found nothing at all to show.
+    const uint64_t top = c.r[15] < stack_top ? stack_top : uint64_t{c.r[15]} + 0x4000u;
+    for (uint64_t a = c.r[15] & ~3u; a + 4 <= top && shown < most; a += 4) {
+        if (!in_ram(static_cast<uint32_t>(a)) || !in_ram(static_cast<uint32_t>(a + 3))) break;
         uint32_t v;
         std::memcpy(&v, g_mem + a, 4);
         if (!return_address(v)) continue;
-        std::fprintf(out, "    %08X: %08X (in fn_%08X)\n", a, v, function_containing(v));
+        std::fprintf(out, "    %08X: %08X (in fn_%08X)\n", static_cast<uint32_t>(a), v, function_containing(v));
         ++shown;
     }
 }

@@ -81,10 +81,12 @@ The download's `README.txt` has the details: what each system needs (Vulkan 1.3 
 Each release also has `MetropolisStreetRacer--QilinRecomp-X.Y.Z-android.apk`, for a 64-bit ARM phone or tablet with Android 13 or later and a Vulkan 1.3 driver. It builds the game on the device itself; no PC is needed.
 
 1. Download the APK on the device and open it (allow your browser or file manager to install apps when Android asks). If you installed an earlier preview APK, uninstall it first: the release APK is signed with the project's own key, which is the same for every release, so later updates install over it.
-2. Open **Metropolis Street Racer** and choose your disc: **Choose game (CHD file)** for a `.chd`, or **Choose a GDI or CUE folder** for a folder holding the `.gdi` or `.cue` and its track files. It's copied into the app.
-3. Tap **Build game**: the app recompiles and compiles the game on the device (it takes a while), then **Play**. Connect a game controller to play.
+2. Open **Metropolis Street Racer** and choose your disc: **Choose game (CHD file)** for a `.chd`, or **Choose a GDI or CUE folder** for a folder holding the `.gdi` or `.cue` and its track files. It's copied into the app (only the sheet and the tracks it names), so the device needs room for the image, and more for the build. Changing to another disc keeps the current copy until the new one is complete, unless there's only room for one.
+3. Tap **Build game** and keep the app on screen until it says **Ready to play** (the screen stays on meanwhile): the app recompiles and compiles the game on the device, which takes a while. Then **Play**. Connect a game controller (or a keyboard) to play: there are no touch controls.
 
-The APK is built by `.github/workflows/android-apk.yml` (`tools/player-kit/build-android-apk.sh`, the app in `tools/player-kit/android/`), which also runs the app's on-device toolchain in an Android emulator before each release.
+If something goes wrong, **Save troubleshooting log** saves the game's logs and the build's in one file to send with a report.
+
+The APK is built by `.github/workflows/android-apk.yml` (`tools/player-kit/build-android-apk.sh`, the app in `tools/player-kit/android/`, whose Java `tools/player-kit/android/check-java.sh` checks without a device), which also runs the app's on-device toolchain check in an x86_64 Android emulator before each release (a self-test build of the app for that emulator, with x86_64 tools: the ARM64 APK's own compiler isn't run there).
 
 ### Building it yourself
 

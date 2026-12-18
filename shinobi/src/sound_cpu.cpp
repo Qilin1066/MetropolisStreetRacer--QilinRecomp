@@ -397,8 +397,14 @@ void execute() {
     } catch (const rt::Stop& s) {
         if (reset_pending()) return;
         rt::log("%s: the sound driver hit a bus error at ARM PC %06X", rt::app_name(), arm::g_pc);
+        // The report in the sound CPU's terms: rt::report gave the SH-4's instruction (0 in a
+        // release build, or the game thread's, read across threads) as where it stopped.
         for (std::FILE* out : {stderr, rt::log_file()}) {
-            if (out) rt::report(out, s, nullptr);
+            if (!out) continue;
+            rt::write_build_line(out);
+            std::fprintf(out, "stopped: a bus access by the sound driver\n  at ARM %06X, address or value %08X\n", arm::g_pc, s.value);
+            for (int i = 0; i < 16; ++i) std::fprintf(out, "  r%-2d %08X%s", i, c.r[i], i % 4 == 3 ? "\n" : "");
+            rt::write_report_note(out);
         }
         rt::end(3);
     }

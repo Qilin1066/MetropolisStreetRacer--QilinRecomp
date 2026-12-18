@@ -22,6 +22,13 @@ ALIASES = {
     "ldrb": ["ldrb"], "strb": ["strb"],
 }
 
+# The suffixes objdump may print after each operation's name, before its condition (the s of a
+# data operation's flags is handled with the condition).
+SUFFIXES = {
+    "ldm": "ia|ib|da|db|fd|fa|ed|ea", "stm": "ia|ib|da|db|fd|fa|ed|ea",
+    "ldr": "t", "str": "t", "ldrb": "t", "strb": "t",
+}
+
 def objdump(words):
     with tempfile.NamedTemporaryFile(delete=False) as f:
         f.write(b"".join(struct.pack("<I", w) for w in words))
@@ -85,7 +92,12 @@ def mnemonic_ok(op, cond, armv4, text):
         if not t.startswith(n):
             continue
         rest = t[len(n):]
-        rest = re.sub(r"^(s|ia|ib|da|db|fd|fa|ed|ea|t|b|bt|h|sb|sh)", "", rest) if rest[:2] not in CONDS else rest
+        # Only the suffixes this operation can have: stripping any of them let ldr pass for
+        # objdump's ldrb, ldrh or ldrsb (and str for strb, strh), so a decoder that mixed up the
+        # byte bit, or a halfword form, was never caught.
+        allowed = SUFFIXES.get(op, "")
+        if allowed and rest[:2] not in CONDS:
+            rest = re.sub(r"^(" + allowed + ")", "", rest)
         rest = COND_ALIASES.get(rest, rest)
         if rest == cond or (rest.startswith("s") and rest[1:] == cond):
             return True

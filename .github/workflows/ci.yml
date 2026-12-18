@@ -92,6 +92,8 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         shell: bash
+        env:
+          QILIN_WINDOW_TESTS: 1  # the pads' test in a real window (a desktop's tests stay offscreen); CI has no desktop to disturb
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             # The renderer's, the Vulkan layer's and the pads' tests too: required here, not skipped.
@@ -99,6 +101,10 @@ jobs:
           else
             ctest --test-dir build -C Release --output-on-failure
           fi
+      # Every tracked Python script compiles (the player kit's and the tools' ones the tests don't run).
+      - name: Python scripts compile
+        if: matrix.sweep
+        run: git ls-files -z '*.py' | xargs -0 -r python3 -m py_compile
       # The shaders are committed as SPIR-V; check that it matches the sources and that they compile.
       - name: Shaders up to date
         if: matrix.sweep
@@ -163,6 +169,7 @@ jobs:
           ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
           LSAN_OPTIONS: suppressions=${{ github.workspace }}/tools/check/lsan.supp:print_suppressions=0
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          QILIN_WINDOW_TESTS: 1  # (the pads' test in a real window, as the build job's)
         run: xvfb-run -a env QILIN_REQUIRE_GRAPHICS=1 ctest --test-dir build --output-on-failure --timeout 1500
 
   # The guest clock, read by the sound mixer's thread while the window's thread pauses and resumes

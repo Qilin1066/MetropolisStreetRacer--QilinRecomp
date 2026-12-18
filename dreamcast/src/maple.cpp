@@ -163,6 +163,13 @@ bool commit_block() {
     return true;
 }
 
+// A block written in all its parts but not yet completed (command 13) when another block's
+// write starts or the card is reset: a real card has written each part as it came, and the
+// game may already have read it back, so it is kept, not dropped.
+void settle_pending_write() {
+    if (g_pending_write.phases == kWriteParts && !g_pending_write.completed && !g_pending_write.rejected) (void)commit_block();
+}
+
 // The file system's layout, which the media information reports too: the
 // root block last (255), the FAT before it (254, one block), the directory
 // below that (253 down to 241), 200 blocks for files from block 0 (and 31
@@ -215,18 +222,22 @@ void load_card() {
     bool missing = false;
     if (!qilin::host::read_file(g_card_file, bytes, &missing, g_card.size())) {
         if (!missing)
-            rt::fatal("cannot read the existing memory card %s; it has been left unchanged", qilin::utf8_path(g_card_file).c_str());
+            rt::fatal("cannot read the existing memory card %s; it has been left unchanged. Close any program using it (a sync "
+                      "client, an antivirus scan) and check you may read that folder, then start the game again",
+                      qilin::utf8_path(g_card_file).c_str());
         format_card();
         if (qilin::host::atomic_create(g_card_file, [](std::FILE* output) {
                 return std::fwrite(g_card.data(), 1, g_card.size(), output) == g_card.size();
             })) return;
         // A card may have appeared after the first read. Use it without replacing it.
         if (!qilin::host::read_file(g_card_file, bytes, &missing, g_card.size()))
-            rt::fatal("cannot create or read the memory card %s", qilin::utf8_path(g_card_file).c_str());
+            rt::fatal("cannot create or read the memory card %s: check that its folder may be written to and its drive "
+                      "has room, then start the game again", qilin::utf8_path(g_card_file).c_str());
     }
     if (bytes.size() != g_card.size())
-        rt::fatal("the memory card %s is %zu bytes, not %zu: it has been left unchanged", qilin::utf8_path(g_card_file).c_str(),
-                  bytes.size(), g_card.size());
+        rt::fatal("the memory card %s is %zu bytes, not %zu: it has been left unchanged. It isn't a raw 128 KB card image "
+                  "(another tool's .vmi or .dci export, or a damaged copy): move it out of that folder to start with a new card, "
+                  "or put back a copy from save-backups beside it", qilin::utf8_path(g_card_file).c_str(), bytes.size(), g_card.size());
     std::memcpy(g_card.data(), bytes.data(), bytes.size());
 }
 
@@ -249,9 +260,13 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
     case kAllInfo: {
         uint8_t info[112] = {};
         // The functions, and a word for each from the highest: the clock's,
-        // the screen's (48 x 32, one bit a pixel), the storage's (one
-        // partition, 512-byte blocks, written in 4 parts, read in 1).
-        const uint32_t ids[4] = {kStorage | kScreen | kClock, be(0x403F7E7Eu), be(0x00100500u), be(0x000F4100u)};
+        // the screen's (48 x 32, one bit a pixel: 192-byte blocks, written in
+        // 1 part), the storage's (one partition, 512-byte blocks, written in 4
+        // parts, read in 1). As the bus carries them, a real VMU's words
+        // (40 3F 7E 7E, 00 10 05 00 and 00 41 0F 00 in its replies' order): the
+        // clock's and the screen's were swapped end for end, which told a game
+        // the screen takes 544-byte blocks in no parts.
+        const uint32_t ids[4] = {kStorage | kScreen | kClock, 0x403F7E7Eu, 0x00100500u, be(0x000F4100u)};
         std::memcpy(info, ids, 16);
         info[16] = 0xFF, info[17] = 0;
         const char name[] = "Visual Memory";
@@ -266,6 +281,7 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
     }
     case kReset:
     case kShutdown:
+        settle_pending_write();
         g_pending_write = {};
         reply(to, kOk, sender, me, nullptr, 0);
         return;
@@ -361,6 +377,7 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
         }
         auto& pending = g_pending_write;
         if (part == 0) {
+            settle_pending_write();
             pending.block = block;
             pending.phases = 0;
             pending.rejected = false;
@@ -558,7 +575,10 @@ void run() {
                 const Request& request = requests[i];
                 if (request.reset) {
                     set_pack(request.port, {});
-                    if (request.port == 0) g_pending_write = {};
+                    if (request.port == 0) {
+                        settle_pending_write();
+                        g_pending_write = {};
+                    }
                 } else {
                     frame(request.port, request.header, request.data, request.reply);
                 }

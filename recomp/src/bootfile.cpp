@@ -86,7 +86,8 @@ std::optional<FoundDriver> find_sound_driver(std::span<const uint8_t> program) {
         return (w & 0xFF000000u) == 0xEA000000u || (w & 0xFFFFF000u) == 0xE59FF000u;  // b, or ldr pc, [pc, #n]
     };
     for (const KnownBuild& b : known_builds()) {
-        if (!b.sound_driver_size || b.sound_driver_sha256.empty() || b.sound_driver_size > program.size()) continue;
+        // (Under 8 bytes, the two vectors looked at would be read past the program's end.)
+        if (b.sound_driver_size < 8 || b.sound_driver_sha256.empty() || b.sound_driver_size > program.size()) continue;
         for (size_t at = 0; at + b.sound_driver_size <= program.size(); at += 4) {
             if (!vector(at) || !vector(at + 4)) continue;
             if (sha256_hex(program.subspan(at, b.sound_driver_size)) == b.sound_driver_sha256)
