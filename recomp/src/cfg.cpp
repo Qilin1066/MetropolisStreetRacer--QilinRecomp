@@ -344,8 +344,19 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
             if (need & ~st.fp_known) f.fp_unknown.push_back(pc);
             else if (pr >= 0 && ((st.fp & kFpPr) != 0) != (pr == 1)) f.fp_wrong.push_back(pc);
         }
-        s.forget(sh4::gpr_writes(in));
         const unsigned n = in.n(), m = in.m();
+        // A constant used as an address to read or write through (seed_literals: not a function's).
+        if (record && (sh4::spec(in.op).flags & (sh4::kLoad | sh4::kStore)) && !(sh4::spec(in.op).flags & sh4::kPcRelative))
+            for (const sh4::Opnd o : sh4::spec(in.op).operands) {
+                using enum sh4::Opnd;
+                const auto note = [&](unsigned r) {
+                    if (st.has(r)) f.derefs.insert(guest_code_address(st.value[r]));
+                };
+                if (o == AtRn || o == AtRnDec || o == AtRnInc || o == AtD4RnL || o == AtR0Rn) note(n);
+                if (o == AtRm || o == AtRmInc || o == AtD4RmB || o == AtD4RmW || o == AtD4RmL || o == AtR0Rm) note(m);
+                if (o == AtR0Rn || o == AtR0Rm) note(0);
+            }
+        s.forget(sh4::gpr_writes(in));
         // Bitwise operations keep what is known bit by bit: this is what
         // follows FPSCR through "sts fpscr,rN ; or/and mask,rN ; lds rN,fpscr".
         const auto bitwise = [&](unsigned dest, uint32_t va, uint32_t ka, uint32_t vb, uint32_t kb) {
@@ -944,18 +955,61 @@ bool Cfg::targets_acceptable(const Function& f, const std::vector<Kind>& kinds) 
     return true;
 }
 
-// Longwords that reached code loads from its pools and that point into the image.
+// Whether the straight run of instructions from `start` uses a register the caller left
+// meaningless (r0, r1, r3, r8-r14) as an address or a jump target before setting it: compiled
+// code never does; data read as instructions often does (`mov.w r0,@(r0,r0)` is 0x0005). r2
+// (Hitachi's compiler passes a structure's return address there), r4-r7 (arguments) and r15 are
+// the caller's.
+bool Cfg::uses_unset_address(uint32_t start) const {
+    constexpr uint16_t kUnset = 0x7F0B;  // r0, r1, r3, r8-r14
+    const auto addresses = [](const Insn& in) {
+        const sh4::Spec& sp = sh4::spec(in.op);
+        uint16_t used = 0;
+        for (const sh4::Opnd o : sp.operands) {
+            using enum sh4::Opnd;
+            if (o == AtRn || o == AtRnDec || o == AtRnInc || o == AtD4RnL || o == AtR0Rn) used |= 1u << in.n();
+            if (o == AtRm || o == AtRmInc || o == AtD4RmB || o == AtD4RmW || o == AtD4RmL || o == AtR0Rm) used |= 1u << in.m();
+            if (o == AtR0Rn || o == AtR0Rm || o == AtR0Gbr) used |= 1u;
+        }
+        if ((sp.flags & sh4::kIndirect) && sp.operands[0] == sh4::Opnd::Rn) used |= 1u << in.n();  // braf, bsrf
+        return used;
+    };
+    uint16_t set = 0;
+    for (uint32_t a = start, k = 0; k < 64; ++k, a += 2) {
+        const Insn in = insn(a);
+        if (!in.valid()) return false;
+        if (addresses(in) & kUnset & ~set) return true;
+        set |= sh4::gpr_writes(in);
+        if (sh4::spec(in.op).flags & sh4::kBranch) {  // its slot, and no further
+            const Insn slot = insn(a + 2);
+            return slot.valid() && (addresses(slot) & kUnset & ~set) != 0;
+        }
+    }
+    return false;
+}
+
+// Longwords that reached code loads from its pools and that point into the image, unless code
+// uses that value as an address to read or write through (then it is a pointer to data), or the
+// bytes there use a register no caller sets as an address before setting it. Data that happened
+// to decode cleanly became functions: 18 Wheeler's European 1ST_READ.BIN had seven, buffers whose
+// physical addresses (0x0C...) are handed to callees, 0x8C198498 from the literal at 0x8C02BE14
+// among them. Callbacks are handed on as physical addresses too (0x8C0877A0 there), so those
+// still count.
 bool Cfg::seed_literals() {
     std::vector<Kind> kinds = claims();
     std::vector<uint32_t> candidates;
     for (const auto& [start, f] : funcs_)
         for (const auto& [a, size] : f.literals)
             if (size == 4 && boot_.mapped(a, 4)) candidates.push_back(guest_code_address(boot_.u32(a)));
+    std::set<uint32_t> read_through;
+    for (const auto& [start, f] : funcs_) read_through.insert(f.derefs.begin(), f.derefs.end());
     std::ranges::sort(candidates);
     candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
     bool changed = false;
     for (const uint32_t c : candidates) {
-        if (!in_image(c) || starts_.contains(c) || kinds[c - boot_.base()] != Kind::Unknown) continue;
+        if (!in_image(c) || starts_.contains(c) || kinds[c - boot_.base()] != Kind::Unknown || read_through.contains(c) ||
+            uses_unset_address(c))
+            continue;
         if (!tried_.insert(c).second) continue;
         const Function trial = explore(c, bound_of(c));
         if (!acceptable(trial, kinds) || !targets_acceptable(trial, kinds)) {
@@ -1197,13 +1251,33 @@ void Cfg::run() {
 // exit modes until none changes. A function whose exit mode isn't fully known
 // leaves its callers' modes unknown after the call (they are then lifted with
 // the mode read at run time).
+//
+// A round settles one more level of calls, so a chain of calls deeper than the rounds allowed
+// used to be left part way, without a word: its outer callers lifted for a callee's exit mode
+// that was no longer what that callee was found to return in. Now the rounds go on to a fixed
+// point: freely for 64 rounds (calls nested that deep), then with each exit met with the one
+// before, which can only lose what is known, so the rounds must end. That is safe, not exact: an
+// exit met with the entry mode first assumed becomes unknown where they differ, and its callers
+// are lifted with the mode read at run time (as recursion whose modes go round in a cycle is).
 void Cfg::settle_fp_exits() {
-    for (int round = 0; round < 16; ++round) {
+    constexpr size_t kFreeRounds = 64;
+    const size_t limit = kFreeRounds + 3 * funcs_.size() + 2;  // each met round drops a known bit, or settles
+    for (size_t round = 0;; ++round) {
         std::map<uint32_t, std::pair<uint8_t, uint8_t>> exits;
-        for (const auto& [start, f] : funcs_)
-            if (f.fp_exit_seen && (f.fp_exit_known != kFpAll || f.fp_exit != entry_mode_))
-                exits[start] = {f.fp_exit, f.fp_exit_known};
+        for (const auto& [start, f] : funcs_) {
+            if (!f.fp_exit_seen) continue;
+            uint8_t fp = f.fp_exit, known = f.fp_exit_known;
+            if (round >= kFreeRounds) {  // met with the last round's (the entry mode where it had none)
+                const auto it = fp_exits_.find(start);
+                const auto [was, was_known] = it != fp_exits_.end() ? it->second : std::pair<uint8_t, uint8_t>{entry_mode_, kFpAll};
+                known = static_cast<uint8_t>(known & was_known & ~(fp ^ was));
+                fp = static_cast<uint8_t>(fp & known);
+            }
+            if (known != kFpAll || fp != entry_mode_) exits[start] = {fp, known};
+        }
         if (exits == fp_exits_) return;
+        if (round >= limit)
+            throw std::runtime_error(std::format("the floating-point exit modes didn't settle in {} rounds", limit));
         fp_exits_ = std::move(exits);
         for (auto& [start, f] : funcs_) {
             const Origin origin = f.origin;  // explore doesn't know how a start was found

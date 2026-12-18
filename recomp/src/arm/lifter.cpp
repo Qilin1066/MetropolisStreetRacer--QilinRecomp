@@ -402,8 +402,17 @@ std::string ArmLifter::emit(const ArmFunction& f) const {
                     body = std::format("rt::stop(rt::Stop::Unsupported, {}, {});  // stm of the user bank", hex(pc), hex(in.word));
                     break;
                 }
-                for (unsigned k = 0; k < 16; ++k)
-                    if (in.list >> k & 1) body += std::format("rt::str(a, {}); a += 4; ", reg(k, pc, 12));
+                // The base in the list with write-back: the ARM7 writes the base back after storing
+                // the first register, so the base stores its old value only as the list's lowest
+                // register, the written-back value anywhere else (the ARM7 data sheet, "STM").
+                const unsigned lowest = static_cast<unsigned>(std::countr_zero(in.list));
+                for (unsigned k = 0; k < 16; ++k) {
+                    if (!(in.list >> k & 1)) continue;
+                    const std::string value = in.writeback && k == in.rn && k != lowest
+                                                  ? std::format("base {} {}", in.up ? "+" : "-", 4 * n)
+                                                  : reg(k, pc, 12);
+                    body += std::format("rt::str(a, {}); a += 4; ", value);
+                }
                 if (in.writeback) body += std::format("c.r[{}] = base {} {};", in.rn, in.up ? "+" : "-", 4 * n);
             } else {
                 if (in.s && !pc_in) {

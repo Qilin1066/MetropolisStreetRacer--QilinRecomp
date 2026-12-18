@@ -70,12 +70,39 @@ std::expected<std::vector<std::string>, std::string> read_lines(const std::files
     std::string text(static_cast<size_t>(length), '\0');
     if (!f.seekg(0) || !f.read(text.data(), static_cast<std::streamsize>(text.size())))
         return fail("cannot read " + utf8_path(path));
+    // A sheet saved as UTF-16 (Notepad's "Unicode", with its byte-order mark) was refused as "NUL
+    // in track sheet": made UTF-8, as a sheet saved as UTF-8 is read.
+    if (text.size() >= 2 && (text.starts_with("\xFF\xFE") || text.starts_with("\xFE\xFF"))) {
+        if (text.size() % 2) return fail(utf8_path(path) + ": a UTF-16 track sheet with an odd number of bytes");
+        const bool little = text[0] == '\xFF';
+        std::string utf8;
+        for (size_t i = 2; i < text.size(); i += 2) {
+            uint32_t u = little ? uint8_t(text[i]) | uint8_t(text[i + 1]) << 8 : uint8_t(text[i]) << 8 | uint8_t(text[i + 1]);
+            if (u >= 0xD800 && u < 0xDC00 && i + 3 < text.size()) {  // a surrogate pair
+                const uint32_t low = little ? uint8_t(text[i + 2]) | uint8_t(text[i + 3]) << 8 : uint8_t(text[i + 2]) << 8 | uint8_t(text[i + 3]);
+                if (low >= 0xDC00 && low < 0xE000) u = 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00), i += 2;
+            }
+            if (u >= 0xD800 && u < 0xE000) return fail(utf8_path(path) + ": a UTF-16 track sheet with a broken character");
+            if (u < 0x80) utf8 += static_cast<char>(u);
+            else if (u < 0x800) utf8 += static_cast<char>(0xC0 | u >> 6), utf8 += static_cast<char>(0x80 | (u & 0x3F));
+            else if (u < 0x10000)
+                utf8 += static_cast<char>(0xE0 | u >> 12), utf8 += static_cast<char>(0x80 | (u >> 6 & 0x3F)),
+                    utf8 += static_cast<char>(0x80 | (u & 0x3F));
+            else
+                utf8 += static_cast<char>(0xF0 | u >> 18), utf8 += static_cast<char>(0x80 | (u >> 12 & 0x3F)),
+                    utf8 += static_cast<char>(0x80 | (u >> 6 & 0x3F)), utf8 += static_cast<char>(0x80 | (u & 0x3F));
+        }
+        text = std::move(utf8);
+    }
     if (text.find('\0') != std::string::npos) return fail(utf8_path(path) + ": NUL in track sheet");
-    std::istringstream contents(std::move(text));
+    if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
+    // Lines end with LF, CR LF, or CR alone (a sheet from a classic Mac tool was one long line).
     std::vector<std::string> lines;
-    for (std::string line; std::getline(contents, line);) {
-        if (lines.empty() && line.starts_with("\xEF\xBB\xBF")) line.erase(0, 3);
-        lines.push_back(trim(std::move(line)));
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = text.find_first_of("\r\n", at);
+        lines.push_back(trim(text.substr(at, end == std::string::npos ? std::string::npos : end - at)));
+        if (end == std::string::npos) break;
+        at = end + (text[end] == '\r' && end + 1 < text.size() && text[end + 1] == '\n' ? 2 : 1);
     }
     return lines;
 }

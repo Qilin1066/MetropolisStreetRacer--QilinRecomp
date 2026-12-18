@@ -7,6 +7,7 @@
 #include <bit>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
@@ -20,6 +21,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <span>
 #include <vector>
 
 #include "bios.hpp"
@@ -40,6 +42,7 @@
 #include "guest.hpp"
 #include "fiber.hpp"
 #include "memory.hpp"
+#include "path.hpp"
 #include "lifter.hpp"
 #include "report.hpp"
 #include "sha256.hpp"
@@ -268,13 +271,18 @@ void test_boot_file() {
 
 // ---------------------------------------------------------------- function discovery
 
-BootFile program(std::initializer_list<unsigned> words) {
+BootFile program_of(std::span<const uint16_t> words) {
     std::vector<uint8_t> bytes;
     for (const unsigned w : words) {
         bytes.push_back(static_cast<uint8_t>(w));
         bytes.push_back(static_cast<uint8_t>(w >> 8));
     }
     return *BootFile::parse(bytes);
+}
+BootFile program(std::initializer_list<unsigned> words) {
+    std::vector<uint16_t> halves;
+    for (const unsigned w : words) halves.push_back(static_cast<uint16_t>(w));
+    return program_of(halves);
 }
 
 void test_cfg() {
@@ -698,6 +706,33 @@ void test_cfg() {
               with_args.at(B + 0x14).falls_into == B + 0x1C);
     }
 
+    // A literal the code reads through is a pointer to data, not a function, however cleanly the
+    // bytes there decode (18 Wheeler's European disc had seven such functions):
+    // mov.l L,r1 ; mov.l @r1,r1 ; rts ; nop ; L: 0x8C010010 ; (0c) 0xFFFF 0xFFFF ; (10) rts ; nop
+    {
+        const BootFile data = program({0xD101, 0x6112, 0x000B, 0x0009, 0x0010, 0x8C01, 0xFFFF, 0xFFFF, 0x000B, 0x0009});
+        Cfg dc(data);
+        dc.run();
+        CHECK(dc.functions().contains(B));
+        CHECK(!dc.functions().contains(B + 0x10) || dc.functions().at(B + 0x10).origin != Origin::Literal);
+        // The same pointer handed on (mov.l L,r4 ; rts ; nop) is still taken as a function's.
+        const BootFile passed = program({0xD401, 0x000B, 0x0009, 0x0009, 0x0010, 0x8C01, 0xFFFF, 0xFFFF, 0x000B, 0x0009});
+        Cfg pc(passed);
+        pc.run();
+        CHECK(pc.functions().contains(B + 0x10) && pc.functions().at(B + 0x10).origin == Origin::Literal);
+        // Handed on, but the bytes there use r0 as an address before anything sets it
+        // (`mov.w r0,@(r0,r0)`, 0x0005, as at 18 Wheeler's 0x8C198498): data.
+        const BootFile junk = program({0xD401, 0x000B, 0x0009, 0x0009, 0x0010, 0x8C01, 0xFFFF, 0xFFFF, 0x0005, 0x000B, 0x0009});
+        Cfg jc(junk);
+        jc.run();
+        CHECK(!jc.functions().contains(B + 0x10) || jc.functions().at(B + 0x10).origin != Origin::Literal);
+        // Set first (mov #0,r0 ; mov.w r0,@(r0,r0) ; rts ; nop): code.
+        const BootFile set = program({0xD401, 0x000B, 0x0009, 0x0009, 0x0010, 0x8C01, 0xFFFF, 0xFFFF, 0xE000, 0x0005, 0x000B, 0x0009});
+        Cfg sc(set);
+        sc.run();
+        CHECK(sc.functions().contains(B + 0x10) && sc.functions().at(B + 0x10).origin == Origin::Literal);
+    }
+
     // Floating-point mode: FPSCR's PR, SZ and FR followed through the function.
     {
         using Modes = std::vector<std::pair<uint32_t, uint8_t>>;
@@ -759,6 +794,40 @@ void test_cfg() {
             const Function& caller = cx.functions().at(B);
             CHECK(caller.fp_modes == Modes({at(B + 0x04, all_known(kFpSz))}) && caller.fp_unknown.empty());
             CHECK(caller.fp_exit == kFpSz && caller.fp_exit_known == kFpAll);  // and returns in it too
+        }
+        // A chain of 24 calls (bsr next ; nop ; rts ; nop), the last returning with SZ set: each
+        // round of settling reaches one level further, and the outer callers were left thinking
+        // the chain returns in the entry mode after 16 rounds.
+        {
+            std::vector<uint16_t> words;
+            constexpr unsigned kDepth = 24;
+            for (unsigned k = 0; k < kDepth; ++k) words.insert(words.end(), {0xB002, 0x0009, 0x000B, 0x0009});
+            words.insert(words.end(), {0xF3FD, 0x000B, 0x0009, 0x0009});
+            const BootFile chain = program_of(words);
+            Cfg cc(chain);
+            cc.run();
+            for (unsigned k = 0; k <= kDepth; ++k) {
+                const auto it = cc.functions().find(B + 8 * k);
+                CHECK(it != cc.functions().end());
+                if (it != cc.functions().end()) CHECK(it->second.fp_exit == kFpSz && it->second.fp_exit_known == kFpAll);
+            }
+            // Deeper than the free rounds (80): an outer caller's SZ may end unknown, never known clear.
+            std::vector<uint16_t> deep;
+            for (unsigned k = 0; k < 80; ++k) deep.insert(deep.end(), {0xB002, 0x0009, 0x000B, 0x0009});
+            deep.insert(deep.end(), {0xF3FD, 0x000B, 0x0009, 0x0009});
+            const BootFile deep_chain = program_of(deep);
+            Cfg cd(deep_chain);
+            cd.run();
+            for (const auto& [start, fn] : cd.functions()) CHECK(!(fn.fp_exit_known & kFpSz) || (fn.fp_exit & kFpSz));
+        }
+        // A function calling itself and then flipping SZ (bsr self ; nop ; fschg ; rts ; nop): its
+        // exit would flip every round for ever; the rounds end, with SZ unknown.
+        {
+            const BootFile self = program({0xBFFE, 0x0009, 0xF3FD, 0x000B, 0x0009, 0x0009});
+            Cfg cs(self);
+            cs.run();
+            CHECK(cs.functions().contains(B));
+            if (cs.functions().contains(B)) CHECK(!(cs.functions().at(B).fp_exit_known & kFpSz));
         }
         // A function with no floating point has nothing to prove.
         const Function none = fp({0xE000, 0x000B, 0x0009});
@@ -874,6 +943,31 @@ void test_lifter() {
         CHECK(r.code.contains("case 0x8c010008u: QILIN_IN goto L_8c010008;"));
         CHECK(r.code.contains("if (u.site == &site_8c010008) { resume = 0x8c010008u; continue; }"));
         CHECK(Lifter(cfg).lift(cfg.functions().at(B)).jump_sites.empty());
+    }
+    // A call through a pool word a mova points at (code may write it): the word is loaded at run
+    // time, and the call is direct only while it still holds the function the analysis found.
+    {
+        const BootFile pool = program({
+            /* 00 */ 0x4F22,  // sts.l pr,@-r15
+            /* 02 */ 0xC703,  // mova 0x10,r0
+            /* 04 */ 0xD102,  // mov.l 0x10,r1
+            /* 06 */ 0x410B,  // jsr @r1
+            /* 08 */ 0x0009,  // nop
+            /* 0a */ 0x4F26,  // lds.l @r15+,pr
+            /* 0c */ 0x000B,  // rts
+            /* 0e */ 0x0009,  // nop
+            /* 10 */ 0x0014, 0x8C01,
+            /* 14 callee */ 0x000B, 0x0009,
+        });
+        Cfg pcfg(pool);
+        pcfg.run();
+        CHECK(pcfg.functions().contains(B));
+        if (pcfg.functions().contains(B)) {
+            const LiftResult r = Lifter(pcfg).lift(pcfg.functions().at(B));
+            CHECK(r.ok && r.code.contains("r1 = rt::ld32(mem, 0x8c010010u);"));
+            CHECK(r.code.contains("if (qilin::guest_code_address(target) == 0x8c010014u) { fn_8c010014(c); } "
+                                  "else rt::call(c, target, 0x8c010006u);"));
+        }
     }
     // A wait loop (KnownBuild::idle): its head waits for an interrupt instead of only polling; an
     // address that isn't a loop's head is refused.
@@ -1709,6 +1803,22 @@ void test_gdrom() {
             CHECK(disc->read(45038, 2, across).has_value());
         }
     }
+    // The same sheet saved as UTF-16 (little- and big-endian, with the byte-order mark) and with
+    // classic Mac line ends (CR alone): the same disc.
+    {
+        for (const bool little : {true, false}) {
+            std::string utf16 = little ? "\xFF\xFE" : "\xFE\xFF";
+            for (const char ch : kCue) utf16 += little ? std::string{ch, '\0'} : std::string{'\0', ch};
+            write_file(dir / "utf16.cue", utf16);
+            const auto disc = GdRom::open(dir / "utf16.cue");
+            CHECK(disc.has_value() && disc->tracks.size() == 5);
+        }
+        std::string cr(kCue);
+        std::erase(cr, '\n');
+        write_file(dir / "cr.cue", cr);
+        const auto disc = GdRom::open(dir / "cr.cue");
+        CHECK(disc.has_value() && disc->tracks.size() == 5 && disc->tracks[4].start == 45050);
+    }
 
     // ---- CHD hunk boundaries, mixed raw and cooked tracks, and revisits ----
     write_synthetic_chd(dir / "disc.chd", s, false);
@@ -2407,6 +2517,21 @@ void test_arm_lifter_jumps() {
             CHECK(stored.contains("rt::ldr(a) & ~3u"));
         }
     }
+    // stmia with write-back and the base in the list: the ARM7 stores the old base as the lowest
+    // register (stmia r0!,{r0,r1}), the written-back one otherwise (stmia r1!,{r0,r1}).
+    {
+        qilin::arm::Image stm;
+        for (const uint32_t w : {0xE8A00003u, 0xE8A10003u, 0xE1A0F00Eu})
+            for (int k = 0; k < 4; ++k) stm.bytes.push_back(static_cast<uint8_t>(w >> (8 * k)));
+        qilin::arm::ArmLifter stm_lifter(stm);
+        stm_lifter.run();
+        CHECK(stm_lifter.functions().contains(0x00));
+        if (stm_lifter.functions().contains(0x00)) {
+            const std::string stored = stm_lifter.emit(stm_lifter.functions().at(0x00));
+            CHECK(stored.contains("rt::str(a, c.r[0]); a += 4; rt::str(a, c.r[1]); a += 4; c.r[0] = base + 8;"));
+            CHECK(stored.contains("rt::str(a, c.r[0]); a += 4; rt::str(a, base + 8); a += 4; c.r[1] = base + 8;"));
+        }
+    }
 }
 
 // The font served in place of the boot ROM's: the scaling, and the layout the game's library reads.
@@ -2610,6 +2735,35 @@ void test_guest_threads() {
     CHECK((log == std::vector<int>{101, 1}));
     rt::end_guest_threads();
     rt::g_guest_threads = false;
+}
+
+// A stop's backtrace on a guest thread, whose stack is above the main thread's top: its return
+// addresses are shown (the walk went from r15 up to the main stack's top, so it showed none).
+void test_backtrace_task_stack() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    constexpr uint32_t kCall = threads::kTask + 0x10, kSp = 0x8C400000u;
+    rt::st16(kCall, 0x410Bu);                    // jsr @r1: the call before the return address
+    rt::st32(kSp + 8, kCall + 4);                // the return address the callee pushed
+    rt::Context c{};
+    c.r[15] = kSp;
+    const std::filesystem::path at = std::filesystem::temp_directory_path() / (std::string("qilin_") + rt::app_name() + "_backtrace.txt");
+    std::FILE* f = qilin::open_utf8(qilin::utf8_path(at), "w+");
+    CHECK(f != nullptr);
+    if (f) {
+        rt::backtrace(f, c, 0x8C00F400u);
+        std::rewind(f);
+        char text[512] = {};
+        const size_t n = std::fread(text, 1, sizeof text - 1, f);
+        std::fclose(f);
+        CHECK(std::string_view(text, n).contains("8C400008: 8C000414 (in fn_8C000400)"));
+    }
+    std::error_code ec;
+    std::filesystem::remove(at, ec);
+    rt::g_mem = saved;
 }
 
 }  // namespace
@@ -2902,6 +3056,7 @@ int main() {
     test_gdrom_calls();
     test_nonlocal_return();
     test_guest_threads();
+    test_backtrace_task_stack();
     test_folder_drive();
     test_transfer_ranges();
     test_game();
