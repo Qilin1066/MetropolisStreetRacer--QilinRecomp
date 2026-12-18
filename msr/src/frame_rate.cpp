@@ -960,17 +960,28 @@ void car_step(rt::Context& c, rt::Body body) {
     body(c);
 }
 
+// Car physics run outside the world step, at the game's rate, on the cars as the physics left them:
+// their true poses and per-picture values in the game's units (put back, as corners does), then
+// the picture shown again. Run on the cars as shown, a race restarted mid-race settled them from
+// velocities in the port's units (a quarter of the game's at 120 a second) and poses between steps.
+void on_true_cars(rt::Context& c, rt::Body body) {
+    const bool stepped = g_stepped;
+    if (stepped) put_back();
+    at_game_rate(c, body);
+    if (stepped && g_stepped) show(shown());
+}
+
 // A car's update on its own (the race's setup calls it): at the game's rate.
 void car_update(rt::Context& c, rt::Body body) {
     if (g_in_world_step || rt::g_frame_share >= 1.0) return body(c);
-    at_game_rate(c, body);
+    on_true_cars(c, body);
 }
 
 // The race's setup (a task: the cars put on the grid and settled, their updates run in loops):
 // at the game's rate throughout, as the original settled them.
 void race_setup(rt::Context& c, rt::Body body) {
     if (rt::g_frame_share >= 1.0) return body(c);
-    at_game_rate(c, body);
+    on_true_cars(c, body);
 }
 
 constexpr std::array<rt::Wrapper, 30> kWrappers{{

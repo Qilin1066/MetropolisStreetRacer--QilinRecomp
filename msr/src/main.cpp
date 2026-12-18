@@ -228,6 +228,18 @@ int run(int argc, char** argv) {
                      dreamcast::program::build_line());
         return help ? 0 : 1;
     }
+#if !defined(QILIN_IOS)  // (an app runs once, in a container of its own)
+    // One copy of the game to a data folder (qilin/host/paths.hpp), before the log is turned over:
+    // a second (Play pressed twice, a shortcut beside the launcher) moved the first's log to
+    // msr.old.log and wrote its settings and memory cards over the first's. 3 s: a restart (the
+    // menu's "Restore and restart") starts the next copy just before this one ends.
+    if (!qilin::host::lock_user_folder(3000)) {
+        std::fprintf(stderr, "%s\n", dreamcast::program::build_line());
+        rt::fatal("Metropolis Street Racer is already running with the data folder %s. Close it first: two copies would "
+                  "overwrite each other's saves and settings",
+                  qilin::utf8_path(qilin::host::user_folder()).c_str());
+    }
+#endif
     // The log, crash reports and the process's priority (dreamcast/src/program.hpp).
     dreamcast::program::open_log();
     dreamcast::program::report_crashes();

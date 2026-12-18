@@ -445,6 +445,10 @@ add_executable(qilin_tests recomp/tests/tests.cpp dreamcast/src/clock.cpp recomp
 target_link_libraries(qilin_tests PRIVATE qilin_core qilin_runtime qilin_platform msr_port qilin_warnings)
 target_include_directories(qilin_tests PRIVATE dreamcast/src)
 target_compile_definitions(qilin_tests PRIVATE QILIN_TEST_FRAME_RATE)
+if(QILIN_HOST)  # the widescreen (msr/src/game.cpp) reads the graphics chip's registers: the Dreamcast layer's
+    target_sources(qilin_tests PRIVATE msr/src/game.cpp)
+    target_compile_definitions(qilin_tests PRIVATE QILIN_TEST_WIDESCREEN)
+endif()
 qilin_tool(qilin_tests)
 add_test(NAME qilin_tests COMMAND qilin_tests)
 # The console's own hardware, alone (shinobi/tests/port_test.cpp): the real-time clock's and

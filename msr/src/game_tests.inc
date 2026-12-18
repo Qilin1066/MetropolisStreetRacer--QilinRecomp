@@ -8,6 +8,10 @@
 #include "frame_rate.hpp"
 #include "game_places.hpp"
 #include "launcher.hpp"
+#ifdef QILIN_TEST_WIDESCREEN
+#include <cmath>
+#include "game.hpp"
+#endif
 
 // The North American disc's places (msr/recomp/known_builds.cpp), which the tests' addresses are.
 const msr::GamePlaces& usa_places() {
@@ -20,7 +24,9 @@ const msr::GamePlaces& usa_places() {
 #include "game.hpp"
 #include "settings.hpp"
 
+#ifndef QILIN_TEST_WIDESCREEN  // (linked with the Dreamcast layer, its own, which only notes the rate)
 namespace dreamcast { void set_blank_rate(double) {} }  // no interrupt hardware in the restart fixture
+#endif
 #endif
 
 namespace dreamcast::game {  // dreamcast/src/game.hpp's, which console.cpp gives
@@ -115,6 +121,39 @@ void test_frame_rate_moved_car(unsigned frame_rate) {
     rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
     rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
     CHECK(car_placed(7.0f));
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
+// The race's setup run mid-race (a restart) settles the cars on their true values: a velocity the
+// physics left at 8 a picture is 8 to it, not the 2 shown at 120 a second, and shown again after.
+constexpr uint32_t kSetupCar = 0x8C200000u, kSetupVelocity = kSetupCar + 0x40u;
+uint32_t g_setup_saw = 0;
+void setup_car_body(rt::Context& c) { rt::st32(c.r[4] + 0x40u, rt::b32(8.0f)); }
+void setup_world_body(rt::Context& c) {
+    c.r[4] = kSetupCar;
+    rt::wrapped(c, 0x8C03C14Eu, setup_car_body);
+}
+void setup_tasks_body(rt::Context& c) { rt::wrapped(c, 0x8C03BAD4u, setup_world_body); }
+void setup_body(rt::Context&) { g_setup_saw = rt::ld32(kSetupVelocity); }
+void test_frame_rate_race_setup() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::game::set_frame_rate(120, 0);
+    rt::st32(0x8C1BB960u, rt::b32(60.0f));
+    rt::Context c;
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    dreamcast::pause_guest_time(true);
+    rt::wrapped(c, 0x8C02CBBCu, setup_tasks_body);  // a world step, the car then shown in the port's units
+    CHECK(rt::ld32(kSetupVelocity) == rt::b32(2.0f));
+    rt::wrapped(c, 0x8C03B3E2u, setup_body);
+    CHECK(g_setup_saw == rt::b32(8.0f));
+    CHECK(rt::ld32(kSetupVelocity) == rt::b32(2.0f));
     dreamcast::pause_guest_time(false);
     msr::restart_frame_rate();
     rt::g_mem = saved;
@@ -543,12 +582,73 @@ void test_game_places() {
                  real ? real->every_second_blank : 0, steps.size());
 }
 
+#ifdef QILIN_TEST_WIDESCREEN
+// Widescreen (game.cpp): the camera's view widened from the game's own values each picture, never
+// from the ones written before (widened twice over), and a value the game sets again widened anew.
+unsigned g_projection_copies = 0, g_multiplies = 0;
+void copy_projection_native(rt::Context&) { ++g_projection_copies; }
+void multiply_native(rt::Context&) { ++g_multiplies; }
+void test_widescreen() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    const msr::GamePlaces& usa = usa_places();
+    const std::array<rt::Provided, 2> natives{{{usa.copy_projection, "test: copy the projection", copy_projection_native},
+                                               {usa.multiply, "test: the projection times the camera", multiply_native}}};
+    rt::provide(natives);
+    msr::use_game_places(&usa);
+    msr::restart_widescreen();
+    const uint32_t scale_at = usa.view + 0x1DCu, d_at = usa.view + 0x2Cu, x_at = usa.view + 0x34u;
+    const float d = 960.0f / std::sqrt(960.0f * 960.0f + 320.0f * 320.0f), x = 320.0f / std::sqrt(960.0f * 960.0f + 320.0f * 320.0f);
+    rt::st32(scale_at, rt::b32(2.0f)), rt::st32(d_at, rt::b32(d)), rt::st32(x_at, rt::b32(x));
+    rt::Context c;
+    c.fpscr = 0x00040000u;
+    // 4:3: nothing changes.
+    dreamcast::game::widen_to(1.0f);
+    msr::widen_view(c);
+    CHECK(rt::ld32(scale_at) == rt::b32(2.0f) && rt::ld32(d_at) == rt::b32(d) && g_multiplies == 0);
+    CHECK(dreamcast::game::widening() == 1.0f);
+    // 16:9 (4/3 wider): the x scale divided, the sides' plane opened out, the product made again.
+    dreamcast::game::widen_to(4.0f / 3.0f);
+    msr::widen_view(c);
+    const uint32_t scale = rt::ld32(scale_at), plane_d = rt::ld32(d_at), plane_x = rt::ld32(x_at);
+    CHECK(scale == rt::b32(2.0f / (4.0f / 3.0f)) && g_projection_copies == 1 && g_multiplies == 1);
+    CHECK(std::fabs(rt::f32(plane_x) / rt::f32(plane_d) - (1.0f / 3.0f) * (4.0f / 3.0f)) < 1e-6f);
+    CHECK(dreamcast::game::widening() == 4.0f / 3.0f);
+    // The next picture, the game's values untouched: the same, not widened again.
+    msr::widen_view(c);
+    CHECK(rt::ld32(scale_at) == scale && rt::ld32(d_at) == plane_d && rt::ld32(x_at) == plane_x && g_multiplies == 1);
+    // The game sets its projection again (every picture): widened from the new value.
+    rt::st32(scale_at, rt::b32(3.0f));
+    msr::widen_view(c);
+    CHECK(rt::ld32(scale_at) == rt::b32(3.0f / (4.0f / 3.0f)) && g_multiplies == 2);
+    // Back to 4:3: the game's own values again.
+    dreamcast::game::widen_to(1.0f);
+    msr::widen_view(c);
+    CHECK(rt::ld32(scale_at) == rt::b32(3.0f) && rt::ld32(d_at) == rt::b32(d) && rt::ld32(x_at) == rt::b32(x));
+    // No camera for a few renders (a menu): drawn at 4:3.
+    dreamcast::game::widen_to(4.0f / 3.0f);
+    msr::widen_view(c);
+    for (int i = 0; i < 4; ++i) dreamcast::game::widening();
+    CHECK(dreamcast::game::widening() == 1.0f);
+    msr::restart_widescreen();
+    msr::use_game_places(nullptr);
+    rt::g_mem = saved;
+}
+#endif
+
 void test_game() {
+#ifdef QILIN_TEST_WIDESCREEN
+    test_widescreen();
+#endif
 #ifdef QILIN_TEST_FRAME_RATE
     msr::install_frame_rate(usa_places());
     test_frame_rate_restart();
     test_frame_rate_moved_car(120);
     test_frame_rate_moved_car(144);
+    test_frame_rate_race_setup();
     test_frame_rate_split_screen_fade();
     test_scenery_interpolation();
     test_frame_rate_choices();
