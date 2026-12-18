@@ -55,6 +55,9 @@
 #include "sha256.hpp"
 #include "sound_cpu.hpp"
 #include "system.hpp"
+#if defined(MSR_RETRO_ACHIEVEMENTS)
+#include "retro_achievements.hpp"
+#endif
 
 #if defined(__ANDROID__)
 #include <SDL3/SDL_main.h>
@@ -293,6 +296,28 @@ int run(int argc, char** argv) {
     if (!memory.ok()) rt::fatal("can't map the guest's memory: %s", memory.error());
     rt::g_mem = memory.base();
     load_program(disc.program, disc.ip_bin);
+
+#if defined(MSR_RETRO_ACHIEVEMENTS)
+    msr::ra::register_game([path = qilin::native_path(argv[1])] {
+        const auto ip = qilin::IpBin::parse(disc.ip_bin);
+        if (!ip || ip->boot_file != "1ST_READ.BIN") return std::string{};
+        // Hash from the original disc independently of the guest drive's open handles.
+        if (disc.drive->image()) {
+            const auto image = qilin::GdRom::open(path);
+            if (!image) return std::string{};
+            const auto files = image->files();
+            if (!files) return std::string{};
+            for (const auto& file : *files) {
+                if (file.path != ip->boot_file || file.size > rt::GuestMemory::kRamSize) continue;
+                const auto bytes = image->read_file(file);
+                return bytes ? msr::ra::hash_disc(disc.ip_bin, *bytes) : std::string{};
+            }
+        } else if (auto bytes = read_in_folder(path, {ip->boot_file}, rt::GuestMemory::kRamSize)) {
+            return msr::ra::hash_disc(disc.ip_bin, *bytes);
+        }
+        return std::string{};
+    }, {memory.ram(), rt::GuestMemory::kRamSize});
+#endif
 
     shinobi::map_onchip();
     dreamcast::map_pvr();

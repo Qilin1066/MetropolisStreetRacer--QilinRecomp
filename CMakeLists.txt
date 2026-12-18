@@ -213,6 +213,23 @@ qilin_dreamcast_tests(msr "Metropolis Street Racer")
 option(QILIN_BRINGUP "Note the guest instruction of each access in the game build" ON)
 
 if(QILIN_HOST)
+    if(WIN32)
+        FetchContent_Declare(rcheevos GIT_REPOSITORY https://github.com/RetroAchievements/rcheevos.git
+                             GIT_TAG 1433173220a7eaede6a9ed7a18e94117be1821e0 SOURCE_SUBDIR no-cmake)
+        FetchContent_MakeAvailable(rcheevos)
+        set(rcheevos_src "${rcheevos_SOURCE_DIR}/src")
+        file(GLOB rcheevos_sources "${rcheevos_src}/rapi/*.c" "${rcheevos_src}/rcheevos/*.c")
+        add_library(msr_rcheevos STATIC ${rcheevos_sources}
+            ${rcheevos_src}/rc_client.c ${rcheevos_src}/rc_compat.c
+            ${rcheevos_src}/rc_util.c ${rcheevos_src}/rc_version.c ${rcheevos_src}/rhash/md5.c)
+        target_include_directories(msr_rcheevos SYSTEM PUBLIC ${rcheevos_SOURCE_DIR}/include ${rcheevos_src})
+        target_compile_definitions(msr_rcheevos PRIVATE RC_DISABLE_LUA)
+        if(MINGW)
+            # Have rcheevos use its Windows clock instead of pulling Winpthreads into the kit.
+            set_property(SOURCE "${rcheevos_src}/rc_client.c" APPEND PROPERTY COMPILE_DEFINITIONS _STRICT_STDC=1)
+        endif()
+    endif()
+
     # pl_mpeg (MIT, one header) decodes the intro movie's MPEG-1 video and
     # separates its streams (msr/src/movie.cpp); pinned to a commit.
     FetchContent_Declare(pl_mpeg GIT_REPOSITORY https://github.com/phoboslab/pl_mpeg
@@ -362,6 +379,13 @@ if(QILIN_HOST)
         target_link_options(msr_game INTERFACE -Wl,--stack,8388608)
     endif()
     add_library(msr_game_archive STATIC $<TARGET_OBJECTS:msr_game>)
+    if(TARGET msr_rcheevos)
+        target_sources(msr_game PRIVATE msr/src/retro_achievements.cpp)
+        target_link_libraries(msr_game PUBLIC msr_rcheevos qilin_imgui)
+        target_compile_definitions(msr_game PRIVATE MSR_RETRO_ACHIEVEMENTS QILIN_VERSION="${PROJECT_VERSION}")
+        list(APPEND QILIN_KIT_LIBRARIES msr_rcheevos)
+        install(FILES "${rcheevos_SOURCE_DIR}/LICENSE" DESTINATION LICENSES RENAME rcheevos.txt COMPONENT msr)
+    endif()
     # (iOS: an app, linked by the iOS kit's Xcode project, tools/player-kit/check-ios-kit.sh.)
     if(NOT QILIN_IOS AND NOT ANDROID)
         add_executable(msr_link_check tools/player-kit/link_check.cpp)
