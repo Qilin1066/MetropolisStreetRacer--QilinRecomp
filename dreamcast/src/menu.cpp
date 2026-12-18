@@ -593,6 +593,16 @@ void Menu::draw_hint() {
     ImGui::End();
 }
 
+namespace {
+const char* g_extra_tab_title = nullptr;
+void (*g_extra_tab_draw)() = nullptr;
+}
+
+void Menu::set_extra_tab(const char* title, void (*draw)()) {
+    g_extra_tab_title = title;
+    g_extra_tab_draw = draw;
+}
+
 void Menu::draw_menu() {
     ImVec2 at, size;
     usable_area(static_cast<SDL_Window*>(display_.sdl_window()), at, size);
@@ -626,6 +636,10 @@ void Menu::draw_menu() {
         }
         if (ImGui::BeginTabItem("Game")) {
             game_page();
+            ImGui::EndTabItem();
+        }
+        if (g_extra_tab_draw && ImGui::BeginTabItem(g_extra_tab_title)) {
+            g_extra_tab_draw();
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();

@@ -43,6 +43,9 @@ maple::Controls controls(unsigned port);
 // report), with QILIN_PROGRESS set (and not starting with 0): off, nothing is
 // called; and the pictures shown so far.
 void on_blank(void (*hook)());
+// Gameplay work that must run on the guest thread at vertical blank.
+void on_gameplay_blank(void (*hook)());
+void notify(const std::string& message);
 uint64_t pictures_shown();
 
 // Shows a picture the port made itself, `rgba` width x height,
