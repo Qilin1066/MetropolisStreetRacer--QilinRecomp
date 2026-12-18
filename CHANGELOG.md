@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-18
+
 - `msr --version` and `msr --help` answer (exit 0) instead of opening the log, which moved the last run's to `msr.old.log`, and stopping on a file named `--version`.
 - `qilin identify`: the North American disc whose `MSR.BIN` isn't the known file is called what it is, a damaged or modified dump to check against Redump or dump again, instead of "a release of the game this port hasn't been checked with"; text that isn't UTF-8 (a Latin-1 file name, a system message in the code page) no longer makes its JSON answer unreadable; a failed write of its answer exits 2 instead of 0; `--build` without a value or given twice is said so; a path that can't be made UTF-8 gives a JSON answer instead of an abort.
 - `qilin`: an empty (0-byte) track file is reported as empty (copy or download it again) instead of "isn't a whole number of 2352-byte sectors"; `armlift` on the game's `MSR.BIN` stops with a message instead of lifting the SH-4 program as ARM code over the sound driver; an option where a value should be (`--out --unchecked`) is refused; `extract` looks for the boot file before writing a gigabyte; a file read short or a folder given as a file is refused; JSON printed to standard output is checked to the end; `--help`; `--unchecked` in the usage.
