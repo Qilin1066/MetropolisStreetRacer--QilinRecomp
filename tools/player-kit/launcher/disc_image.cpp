@@ -206,7 +206,9 @@ struct RemoveStage {
 
 constexpr std::uint64_t kMB = std::uint64_t{1} << 20;
 
-// Free space where `p` is, in bytes ($QILIN_FREE_SPACE_MB in its place: the tests).
+// Free space where `p` is, in bytes ($QILIN_FREE_SPACE_MB in its place: the tests). A drive
+// that can't say (some network and FUSE file systems) is taken as having room: the unpack
+// itself then says if it hasn't, where "needs about 9 GB free" would be no help.
 std::uint64_t free_space(const fs::path& p) {
     // (A value that isn't a number is ignored, never thrown: std::stoull would end the launcher.)
     if (const std::string set = environment("QILIN_FREE_SPACE_MB"); !set.empty()) {
@@ -216,7 +218,7 @@ std::uint64_t free_space(const fs::path& p) {
     }
     std::error_code ec;
     const fs::space_info s = fs::space(p, ec);
-    return ec ? 0 : s.available;
+    return ec || s.available == static_cast<std::uintmax_t>(-1) ? UINT64_MAX : s.available;
 }
 
 // What unpacking `image` needs free, with room to spare: a WBFS, CISO or
@@ -417,7 +419,8 @@ std::expected<fs::path, std::string> extract_disc_image(const Kit& kit, const fs
         if (const auto content = read_file(log, 4 * 1024 * 1024)) (void)write_file(*discs / log.filename(), *content);
     if (*code != 0 || !nonempty_folder(staging)) {
         const std::string said = std::string(trim(tail(command.err, 3)));
-        return std::unexpected("Couldn't extract " + name + " (" + describe_exit(*code) + ")." + (said.empty() ? "" : " " + said) + " See " +
+        return std::unexpected("Couldn't extract " + name + " (" + (*code == 0 ? std::string("it gave no files") : describe_exit(*code)) + ")." +
+                               (said.empty() ? "" : " " + said) + " See " +
                                show(*discs / command.out.filename()) + ".");
     }
     if (!same_input(*info, *input_identity)) return std::unexpected("The disc image changed while it was being extracted. Choose it again.");

@@ -133,7 +133,13 @@ std::expected<void, std::string> swap_in(const fs::path& target, const fs::path&
                                        nullptr, nullptr) != 0
                         : MoveFileExW(incoming.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
     if (ok) return {};
-    return std::unexpected(system_message(GetLastError()));
+    const DWORD error = GetLastError();
+    // ReplaceFileW can fail halfway: ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, the old file already
+    // moved to the backup and the new one left where it was (an antivirus holding it). Put the
+    // old one back, so a failure leaves `target` as it was.
+    if (had && error == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 && !fs::exists(destination, ec))
+        MoveFileExW(backup.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    return std::unexpected(system_message(error));
 }
 
 std::string release_asset_suffix() { return "windows-x64.zip"; }
@@ -241,7 +247,12 @@ std::expected<void, std::string> http_get(const std::string& url, const std::vec
     if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size,
                              WINHTTP_NO_HEADER_INDEX))
         return std::unexpected(network_error(GetLastError()));
-    if (status == 403 || status == 429) return std::unexpected(std::string("GitHub is turning away too many requests just now: try again in an hour"));
+    if (status == 403 || status == 429) {
+        // GitHub's limit for addresses that ask too often; another server (Dolphin's) refusing is its own.
+        const bool github = host == L"github.com" || host.ends_with(L".github.com") || host.ends_with(L".githubusercontent.com");
+        if (github) return std::unexpected(std::string("GitHub is turning away too many requests just now: try again in an hour"));
+        return std::unexpected("the server turned the request away (" + std::to_string(status) + "): try again later");
+    }
     if (status == 404) return std::unexpected(std::string("the server has no such page or file (404)"));
     if (status >= 500 && status < 600) return std::unexpected("the server is having trouble (" + std::to_string(status) + "): try again later");
     if (status != 200) return std::unexpected("the server answered " + std::to_string(status));

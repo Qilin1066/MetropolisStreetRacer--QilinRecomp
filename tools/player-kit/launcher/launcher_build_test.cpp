@@ -324,6 +324,18 @@ void test_crash_report(Kit kit) {
         CHECK(read_file(packed_capture / hosted.filename()) == "host capture bytes");
         CHECK(!fs::exists(packed_capture / prefixed.filename()));
     }
+    // Two in the same second: the later tick, though its digits are fewer as text sorts them.
+    const fs::path later_tick = captures / "capture-20261224-050607-4242-1234567890-1.tar";
+    put(later_tick, "later tick bytes");
+    const auto ticked_report = save_crash_report(kit, 6);
+    CHECK(ticked_report && fs::is_regular_file(*ticked_report));
+    if (ticked_report) {
+        const fs::path packed_capture = kit.work / "extracted-ticked";
+        fs::create_directory(packed_capture);
+        CHECK(unpack(*ticked_report, packed_capture, kit.work / "unpack-ticked.log").has_value());
+        CHECK(read_file(packed_capture / later_tick.filename()) == "later tick bytes");
+        CHECK(!fs::exists(packed_capture / hosted.filename()));
+    }
 
     // Older launches can leave names reserved by their temporary folders.
     // Exhaust those names in the current seconds without creating any archives.
@@ -949,6 +961,14 @@ int main(int argc, char** argv) {
         put(kept, "wrong");
         const InputCheck changed = check_input(kit, kept);
         CHECK(!changed.ok && changed.code == 3 && changed.message.starts_with("This is Other Game (Europe)."));
+        // A sheet's answer is asked again when a track it names changes and the sheet doesn't.
+        const fs::path sheet = top / "kept sheet.cue";
+        put(top / "kept track.bin", "wrong");
+        put(sheet, "FILE \"kept track.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(3100));
+        CHECK(!check_input(kit, sheet).ok);
+        put(top / "kept track.bin", "right");
+        CHECK(check_input(kit, sheet).ok);
     }
 
     // A second kit: everything game.txt can say beyond the defaults.

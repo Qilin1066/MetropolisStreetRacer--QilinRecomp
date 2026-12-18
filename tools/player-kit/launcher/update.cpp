@@ -35,10 +35,12 @@ fs::path with_suffix(fs::path p, std::string_view suffix) {
 constexpr std::string_view kStagingInfix = ".qilin-update-";
 constexpr std::string_view kKeptFile = "KEPT.txt";
 
-// Startup cleanup and a new install may coincide within the launcher.
-std::mutex update_files;
+// Startup cleanup and a new install may coincide within the launcher. Never destroyed: the
+// cleanup's detached thread may still be retrying (for up to ten seconds) when the launcher
+// closes, and must not lock a mutex or read a set the program's exit has destroyed.
+std::mutex& update_files = *new std::mutex;
 // This launcher's own downloads in progress, which the cleanup leaves alone.
-std::set<fs::path> active_staging;
+std::set<fs::path>& active_staging = *new std::set<fs::path>;
 
 std::expected<fs::path, std::string> staging_folder(const Kit& kit) {
     static std::atomic<unsigned> serial{0};
@@ -114,7 +116,7 @@ void note_update(const Kit& kit, const Release& release, std::string_view what) 
 std::expected<void, std::string> check_download_version(const fs::path& folder, const Release& release) {
     const auto text = read_file(folder / "VERSION", 1024);
     if (!text) return std::unexpected("The download has no readable kit/VERSION: " + text.error() + ".");
-    const auto version = parse_version(*text);
+    const auto version = parse_version(trim(*text));  // as load_kits reads it (a tab or a space before it too)
     if (!version || *version != release.version)
         return std::unexpected("The download's kit version doesn't match release " + release.tag + ".");
     return {};

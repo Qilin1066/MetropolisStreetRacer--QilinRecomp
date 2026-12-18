@@ -274,7 +274,10 @@ std::expected<void, std::string> transfer(const std::string& url, const std::vec
     if (const fs::path curl = find_program("curl"); !curl.empty()) {
         c.exe = curl;
         c.args = {"--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
-                  "--connect-timeout", "15", "--retry", "2", "--user-agent", "QilinRecomp-launcher", "--output", to.string()};
+                  "--connect-timeout", "15", "--retry", "2",
+                  // A connection that stalls (Wi-Fi gone, a half-open proxy) ends after a minute with no
+                  // data, as wget's --timeout and WinHTTP's receive timeout do: curl itself waits forever.
+                  "--speed-limit", "1", "--speed-time", "60", "--user-agent", "QilinRecomp-launcher", "--output", to.string()};
         for (const std::string& h : headers) c.args.insert(c.args.end(), {"--header", h});
     } else if (const fs::path wget = find_program("wget"); !wget.empty()) {
         // wget's --https-only holds only for recursive downloads: it follows a redirect to
@@ -350,14 +353,23 @@ std::expected<void, std::string> transfer(const std::string& url, const std::vec
     const auto status = [&](std::string_view number) {
         return said.find("error: " + std::string(number)) != std::string::npos || said.find("ERROR " + std::string(number)) != std::string::npos;
     };
-    if (status("403") || status("429"))
-        return std::unexpected(std::string("GitHub is turning away too many requests just now: try again in an hour"));
+    if (status("403") || status("429")) {
+        // GitHub's limit for addresses that ask too often; another server (Dolphin's) refusing is its own.
+        const std::string_view host = std::string_view(url).substr(8, std::string_view(url).find_first_of("/:?#", 8) - 8);
+        if (host == "github.com" || host.ends_with(".github.com") || host.ends_with(".githubusercontent.com"))
+            return std::unexpected(std::string("GitHub is turning away too many requests just now: try again in an hour"));
+        return std::unexpected(std::string("the server turned the request away (") + (status("403") ? "403" : "429") + "): try again later");
+    }
     std::string lower_said = said;
     for (char& ch : lower_said)
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    // curl's "Could not resolve host", "Failed to connect", "Connection timed out"; wget's "unable to resolve".
-    if (lower_said.find("resolve") != std::string::npos || lower_said.find("connect") != std::string::npos)
-        return std::unexpected(std::string("can't reach the server (is this computer online?)"));
+    // curl's "Could not resolve host", "Failed to connect", "Connection timed out"; wget's "unable to resolve",
+    // "failed: Connection refused". Not every word "connect": curl's "SSL_connect" and "Connection reset by
+    // peer" are a secure connection or a server failing, not this computer being offline.
+    for (const char* offline : {"could not resolve", "couldn't resolve", "unable to resolve", "failed to connect", "connection timed out",
+                                "connection refused", "network is unreachable", "temporary failure in name resolution"})
+        if (lower_said.find(offline) != std::string::npos)
+            return std::unexpected(std::string("can't reach the server (is this computer online?)"));
     return std::unexpected(said.empty() ? describe_exit(code) : said);
 }
 

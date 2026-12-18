@@ -134,6 +134,11 @@ int main() {
             passed &= expect(rt::ld32(kReply + (i + 1) * 4) == fixed[i], "all-status reply preserves the fixed information");
         passed &= expect(dma_status == 0 && interrupt == 12, "all-status request completes the DMA and signals the interrupt");
     }
+    // The VMU's function definitions, as a real one gives them (and Flycast): clock, screen, storage.
+    send(0x01u, 1);
+    passed &= expect(rt::ld32(kReply + 4) == 0x0E000000u && rt::ld32(kReply + 8) == 0x403F7E7Eu &&
+                         rt::ld32(kReply + 12) == 0x00100500u && rt::ld32(kReply + 16) == 0x00410F00u,
+                     "VMU device info gives the clock's, screen's and storage's definitions in the bus's order");
     constexpr uint32_t clock = 0x08000000u;
     const uint32_t query_clock[] = {clock, 0};
     const uint32_t clock_reply = send(0x01u, 11, query_clock);
@@ -237,6 +242,21 @@ int main() {
     }
     passed &= expect(send(0x01u, 3) == 0x00010007u && send(0x01u, 13, other_done) == 0x000100FBu,
                      "VMU reset clears the previous completion");
+    {
+        // A block written in all four parts and then a reset before its completion: kept, as a
+        // real card writes each part as it comes (the game may have read it back already).
+        std::array<uint32_t, 34> whole{storage, 0x0B000000u};
+        for (uint32_t part = 0; part < 4; ++part) {
+            whole[1] = 0x0B000000u | part << 8;
+            whole[2] = 200 + part;
+            passed &= expect(send(0x01u, 12, whole) == 0x00010007u, "VMU accepts every part of a block left uncompleted");
+        }
+        const uint32_t read_whole[] = {storage, 0x0B000000u};
+        passed &= expect(send(0x01u, 3) == 0x00010007u && send(0x01u, 11, read_whole) == 0x82010008u &&
+                             rt::ld32(kReply + 12) == 200u && rt::ld32(kReply + 12 + 384) == 203u,
+                         "a reset keeps a block written in all its parts but not yet completed");
+        passed &= expect(dreamcast::finish_saves(), "drain the kept VMU block");
+    }
     passed &= expect(send(0x01u, 0x7Fu) == 0x000100FDu &&
                      send(0x01u, 0x7Fu, unknown_vmu_function) == 0x000100FDu,
                      "unknown VMU commands return the unknown command response");

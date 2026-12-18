@@ -564,7 +564,9 @@ void sync() {
 void key_execute() {
     for (unsigned n = 0; n < 64; ++n) {
         const bool kyonb = reg(n * 0x80u) & 0x4000u;
-        if (kyonb && !g_ch[n].on) key_on(n);
+        // A channel that played to its end is off for the chip (released), so a key on starts it
+        // again; before, only a key off first let it play once more.
+        if (kyonb && (!g_ch[n].on || g_ch[n].ended)) key_on(n);
         else if (!kyonb && g_ch[n].on) g_ch[n] = Channel{};
     }
 }
@@ -608,7 +610,14 @@ void cd_play(unsigned first, unsigned last, uint32_t repeats) {
         if (t.number == first) from = &t;
         if (t.number == last) to = &t;
     }
-    if (!from || !to || !from->audio || !to->audio || last < first || from->start >= to->end || repeats > 15)
+    // A track the image hasn't, or has as data: the dump, not the game (a .cue missing its
+    // audio tracks, or a converter that wrote them as data). Said so, with what to do.
+    for (const auto& [number, track] : {std::pair{first, from}, std::pair{last, to}})
+        if (!track || !track->audio)
+            rt::fatal("sound: the game plays CD audio track %u, which the disc image %s: make the image again from the whole disc "
+                      "(a .cue or .gdi with all its tracks beside it, or a .chd made from one)",
+                      number, track ? "has as a data track" : "hasn't");
+    if (last < first || from->start >= to->end || repeats > 15)
         rt::fatal("sound: CD play of tracks %u to %u, %u repeats", first, last, repeats);
     static const bool trace = std::getenv("QILIN_TRACE_SOUND") != nullptr;
     if (trace) std::fprintf(stderr, "sound: CD play of tracks %u to %u, %u repeats\n", first, last, repeats);
@@ -623,7 +632,13 @@ void cd_pause() {
 }
 void cd_resume() {
     sync();
-    if (g_cd.at == 0) rt::fatal("sound: CD audio resumed before any play");
+    // Resumed before any play (as a pause menu's close can at start): nothing to resume, as the
+    // drive does nothing then too. It stopped the game.
+    if (g_cd.at == 0) {
+        static bool said = false;
+        if (!std::exchange(said, true)) rt::log("sound: CD audio resumed before any play: nothing to resume");
+        return;
+    }
     if (g_cd.at < g_cd.end) g_cd.playing = true;
 }
 CdState cd_state() {
