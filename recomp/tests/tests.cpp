@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "bios.hpp"
 #include "bootfile.hpp"
 #include "cfg.hpp"
 #include "arm/decoder.hpp"
@@ -2778,6 +2779,107 @@ void test_ldtlb_hook() {
     rt::g_load_tlb = nullptr;
 }
 
+// The boot ROM's GD-ROM calls (shinobi/src/bios.cpp) on the synthetic disc: a stream through
+// calls 1, 6 and 7 with one DMA end a piece; a zero-byte piece and one past the end failing; a
+// stream ended by a new one still answered; a DMA read; the high-density area's table of
+// contents; and restart_bios forgetting every request.
+void test_gdrom_calls() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / (std::string("qilin_") + rt::app_name() + "_gdrom_calls");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    SyntheticDisc s;
+    write_file(dir / "disc (Track 1).bin", raw_track(nullptr, 0, 4));
+    write_file(dir / "disc (Track 2).bin", std::vector<uint8_t>(size_t(6) * 2352, 0x11));
+    write_file(dir / "disc (Track 3).bin", raw_track(s.at(45000), 45000, SyntheticDisc::kTrack3Sectors));
+    write_file(dir / "disc (Track 4).bin", std::vector<uint8_t>(size_t(SyntheticDisc::kTrack4Sectors) * 2352, 0x22));
+    write_file(dir / "disc (Track 5).bin", raw_track(s.at(45050), 45050, SyntheticDisc::kTrack5Sectors));
+    write_file(dir / "disc.cue", kCue);
+    auto image = GdRom::open(dir / "disc.cue");
+    CHECK(image.has_value());
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!image || !memory.ok()) return;
+    auto drive = shinobi::Drive::of_image(std::move(*image));
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    shinobi::install_bios(*drive);
+    static unsigned events = 0;
+    events = 0;
+    shinobi::set_bus_event([](rt::Context&, uint32_t event) {
+        if (event == 0xA40u) ++events;
+    });
+    constexpr uint32_t kParams = 0x8C100000u, kStatus = 0x8C100100u, kBuffer = 0x8C110000u;
+    const auto call = [](uint32_t n, uint32_t r4, uint32_t r5) {
+        rt::Context c;
+        c.r[4] = r4, c.r[5] = r5, c.r[6] = 0, c.r[7] = n;
+        rt::call_guest(c, rt::ld32(0x8C0000BCu));  // through the vector, as the game calls it
+        return c.r[0];
+    };
+    const auto stops = [&](uint32_t n, uint32_t r4, uint32_t r5) {
+        try {
+            call(n, r4, r5);
+        } catch (const rt::Stop&) {
+            return true;
+        }
+        return false;
+    };
+    constexpr uint32_t kFailed = 0xFFFFFFFFu;
+    // A stream of three sectors from 45000 (frame address + 150).
+    rt::st32(kParams, 45000 + 150), rt::st32(kParams + 4, 3);
+    const uint32_t id = call(0, 28, kParams);
+    CHECK(id != 0 && call(1, id, kStatus) == 3);  // opened, not yet asked about
+    rt::st32(kParams, kBuffer), rt::st32(kParams + 4, 4096);
+    CHECK(call(6, id, kParams) == 0 && events == 1);
+    CHECK(std::memcmp(rt::g_mem + kBuffer, s.at(45000), 4096) == 0);
+    CHECK(call(7, id, kStatus) == 0 && rt::ld32(kStatus) == 2048);
+    CHECK(call(1, id, kStatus) == 1 && rt::ld32(kStatus + 8) == 4096);  // in progress
+    rt::st32(kParams + 4, 0);
+    CHECK(call(6, id, kParams) == kFailed && events == 1);  // nothing asked for: no DMA end
+    rt::st32(kParams + 4, 4096);
+    CHECK(call(6, id, kParams) == kFailed && events == 1);  // more than is left
+    // A new stream ends this one; calls naming the old one are answered as for an ended stream.
+    rt::st32(kParams, 45003 + 150), rt::st32(kParams + 4, 1);
+    const uint32_t next = call(0, 28, kParams);
+    CHECK(next != id);
+    rt::st32(kParams, kBuffer), rt::st32(kParams + 4, 2048);
+    CHECK(call(6, id, kParams) == kFailed);
+    CHECK(call(7, id, kStatus) == 0 && rt::ld32(kStatus) == 0);
+    CHECK(call(1, id, kStatus) == 2 && rt::ld32(kStatus + 8) == 4096);
+    CHECK(call(6, next, kParams) == 0 && events == 2 && std::memcmp(rt::g_mem + kBuffer, s.at(45003), 2048) == 0);
+    CHECK(call(1, next, kStatus) == 2 && rt::ld32(kStatus + 8) == 2048);
+    // A DMA read: done as sent, its end raised, its bytes reported.
+    rt::st32(kParams, 45001 + 150), rt::st32(kParams + 4, 2), rt::st32(kParams + 8, kBuffer), rt::st32(kParams + 12, 0);
+    const uint32_t read = call(0, 17, kParams);
+    CHECK(events == 3 && std::memcmp(rt::g_mem + kBuffer, s.at(45001), 4096) == 0);
+    CHECK(call(1, read, kStatus) == 2 && rt::ld32(kStatus + 8) == 4096);
+    // The high-density area's table of contents: each track's control, adr 1 and frame address;
+    // the first and last tracks; the lead-out.
+    rt::st32(kParams, 1), rt::st32(kParams + 4, kBuffer);
+    call(0, 19, kParams);
+    using shinobi::DriveTrack;
+    const DriveTrack* first = nullptr;
+    const DriveTrack* last = nullptr;
+    const auto tracks = drive->tracks();
+    for (const DriveTrack& t : tracks) {
+        const uint32_t want = t.high_density ? (t.data ? 0x41000000u : 0x01000000u) | (t.start + 150) : 0xFFFFFFFFu;
+        CHECK(rt::ld32(kBuffer + 4 * (t.number - 1)) == want);
+        if (t.high_density && !first) first = &t;
+        if (t.high_density) last = &t;
+    }
+    CHECK(first && last && rt::ld32(kBuffer + 4 * 99) == (0x41000000u | first->number << 16));
+    CHECK(last && rt::ld32(kBuffer + 4 * 100) == (0x41000000u | last->number << 16));
+    CHECK(last && rt::ld32(kBuffer + 4 * 101) == (0x41000000u | (last->end() + 150)));
+    // A program start: no request, stream or DMA end carries over.
+    shinobi::restart_bios();
+    CHECK(stops(7, next, kStatus) && stops(1, read, kStatus));
+    shinobi::set_bus_event(nullptr);
+    rt::unmap_all();
+    rt::g_mem = saved;
+    drive.reset();
+    fs::remove_all(dir);
+}
+
 // What only this game's port has: <game>/src/game_tests.inc, which gives test_game.
 #include "game_tests.inc"
 
@@ -2797,6 +2899,7 @@ int main() {
     test_lifter_floating_point();
     test_gdrom();
     test_identify();
+    test_gdrom_calls();
     test_nonlocal_return();
     test_guest_threads();
     test_folder_drive();

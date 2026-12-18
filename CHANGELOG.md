@@ -25,6 +25,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Players' downloads: the Windows README can no longer be shipped cut off by a template mistake; RecompLauncher's saves and settings panels follow `MSR_SAVE_DIR` too (`--save-env`); release notes list every download whichever workflow creates the release, with a link to the changes; the Android APK's version is checked against CMakeLists.txt as the other downloads' are.
 - Android: a disc the check refuses shows what identify said ("This disc isn't a version this download knows...") instead of "Disc check failed (3)"; after a failed build or import, "Save troubleshooting log" saves the build log; a build that ends after the player left the screen no longer crashes the app; the folder picker's text says the disc needs a folder of its own (Android doesn't let an app open Download itself).
 - Docs: THIRD_PARTY.md lists what the Android APK carries; README and the Android workflow say what the emulator check runs (an x86_64 self-test build); the macOS README lists the iOS kit; docs/platforms.md's launcher version and runner; comments no longer call the project GPL-3.0 (LICENSE: all rights reserved).
+- A build made unchecked from another release's disc, started with a different image, says so and what to do, instead of "this build plays only the North American disc".
+- Tests: the boot ROM's GD-ROM calls are tested (a stream piece by piece, the zero-byte and over-long transfers, a stream ended by a new one, a DMA read, the high-density table of contents, a program start forgetting requests).
 - Tests: the folder drive's test folder is named for the program, so 18 Wheeler's tests running at the same time no longer remove it.
 
 ## [0.14.0] - 2026-12-17
