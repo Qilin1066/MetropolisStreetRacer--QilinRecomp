@@ -99,7 +99,9 @@ bool decode_adx(std::span<const uint8_t> adx, Pcm& out, std::string& why) {
     auto decoder = AdxDecoder::open(adx, why);
     if (!decoder) return false;
     Pcm decoded{decoder->rate(), std::vector<int16_t>(size_t{decoder->remaining()} * 2)};
-    decoded.left_right.resize(decoder->read(decoded.left_right) * 2);  // (an end marker can come first)
+    // A CRI end marker can leave part of the PCM buffer unwritten.
+    const auto written = static_cast<std::ptrdiff_t>(decoder->read(decoded.left_right) * 2);
+    decoded.left_right.erase(decoded.left_right.begin() + written, decoded.left_right.end());
     out = std::move(decoded);
     return true;
 }
