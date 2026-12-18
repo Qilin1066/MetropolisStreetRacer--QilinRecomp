@@ -28,7 +28,8 @@
       "Metropolis Street Racer.app"
     ],
     "args": [
-      "--recomplauncher-play"
+      "--recomplauncher-play",
+      "--save-env=MSR_SAVE_DIR"
     ]
   },
   "prepare": {
@@ -39,6 +40,7 @@
     ],
     "args": [
       "--recomplauncher-prepare",
+      "--save-env=MSR_SAVE_DIR",
       "--disc=game:{input:game}"
     ],
     "label": "Build the recomp from your game files",

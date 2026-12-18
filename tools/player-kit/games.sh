@@ -91,7 +91,7 @@ fill() {
 # The licences of what every download holds, by component, into <lic>
 # (LICENSES/, or the app's Contents/Resources/LICENSES):
 #   add_licences <lic> <build dir> <source root>
-# The project's own (GPL-3.0); SDL3, Dear ImGui, Vulkan-Headers and volk (the
+# The project's own (its LICENSE: all rights reserved); SDL3, Dear ImGui, Vulkan-Headers and volk (the
 # launcher's and the game's); AMD FidelityFX FSR 1 and SMAA (the picture; MIT,
 # as CMake fetched them); libchdr (the .chd reader) with what it bundles:
 # LZMA, miniz, dr_flac (their licence texts are in their sources) and zstd's
@@ -103,7 +103,7 @@ add_licences() {
     lic=$1; build=$2; src=$3
     mkdir -p "$lic/$PACKAGE" "$lic/SDL3" "$lic/Dear ImGui" "$lic/Vulkan-Headers" "$lic/volk" \
              "$lic/AMD FidelityFX FSR 1" "$lic/SMAA" "$lic/libchdr"
-    cp "$src/LICENSE" "$lic/$PACKAGE/LICENSE.txt"  # GPL-3.0
+    cp "$src/LICENSE" "$lic/$PACKAGE/LICENSE.txt"  # the project's LICENSE
     cp "$build/_deps/sdl3-src/LICENSE.txt" "$lic/SDL3/"
     imgui=$(sed -n 's/^FETCHCONTENT_SOURCE_DIR_IMGUI:PATH=//p' "$build/CMakeCache.txt")
     [ -n "$imgui" ] || imgui="$build/_deps/imgui-src"

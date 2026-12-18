@@ -21,6 +21,8 @@ public final class LauncherActivity extends Activity {
     private static final int IMPORT = 1, EXPORT_LOG = 2, IMPORT_FOLDER = 3;
     private Button play, choose, chooseFolder, log;
     private boolean copying;
+    // A build or import failed since the game last ran: its log (the build log) is the one to save.
+    private boolean buildFailed;
     private TextView status;
     // The imported disc: a folder holding a CHD, or a GDI or CUE sheet with its tracks.
     static File discFile(Context c) {
@@ -51,7 +53,8 @@ public final class LauncherActivity extends Activity {
         status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
         TextView instruction = new TextView(this);
         instruction.setText("Choose your own disc of Metropolis Street Racer: a CHD file, or a folder holding "
-            + "its GDI or CUE file and the track files. Then build the game on this device. The USA disc "
+            + "its GDI or CUE file and the track files (a folder of their own: Android doesn't let an app "
+            + "open Download itself). Then build the game on this device. The USA disc "
             + "is the one checked: another release is built unchecked and may stop early. "
             + "Connect a game controller to play.");
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
@@ -65,7 +68,7 @@ public final class LauncherActivity extends Activity {
         chooseFolder.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), IMPORT_FOLDER));
         play = new Button(this); play.setText("Play"); play.setAllCaps(false); view.addView(play);
         play.setOnClickListener(v -> {
-            if (DeviceBuild.ready(this)) startActivity(new Intent(this, GameActivity.class));
+            if (DeviceBuild.ready(this)) { buildFailed = false; startActivity(new Intent(this, GameActivity.class)); }
             else buildGame();
         });
         log = new Button(this); log.setText("Save troubleshooting log"); log.setAllCaps(false); view.addView(log);
@@ -100,6 +103,9 @@ public final class LauncherActivity extends Activity {
         }, "self-test").start();
     }
     private File logFile() {
+        // After a failed build or import, the build log says why (with a game built before, the
+        // game's own log was saved, which didn't).
+        if (buildFailed && DeviceBuild.log(this).isFile()) return DeviceBuild.log(this);
         File game = new File(getFilesDir(), "qilin/msr/msr.log");
         return !DeviceBuild.installed(this) || game.isFile() && DeviceBuild.ready(this)
             ? game : DeviceBuild.log(this);
@@ -126,6 +132,7 @@ public final class LauncherActivity extends Activity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     copying = false;
+                    buildFailed = true;
                     update();
                     message("Could not build the game", e.getMessage());
                 });
@@ -133,6 +140,9 @@ public final class LauncherActivity extends Activity {
         }, "device-build").start();
     }
     private void message(String title, String text) {
+        // A build or copy that ends after the player left the screen: no window to show it in
+        // (showing it there crashed the app).
+        if (isFinishing() || isDestroyed()) return;
         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -187,7 +197,14 @@ public final class LauncherActivity extends Activity {
                 }
                 runOnUiThread(() -> { copying = false; update(); });
             } catch (Exception e) {
-                runOnUiThread(() -> { copying = false; update(); message("Could not complete the copy", e.toString()); });
+                String title = request == EXPORT_LOG ? "Could not save the log" : "Could not use this disc";
+                String text = e.getMessage() != null ? e.getMessage() : e.toString();
+                runOnUiThread(() -> {
+                    copying = false;
+                    if (request != EXPORT_LOG) buildFailed = true;
+                    update();
+                    message(title, text + (request == EXPORT_LOG ? "" : "\n\n\"Save troubleshooting log\" saves the details."));
+                });
             }
         }, "disc-copy").start();
     }

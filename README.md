@@ -82,7 +82,7 @@ Each release also has `MetropolisStreetRacer--QilinRecomp-X.Y.Z-android.apk`, fo
 2. Open **Metropolis Street Racer** and choose your disc: **Choose game (CHD file)** for a `.chd`, or **Choose a GDI or CUE folder** for a folder holding the `.gdi` or `.cue` and its track files. It's copied into the app.
 3. Tap **Build game**: the app recompiles and compiles the game on the device (it takes a while), then **Play**. Connect a game controller to play.
 
-The APK is built by `.github/workflows/android-apk.yml` (`tools/player-kit/build-android-apk.sh`, the app in `tools/player-kit/android/`), which also runs the app's on-device toolchain in an Android emulator before each release.
+The APK is built by `.github/workflows/android-apk.yml` (`tools/player-kit/build-android-apk.sh`, the app in `tools/player-kit/android/`), which also runs the app's on-device toolchain check in an x86_64 Android emulator before each release (a self-test build of the app for that emulator, with x86_64 tools: the ARM64 APK's own compiler isn't run there).
 
 ### Building it yourself
 

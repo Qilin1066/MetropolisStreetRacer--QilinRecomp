@@ -5,7 +5,9 @@
 #   android-selftest.sh <the -android-selftest.apk>
 set -euo pipefail
 adb install -r "$1"
-pkg=$(adb shell pm list packages | tr -d '\r' | sed -n 's/^package://p' | grep '\.device$' | head -1)
+# (No .device package: said, rather than ending here without a word under pipefail.)
+pkg=$(adb shell pm list packages | tr -d '\r' | sed -n 's/^package://p' | { grep '\.device$' || true; } | head -1)
+[ -n "$pkg" ] || { echo "android-selftest.sh: no .device package is installed after installing $1" >&2; exit 1; }
 activity=$(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$pkg" | tr -d '\r' | tail -1)
 echo "Self-test of $pkg ($activity)"
 adb logcat -c || true

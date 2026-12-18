@@ -94,7 +94,7 @@ The same menu as the other recomps, found on 2026-11-22. Its model is Punch-Out'
 The menu arrives with the playable build (step 5), as in the sister projects. The enhancements behind it are steps 6 to 8.
 
 ### The Dreamcast layer from Toy Commander
-Toy Commander--QilinRecomp (same owner, also GPL-3.0) already has what a Dreamcast port needs under the game, with no guest addresses in it:
+Toy Commander--QilinRecomp (same owner) already has what a Dreamcast port needs under the game, with no guest addresses in it:
 - `dreamcast/src/`:
   - hardware: the PowerVR2 and tile accelerator, the timer unit, guest time, interrupts, sound RAM and the sound chip, the Maple bus (controller, memory card, Jump Pack), flash memory;
   - the Vulkan renderer;

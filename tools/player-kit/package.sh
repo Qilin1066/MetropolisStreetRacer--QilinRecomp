@@ -46,13 +46,16 @@ cp "$manifest" "$pkg/recomplauncher.json"
 # What the launcher needs to know about the game (games.sh), and the
 # compiler: the bundled llvm-mingw.
 GAME_TXT_CRLF=1 write_game_txt "$pkg/kit/game.txt" "$EXE" "toolchain/bin/x86_64-w64-mingw32-clang++.exe"
-fill "$here/README.txt.in" | sed 's/$/\r/' > "$pkg/README.txt"
+# (Filled first, then given Windows line ends: in one pipeline, fill's failure on a template
+# mistake was lost behind sed's success, and a cut-off README.txt shipped.)
+fill "$here/README.txt.in" > "$stage/README.lf"
+sed 's/$/\r/' "$stage/README.lf" > "$pkg/README.txt"
 printf '%s\n' "$version" > "$pkg/kit/VERSION"
 
 # Every licence of what's included, by component (games.sh), and llvm-mingw's.
 lic="$pkg/LICENSES"
 add_licences "$lic" "$build" "$root"
-sed 's/$/\r/' "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"  # GPL-3.0, with Windows line ends
+sed 's/$/\r/' "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"  # the project's LICENSE, with Windows line ends
 mkdir -p "$lic/llvm-mingw"
 mv "$pkg/kit/toolchain/licenses/"* "$lic/llvm-mingw/"
 rmdir "$pkg/kit/toolchain/licenses"
