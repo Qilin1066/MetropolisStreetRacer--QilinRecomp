@@ -89,6 +89,8 @@ std::expected<void, std::string> measure(GdTrack& t, std::optional<uint64_t> end
     const uint64_t limit = end.value_or(bytes);
     if (limit > bytes || limit < t.file_offset) return fail(name + ": shorter than the track's extent in it");
     const uint64_t size = limit - t.file_offset;
+    // (An empty file is a failed copy or download, not a size to correct.)
+    if (bytes == 0) return fail(name + ": empty (0 bytes): copy or download it again");
     if (size == 0 || size % t.sector_size)
         return fail(name + ": its size isn't a whole number of " + std::to_string(t.sector_size) +
                     "-byte sectors");

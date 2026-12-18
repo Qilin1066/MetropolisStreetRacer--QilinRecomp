@@ -167,6 +167,8 @@ std::string percent(uint64_t part, uint64_t whole, int decimals);
 
 // Which of PR, SZ and FR an instruction's meaning depends on (kFpPr | kFpSz | kFpFr).
 uint8_t fp_needs(const sh4::Insn& in);
+// The value PR must have for an instruction defined in one precision only: 0, 1, or -1 for either.
+int fp_required_pr(sh4::Op op);
 
 class Cfg {
 public:

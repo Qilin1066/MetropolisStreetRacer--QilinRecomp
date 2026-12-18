@@ -65,7 +65,12 @@ State meet(const State& a, const State& b) {
 constexpr unsigned kFpscrShift = 19;
 
 
-// The value PR must have for an instruction defined in one precision only: 0, 1, or -1 for either.
+constexpr uint32_t kMaxPadding = 32;  // hand-written library routines are aligned to 32 bytes with nops
+
+bool is_padding_word(uint16_t w) { return w == 0x0000 || w == 0x0009; }
+
+}  // namespace
+
 int fp_required_pr(Op op) {
     switch (op) {
     case Op::fmac: case Op::fipr: case Op::ftrv: case Op::fsca: case Op::fsrra: case Op::fldi0: case Op::fldi1: return 0;
@@ -73,12 +78,6 @@ int fp_required_pr(Op op) {
     default: return -1;
     }
 }
-
-constexpr uint32_t kMaxPadding = 32;  // hand-written library routines are aligned to 32 bytes with nops
-
-bool is_padding_word(uint16_t w) { return w == 0x0000 || w == 0x0009; }
-
-}  // namespace
 
 // Which mode bits an instruction's meaning depends on.
 uint8_t fp_needs(const sh4::Insn& in) {

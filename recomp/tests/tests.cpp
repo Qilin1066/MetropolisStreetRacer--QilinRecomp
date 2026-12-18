@@ -1415,6 +1415,15 @@ void test_lifter_floating_point() {
     CHECK(unknown.code.contains("switch (c.fpscr >> 19 & 5u) { case 0u: { c.fr[0][2] = rt::fadd(c.fr[0][2], c.fr[0][1]); } break; "));
     CHECK(unknown.code.contains("case 5u: { "));  // double precision, bank 1
     CHECK(unknown.dynamic && !unknown.keeps_mode);
+    // Defined in one precision only: the other's case stops, not the single-precision code run
+    // for PR = 1. lds r4,fpscr ; fmac fr0,fr1,fr2 ; fcnvsd fpul,dr2 ; rts ; nop
+    // mov r4,r4 ; rts ; nop: nothing, not a self-assignment (Clang's -Wself-assign under -Werror).
+    const LiftResult self_move = lift({0x6443, 0x000B, 0x0009});
+    CHECK(self_move.ok && self_move.code.contains("; /* mov of a register to itself */") && !self_move.code.contains("r4 = r4;"));
+    const LiftResult one_precision = lift({0x446A, 0xF21E, 0xF2AD, 0x000B, 0x0009});
+    CHECK(one_precision.ok && one_precision.dynamic);
+    CHECK(one_precision.code.contains("case 0u: { c.fr[0][2] = rt::fmac(c.fr[0][0], c.fr[0][1], c.fr[0][2]); } break; case 1u: { rt::fp_mode_stop("));
+    CHECK(one_precision.code.contains("case 0u: { rt::fp_mode_stop(") && one_precision.code.contains("rt::fcnvsd(c.fpul)"));
     // Returning in another mode is no longer a refusal: fschg ; rts ; nop is lifted as it is, and
     // marked for indirect callers to check.
     const LiftResult leak = lift({0xF3FD, 0x000B, 0x0009});
@@ -1852,6 +1861,10 @@ void test_gdrom() {
         t1.pop_back();
         write_file(dir / "disc (Track 1).bin", t1);
         CHECK(!GdRom::open(dir / "disc.cue").has_value());
+        // An empty one (a failed copy): said so, not "isn't a whole number of sectors".
+        write_file(dir / "disc (Track 1).bin", std::vector<uint8_t>{});
+        const auto empty = GdRom::open(dir / "disc.cue");
+        CHECK(!empty.has_value() && empty.error().contains("empty (0 bytes)"));
         write_file(dir / "disc (Track 1).bin", raw_track(nullptr, 0, 4));
     }
     // A raw sector whose header says it belongs elsewhere: the layout is wrong, so stop.
@@ -2025,6 +2038,12 @@ void test_identify() {
     const SupportedDisc by_product[] = {{"Fixture (USA)", "T-00000", "V1.000", "1ST_READ.BIN", zero, "ANOTHER GAME", ""}};
     const Identity by_number = identify(cue, "Fixture (USA)", by_product);
     CHECK(by_number.code == 0 && !by_number.checked && by_number.message.contains("please report it, with the game's message"));
+    // The known build's own release (product number and version) with another program: a damaged
+    // or modified dump, said so, still built unchecked.
+    const SupportedDisc same_release[] = {{"Fixture (USA)", "T-00000", "V1.002", "1ST_READ.BIN", zero, "ANOTHER GAME", ""}};
+    const Identity modified = identify(cue, "Fixture (USA)", same_release);
+    CHECK(modified.code == 0 && !modified.checked && modified.message.contains("the release this port is made for") &&
+          modified.message.contains("damaged or modified") && modified.message.contains(sha) && modified.message.contains(zero));
     // Wanted is another game: what this one is, exit 3.
     const SupportedDisc two_games[] = {{"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", zero, "", ""}, by_title[0]};
     const Identity elsewise = identify(cue, "Other Game (Europe)", two_games);
@@ -2045,6 +2064,10 @@ void test_identify() {
     CHECK(to_json(quoted) == "{\"ok\": true, \"title\": \"Fixture (World)\", \"id\": \"T-00000\", \"version\": \"1.002\", "
                              "\"message\": \"a \\\"quote\\\"\\\\ and\\na line\", \"checked\": true}\n");
     CHECK(to_json(Identity{}).starts_with("{\"ok\": false, "));
+    // Text that isn't UTF-8 (a Latin-1 name, a truncated sequence, a surrogate) as U+FFFD; UTF-8 kept.
+    Identity latin = right;
+    latin.message = "Acc\xE8s \xC3\xA9 \xED\xA0\x80 \xE4\xBF";
+    CHECK(to_json(latin).contains("\"message\": \"Acc\xEF\xBF\xBDs \xC3\xA9 \xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD \xEF\xBF\xBD\xEF\xBF\xBD\""));
 
     // Unreadable: the program's sectors say they are elsewhere; a missing
     // track; a missing file; a folder; a file that isn't a disc image (with a
@@ -2369,6 +2392,20 @@ void test_arm_lifter_jumps() {
         if (empty_lifter.functions().contains(0x00))
             CHECK(empty_lifter.emit(empty_lifter.functions().at(0x00)).contains("rt::stop(rt::Stop::Undefined, 0x00000000u, 0xe8900000u);  // an empty register list"));
     }
+    // str r0,[r0],#4 stores r0 as it was before the write-back; ldr pc,[r1] jumps to a word address.
+    {
+        qilin::arm::Image stores;
+        for (const uint32_t w : {0xE4800004u, 0xE591F000u})
+            for (int k = 0; k < 4; ++k) stores.bytes.push_back(static_cast<uint8_t>(w >> (8 * k)));
+        qilin::arm::ArmLifter stores_lifter(stores);
+        stores_lifter.run();
+        CHECK(stores_lifter.functions().contains(0x00));
+        if (stores_lifter.functions().contains(0x00)) {
+            const std::string stored = stores_lifter.emit(stores_lifter.functions().at(0x00));
+            CHECK(stored.contains("const uint32_t v = c.r[0]; c.r[0] = base + off; rt::str(a, v);"));
+            CHECK(stored.contains("rt::ldr(a) & ~3u"));
+        }
+    }
 }
 
 // The font served in place of the boot ROM's: the scaling, and the layout the game's library reads.
@@ -2405,7 +2442,9 @@ void test_romfont() {
 
 void test_folder_drive() {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "qilin_folder_drive_test";
+    // Named for the program, as the other tests' folders are: under one fixed name, 18 Wheeler's
+    // tests (the same file) run at the same time removed this one's folder under it.
+    const fs::path dir = fs::temp_directory_path() / (std::string("qilin_") + rt::app_name() + "_folder_drive_test");
     fs::remove_all(dir);
     fs::create_directories(dir / "sub");
     const auto write = [](const fs::path& p, const std::string& text) { std::ofstream(p, std::ios::binary) << text; };
@@ -2525,7 +2564,7 @@ void test_folder_drive() {
     CHECK(drive && drive->read(45000, s) && s[0] == 'i');
     drive.reset();
     fs::remove(dir / "DISC.JSON");
-    const fs::path outer = dir.parent_path() / "qilin_folder_drive_test_outer";
+    const fs::path outer = dir.parent_path() / (std::string("qilin_") + rt::app_name() + "_folder_drive_test_outer");
     fs::remove_all(outer);
     fs::create_directories(outer);
     fs::rename(dir, outer / "disc");

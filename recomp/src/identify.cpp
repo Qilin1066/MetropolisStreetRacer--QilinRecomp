@@ -108,10 +108,39 @@ Identity answer(int code, std::string message) {
     return i;
 }
 
+// The length of the well-formed UTF-8 sequence at s[i], or 0 (RFC 3629: no overlong forms, no
+// surrogates, nothing past U+10FFFF).
+size_t utf8_length(std::string_view s, size_t i) {
+    const auto b = [&](size_t k) { return static_cast<unsigned char>(s[k]); };
+    const unsigned char c = b(i);
+    size_t n = 0;
+    unsigned char lo = 0x80, hi = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) n = 2;
+    else if (c >= 0xE0 && c <= 0xEF) n = 3, lo = c == 0xE0 ? 0xA0 : 0x80, hi = c == 0xED ? 0x9F : 0xBF;
+    else if (c >= 0xF0 && c <= 0xF4) n = 4, lo = c == 0xF0 ? 0x90 : 0x80, hi = c == 0xF4 ? 0x8F : 0xBF;
+    else return 0;
+    if (i + n > s.size() || b(i + 1) < lo || b(i + 1) > hi) return 0;
+    for (size_t k = 2; k < n; ++k)
+        if (b(i + k) < 0x80 || b(i + k) > 0xBF) return 0;
+    return n;
+}
+
 std::string json_string(std::string_view s) {
     std::string out = "\"";
-    for (const char c : s) {
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
         const auto u = static_cast<unsigned char>(c);
+        if (u >= 0x80) {
+            // UTF-8 as it is; anything else (a Latin-1 file name on Linux, a system message in the
+            // code page) as U+FFFD, which made the whole answer JSON a strict reader refuses.
+            if (const size_t n = utf8_length(s, i)) {
+                out.append(s.substr(i, n));
+                i += n - 1;
+            } else {
+                out += "\xEF\xBF\xBD";
+            }
+            continue;
+        }
         if (c == '"' || c == '\\') {
             out += '\\';
             out += c;
@@ -127,7 +156,7 @@ std::string json_string(std::string_view s) {
             out += kHex[u >> 4];
             out += kHex[u & 15];
         } else {
-            out += c;  // UTF-8 as it is
+            out += c;
         }
     }
     return out + "\"";
@@ -224,6 +253,22 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
                 i.code = 3;
                 i.ok = false;
                 i.message = "This is " + name + release + ", a release this port hasn't been checked with." + for_text;
+                return i;
+            }
+            // The very release a known build is (its product number and version), with another
+            // program: not a release of its own but a damaged dump or a modified file. Said first, so
+            // the player checks the dump instead of taking it for a region the port doesn't know.
+            const auto trimmed = [](std::string_view p) {
+                while (!p.empty() && p.front() == ' ') p.remove_prefix(1);
+                while (!p.empty() && p.back() == ' ') p.remove_suffix(1);
+                return p;
+            };
+            if (trimmed(ip->product_number) == trimmed(game->product) && plain_version(ip->version) == plain_version(game->version)) {
+                i.message = "This is " + name + release + ", the release this port is made for, but its " + std::string(game->program) +
+                            " isn't the known file (its SHA-256 is " + *program_sha + ", not " + std::string(game->sha256) +
+                            "): the image is damaged or modified. Check the dump (a Redump-style dump's hashes are listed by "
+                            "Redump) or make it again. It is built unchecked as it is, plays only as far as the recompiler's own "
+                            "analysis reaches, and may stop early.";
                 return i;
             }
             i.message = "This is " + name + release + " (" + std::string(game->program) +

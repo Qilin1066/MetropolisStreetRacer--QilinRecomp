@@ -368,14 +368,21 @@ std::string ArmLifter::emit(const ArmFunction& f) const {
             const char* sign = in.up ? "+" : "-";
             body = std::format("bool carry; (void)carry; const uint32_t base = {}, off = {}; const uint32_t a = {}; rt::g_pc = {}; ",
                                reg(in.rn, pc), off, in.pre ? std::format("base {} off", sign) : "base", hex(pc));
-            if ((!in.pre || in.writeback) && in.rn != 15) body += std::format("c.r[{}] = base {} off; ", in.rn, sign);
             const bool load = in.op == Op::ldr || in.op == Op::ldrb;
+            const bool written_back = (!in.pre || in.writeback) && in.rn != 15;
+            // A store of the base register itself stores it as it was before the write-back
+            // (`str r0, [r0], #4` stores r0, as the ARM7 does), so the value is taken first.
+            if (!load && written_back && in.rd == in.rn) body += std::format("const uint32_t v = {}; ", reg(in.rd, pc, 12));
+            if (written_back) body += std::format("c.r[{}] = base {} off; ", in.rn, sign);
             if (load) {
                 const std::string v = std::format("{}(a)", in.op == Op::ldr ? "rt::ldr" : "rt::ldrb");
-                if (in.rd == 15) body += pc_write(pc, v);
+                // (A word loaded into the pc is a word address: bits 1:0 are ignored, as the
+                // data-processing and ldm writes to it already mask them.)
+                if (in.rd == 15) body += pc_write(pc, in.op == Op::ldr ? v + " & ~3u" : v);
                 else body += std::format("c.r[{}] = {};", in.rd, v);
             } else {
-                body += std::format("{}(a, {});", in.op == Op::str ? "rt::str" : "rt::strb", reg(in.rd, pc, 12));
+                body += std::format("{}(a, {});", in.op == Op::str ? "rt::str" : "rt::strb",
+                                    written_back && in.rd == in.rn ? std::string("v") : reg(in.rd, pc, 12));
             }
             break;
         }

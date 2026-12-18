@@ -58,8 +58,10 @@ std::string to_json(const GdRom& disc, const IpBin& ip, std::span<const GdFile> 
         const GdFile& f = files[i];
         bytes += f.size;
         unsigned track = 0;
-        for (const GdTrack& t : disc.tracks)
-            if (f.sector >= t.start && f.sector < t.end()) track = t.number;
+        // (An empty file has no sectors: its extent, often 0, said track 1, the warning track.)
+        if (f.size)
+            for (const GdTrack& t : disc.tracks)
+                if (f.sector >= t.start && f.sector < t.end()) track = t.number;
         j += std::format("    {{\"path\": {}, \"sector\": {}, \"size\": {}, \"track\": {}}}{}\n", json_string(f.path),
                          f.sector, f.size, track, i + 1 < files.size() ? "," : "");
     }

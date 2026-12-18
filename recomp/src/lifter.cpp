@@ -252,6 +252,13 @@ private:
         std::map<uint8_t, std::string> cases;
         for (uint8_t m = 0; m <= kFpAll; ++m) {
             if (m & ~need) continue;
+            // An instruction the SH-4 defines in one precision only (fmac, fipr, ftrv, fsca, fsrra,
+            // fldi0/1 single; fcnvsd/fcnvds double) has no meaning in the other: it stops there,
+            // rather than running the single-precision code for PR = 1 without a word.
+            if (const int pr = fp_required_pr(in.op); pr >= 0 && (need & kFpPr) && ((m & kFpPr) != 0) != (pr == 1)) {
+                cases[m] = std::format("rt::fp_mode_stop({}, c.fpscr);", hex(pc));
+                continue;
+            }
             forced_ = m;
             try {
                 cases[m] = statement(in, pc);
@@ -304,7 +311,8 @@ private:
         case Op::nop: return ";";
         case Op::ldtlb: return std::format("rt::ldtlb(c, {});", hex(pc));
         // ---- moves ----
-        case Op::mov: return std::format("{} = {};", rn, rm);
+        // (mov rN,rN, data decoded as code mostly, does nothing: `r4 = r4;` is Clang's -Wself-assign.)
+        case Op::mov: return rn == rm ? std::string("; /* mov of a register to itself */") : std::format("{} = {};", rn, rm);
         case Op::mov_imm: return std::format("{} = {};", rn, simm);
         case Op::mov_w_pc: case Op::mov_l_pc: {
             const std::string value = literal(in.op == Op::mov_w_pc ? 2 : 4);

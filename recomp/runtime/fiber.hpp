@@ -23,7 +23,11 @@ public:
 
     // A new fiber that will run entry(arg) when first switched to. Entry must
     // not return: switch away for good instead (it stops the process if it does).
-    Fiber(Entry entry, void* arg, size_t stack_size = 1u << 20);
+    // 8 MB of stack, as the game's main thread has (the programs link with an
+    // 8 MB stack: guest recursion runs on the host's): with 1 MB, a guest task
+    // whose calls went deep hit the guard page on Linux and macOS (a crash with
+    // no report) where Windows went on. Reserved, and used as it is touched.
+    Fiber(Entry entry, void* arg, size_t stack_size = 8u << 20);
     ~Fiber();
     Fiber(const Fiber&) = delete;
     Fiber& operator=(const Fiber&) = delete;
