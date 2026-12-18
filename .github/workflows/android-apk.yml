@@ -71,6 +71,10 @@ jobs:
           # gives (an APK named for another version than the game inside it said nothing).
           version="$(sh tools/player-kit/game-info.sh version msr)"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Check the launcher's Java
+        # Every Java file against the Android platform with warnings as errors, and the
+        # launcher's plain-Java test (gradle's own compile lets warnings by).
+        run: sh tools/player-kit/android/check-java.sh
       - name: Release key
         env:
           KEYSTORE_BASE64: ${{ secrets.QILIN_ANDROID_KEYSTORE }}
