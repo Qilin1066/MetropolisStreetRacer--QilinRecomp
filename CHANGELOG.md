@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-18
+
+- Fix the GCC 14 build by trimming the intro's decoded audio buffer at the ADX end marker.
+
 ## [0.14.2] - 2026-12-18
 
 - `msr --version` and `msr --help` answer (exit 0) instead of opening the log, which moved the last run's to `msr.old.log`, and stopping on a file named `--version`.
