@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-18
+
 - Windows players can opt in to RetroAchievements Casual mode from the RetroAchievements tab in F1 settings. Sign in there to load achievements for the disc and record unlocks during that session.
 
 ## [0.14.0] - 2026-12-17
