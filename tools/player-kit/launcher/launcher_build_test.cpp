@@ -28,6 +28,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -1729,6 +1730,51 @@ int main(int argc, char** argv) {
         const Prepared no_room = prepare_input(ik, short_image);
         set_env("QILIN_FREE_SPACE_MB", nullptr);
         CHECK(!no_room.ok && no_room.message.starts_with("Unpacking short.iso needs about 0.3 GB free on "));
+        // Stop: DolphinTool (the stub, taking a minute) is ended at once, and its stage goes.
+        // A stage a crashed launcher left a day ago goes at the next unpacking; a fresh one stays.
+        {
+            const fs::path stale = ik.discs() / ".extract-stale", fresh = ik.discs() / ".extract-fresh";
+            fs::create_directories(stale / "output", ec);
+            fs::create_directories(fresh, ec);
+            fs::last_write_time(stale, fs::file_time_type::clock::now() - std::chrono::hours(48), ec);
+            const fs::path slow_image = top / "slow.wbfs";
+            put(slow_image, "wiiimage slow");
+            std::atomic<bool> stop{false};
+            const auto began = std::chrono::steady_clock::now();
+            auto stopper = std::async(std::launch::async, [&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(700));
+                stop = true;
+            });
+            const Prepared stopped = prepare_input(ik, slow_image, std::nullopt, false, &stop);
+            stopper.get();
+            const auto took = std::chrono::steady_clock::now() - began;
+            CHECK(!stopped.ok && stopped.input.empty() && stopped.message == kPreparationStopped);
+            CHECK(took < std::chrono::seconds(20));
+            CHECK(!fs::exists(stale, ec) && fs::exists(fresh, ec));
+            std::size_t stages = 0;
+            for (const auto& entry : fs::directory_iterator(ik.discs(), ec))
+                if (show(entry.path().filename()).starts_with(".extract-")) ++stages;
+            CHECK(stages == 1);  // only the fresh one
+            fs::remove_all(fresh, ec);
+            // Stopped before it starts: nothing runs.
+            const Prepared at_once = prepare_input(ik, slow_image, std::nullopt, false, &stop);
+            CHECK(!at_once.ok && at_once.message == kPreparationStopped);
+        }
+        // An update unpacked in a folder whose name the ANSI code page can't
+        // hold (Windows' tar.exe takes only that): it is run beside the archive.
+        {
+            const fs::path unicode_folder = top / fs::path(u8"\u0414\u043c\u0438\u0442\u0440\u0438\u0439 \u6771\u4eac");
+            fs::create_directories(unicode_folder / "in", ec);
+            fs::create_directories(unicode_folder / "out", ec);
+            put(unicode_folder / "in" / "hello.txt", "packed");
+            const fs::path update_archive = unicode_folder / "update.tar.gz";
+            const auto packed = pack_staged(update_archive, unicode_folder / "in");
+            if (!packed) std::printf("pack_staged: %s\n", packed.error().c_str());
+            const auto unpacked_update = unpack(update_archive, unicode_folder / "out", unicode_folder / "unpack.log");
+            if (!unpacked_update) std::printf("unpack: %s\n", unpacked_update.error().c_str());
+            CHECK(packed && unpacked_update && read_file(unicode_folder / "out" / "hello.txt") == "packed");
+            fs::remove_all(unicode_folder, ec);
+        }
         // A folder, or a kit without images: the path as it is.
         CHECK(prepare_input(ik, top).input == top && prepare_input(kit, image).input == image);
         CHECK(fs::exists(changed.input, ec));

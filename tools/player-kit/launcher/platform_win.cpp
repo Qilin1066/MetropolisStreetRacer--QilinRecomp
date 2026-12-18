@@ -315,7 +315,12 @@ std::expected<void, std::string> unpack(const fs::path& archive, const fs::path&
     const fs::path tar = system_tool(L"tar.exe");
     std::error_code ec;
     if (!fs::is_regular_file(tar, ec)) return std::unexpected(std::string("this Windows has no tar.exe to unpack it (Windows 10 1803 or later has it)"));
-    const auto code = run(tool(tar, {"-xf", show(archive), "-C", show(into)}, into, log), cancel);
+    // tar.exe takes its arguments in the ANSI code page: a path with other
+    // characters (a Cyrillic or Japanese user name) can't be opened. So it
+    // runs in `into` (its working folder is given as UTF-16) with the archive
+    // relative to it, which beside it is only its own (ASCII) name.
+    const fs::path relative = archive.lexically_relative(into);
+    const auto code = run(tool(tar, {"-xf", show(relative.empty() ? archive : relative), "-C", "."}, into, log), cancel);
     if (!code) return std::unexpected(code.error());
     if (*code != 0) return std::unexpected(describe_exit(*code));
     return {};

@@ -397,9 +397,13 @@ std::expected<void, std::string> unpack(const fs::path& archive, const fs::path&
     fs::create_directories(into, ec);
     if (name.ends_with(".dmg")) {
 #if defined(__APPLE__)
-        // Mounted read-only and out of sight, its contents copied, unmounted.
-        const fs::path mount = into.parent_path() / "mounted";
-        fs::create_directories(mount, ec);
+        // Mounted read-only and out of sight, its contents copied, unmounted. Its
+        // mount point is made for it alone (mkdtemp), mounted-XXXXXX beside
+        // `into`: never a folder already there, or a volume an earlier try left
+        // mounted (update.cpp keeps a staging folder holding one).
+        std::string pattern = (into.parent_path() / "mounted-XXXXXX").string();
+        if (!mkdtemp(pattern.data())) return std::unexpected("can't make a mount point for the disk image (" + std::string(std::strerror(errno)) + ")");
+        const fs::path mount = pattern;
         auto attached = run(tool("/usr/bin/hdiutil", {"attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount.string(), archive.string()},
                                  into, log));
         if (!attached || *attached != 0) {
@@ -423,8 +427,10 @@ std::expected<void, std::string> unpack(const fs::path& archive, const fs::path&
         }
         if (ec) result = std::unexpected("the disk image can't be read (" + ec.message() + ")");
         else if (result && apps == 0) result = std::unexpected(std::string("the disk image holds no app"));
+        // Not a build tool: a Stop (stop_build_tools) must not cut the detach short.
         Command detach = tool("/usr/bin/hdiutil", {"detach", mount.string(), "-force"}, into, log);
         detach.append = true;
+        detach.build_tool = false;
         const auto detached = run(detach);
         if (!detached || *detached != 0)
             return std::unexpected("the disk image can't be detached (" + (detached ? describe_exit(*detached) : detached.error()) + ")");

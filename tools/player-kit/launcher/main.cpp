@@ -423,8 +423,21 @@ public:
         for (const Game& g : games_) kits.push_back(g.kit);
         // The remembered discs, and whether each game is built from this kit.
         run_task([this, kits] {
-            // What older downloads unpacked over this one left behind.
-            (void)tidy_folder(kits);
+            // What older downloads unpacked over this one left behind. What
+            // couldn't go (a file in use) is tried again next start, and said in
+            // the data folder's tidy.log meanwhile; gone, so is that.
+            {
+                const Tidied tidied = tidy_folder(kits);
+                const fs::path log = kits.front().shared_user() / "tidy.log";
+                if (tidied.problems.empty()) {
+                    std::error_code ec;
+                    fs::remove(log, ec);
+                } else {
+                    std::string text = "What the launcher couldn't tidy away at its start (it tries again at the next):\n";
+                    for (const std::string& problem : tidied.problems) text += problem + "\n";
+                    (void)write_file(log, text);
+                }
+            }
             struct Found {
                 bool shortcut = false, ready = false;
                 std::optional<fs::path> disc;
@@ -620,6 +633,7 @@ private:
     std::optional<std::pair<fs::path, int>> chosen_;
     std::atomic<bool> busy_{false};
     std::atomic<bool> cancel_{false};
+    std::atomic<bool> preparing_{false};  // a chosen disc being hashed or unpacked: Stop (cancel_) is offered
     std::thread worker_;
 #if defined(__APPLE__)
     AppleTools apple_tools_;
@@ -707,11 +721,16 @@ private:
             list_notice_ = checking;
             list_notice_good_ = true;
         }
+        cancel_ = false;
+        preparing_ = true;
         run_task([this, disc, preferred, kits, before] {
             // A disc image of none of the games is said at once, before Dolphin
             // unpacks it; else it is unpacked by Dolphin first, and its folder is the input.
+            // Stop (cancel_) ends the hashing, Dolphin's download or its unpacking; closing the window too.
             const std::optional<InputCheck> refused = refused_image(kits, disc, preferred);
-            const Prepared prepared = refused ? Prepared{{}, false, false, refused->message} : prepare_input(kits.front(), disc);
+            const Prepared prepared =
+                refused ? Prepared{{}, false, false, refused->message} : prepare_input(kits.front(), disc, std::nullopt, false, &cancel_);
+            preparing_ = false;
             const fs::path input = prepared.input;
             Routed routed;
             if (input.empty()) {
@@ -1093,7 +1112,16 @@ private:
     void draw_one(bool focus_primary);
     void draw_list();
     void draw_row(std::size_t index);
+    void draw_stop_preparing();
 };
+
+// A disc being prepared (hashed, Dolphin fetched, a Wii disc unpacked: minutes) can be stopped.
+void App::draw_stop_preparing() {
+    if (!preparing_) return;
+    ImGui::BeginDisabled(cancel_);
+    if (ImGui::Button(cancel_ ? "Stopping..." : "Stop")) cancel_ = true;
+    ImGui::EndDisabled();
+}
 
 // No file dialog on this desktop: the path, typed or pasted.
 void App::draw_path_box(const Kit& kit) {
@@ -1245,6 +1273,7 @@ void App::draw() {
         Game& g = games_.front();
         const bool focus_primary = !busy_ && std::exchange(g.drawn, g.screen) != g.screen;
         draw_one(focus_primary);
+        draw_stop_preparing();
     }
 
     if (!open_failure_.empty()) coloured(kWarning, open_failure_);
@@ -1373,6 +1402,7 @@ void App::draw_list() {
     if (disc_waits_ && building_ >= 0) coloured(kGood, "The " + first.input_noun + " you chose is checked once the current build finishes.");
     else if (!list_notice_.empty()) coloured(list_notice_good_ ? kGood : kWarning, list_notice_);
     else quiet("Choose each game's " + first.input_noun + ", or drag one onto this window: the game it is gets set up.");
+    draw_stop_preparing();
     if (no_dialog_) draw_path_box(first);
     if (first.library_scan) {
         ImGui::BeginDisabled(busy_ || building_ >= 0 || playing_ >= 0);

@@ -18,6 +18,7 @@
 #include <unistd.h>
 #endif
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,6 +27,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -172,6 +174,7 @@ int extract(const fs::path& image, const fs::path& out) {
         std::fprintf(stderr, "Error: Unable to open disc image\n");
         return 1;
     }
+    if (text == "wiiimage slow") std::this_thread::sleep_for(std::chrono::seconds(60));  // (the launcher's Stop ends it)
     write_synthetic_disc(out / "DATA", text.starts_with("wiiimage"));
     if (text == "wiiimage mutate") {
         const auto time = fs::last_write_time(image);
