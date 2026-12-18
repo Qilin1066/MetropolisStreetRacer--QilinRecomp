@@ -93,20 +93,21 @@ void play_intro(std::vector<uint8_t> sfd) {
     using clock = std::chrono::steady_clock;
     clock::time_point start = clock::now();
     bool ended = true;  // the last picture shown, not skipped or cut short
+    bool skipped = false;
     while (plm_frame_t* frame = plm_decode_video(plm)) {
-#if defined(QILIN_IOS)
-        // iPadOS: an app sent to the background parks in poll (video.cpp)
-        // until it's in front again; the movie's clock stops with it, so the
-        // movie goes on where it was rather than racing to catch up.
+        // A stall (iPadOS parking an app sent to the background in poll, video.cpp; a window
+        // dragged or resized on Windows, which holds poll; a PC that hitched): the movie's clock
+        // stops with it, so the movie goes on where it was. Before, on the desktops, every late
+        // picture was shown at once behind its sound and the movie raced to catch up.
         const clock::time_point polled = clock::now();
         dreamcast::video::poll();
         if (const clock::duration parked = clock::now() - polled; parked > std::chrono::milliseconds(250)) start += parked;
-#else
-        dreamcast::video::poll();
-#endif
         ended = false;
         if (skip_pressed(held)) break;
         if (!(frame->time >= 0) || !std::isfinite(frame->time)) break;
+        if (const auto behind = clock::now() - (start + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(frame->time)));
+            behind > std::chrono::milliseconds(250))
+            start += behind;
         // A time stamp far ahead of the movie's clock (a damaged stream) would wait that long
         // with nothing shown and no way to skip: the rest of the intro is left out, saying so.
         if (const double ahead = frame->time - std::chrono::duration<double>(clock::now() - start).count(); ahead > 5.0) {
@@ -133,7 +134,17 @@ void play_intro(std::vector<uint8_t> sfd) {
                 decoded += count;
             }
         }
-        std::this_thread::sleep_until(due);
+        // Waited for in short steps, the window answered and a skip taken all the while: one wait
+        // of up to 5 s (a picture far ahead) left the intro unskippable and the window frozen.
+        while (clock::now() < due) {
+            std::this_thread::sleep_until(std::min(due, clock::now() + std::chrono::milliseconds(20)));
+            dreamcast::video::poll();
+            if (skip_pressed(held)) {
+                skipped = true;
+                break;
+            }
+        }
+        if (skipped) break;
         plm_frame_to_rgba(frame, rgba.data(), static_cast<int>(width * 4));
         dreamcast::video::show(width, height, rgba.data());
         ended = true;

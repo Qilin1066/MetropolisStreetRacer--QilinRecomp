@@ -382,12 +382,18 @@ void test_adx() {
     const auto saved = pcm.left_right;
     adx[4] = 4;                                                    // the exponential-scale encoding
     CHECK(!msr::decode_adx(adx, pcm, why));
-    adx[4] = 3, adx[15] = 64;                                      // more samples than the data holds
-    CHECK(!msr::decode_adx(adx, pcm, why));
+    // More samples than the data holds: the whole frames there are played, not nothing.
+    adx[4] = 3, adx[15] = 64;
+    pcm = {};
+    CHECK(msr::decode_adx(adx, pcm, why));
     CHECK(pcm.rate == 44100 && pcm.left_right == saved);
     adx[12] = adx[13] = adx[14] = adx[15] = 255;
-    CHECK(!msr::decode_adx(adx, pcm, why));
+    CHECK(msr::decode_adx(adx, pcm, why));
     CHECK(pcm.left_right == saved);
+    // Encrypted (flags 0x08 and 0x09): refused, not played as noise.
+    adx[0x13] = 0x08;
+    CHECK(!msr::decode_adx(adx, pcm, why) && why.contains("encrypted"));
+    adx[0x13] = 0;
     adx[12] = adx[13] = adx[14] = 0; adx[15] = 32;
     adx[2] = adx[3] = 0;
     CHECK(!msr::decode_adx(adx, pcm, why));
@@ -441,8 +447,18 @@ void test_adx() {
     CHECK(msr::decode_adx(stereo, pcm, why));
     CHECK(pcm.left_right.size() == 64 && pcm.left_right[0] == 100 && pcm.left_right[1] == 30);
     CHECK(pcm.left_right[2] == 279 && pcm.left_right[3] == 84);
-    stereo.pop_back();  // the right channel's block one byte short
+    stereo.pop_back();  // the right channel's block one byte short: no whole frame
     CHECK(!msr::decode_adx(stereo, pcm, why));
+
+    // CRI's end-of-stream frame (scale 0x8001) ends the sound there, short of the header's count,
+    // instead of being decoded as a full-scale burst.
+    std::vector<uint8_t> marked(adx.begin(), adx.begin() + 0x14);
+    marked[12] = marked[13] = marked[14] = 0, marked[15] = 64;
+    marked.insert(marked.end(), adx.begin() + 0x14, adx.begin() + 0x14 + 18);
+    marked.push_back(0x80), marked.push_back(0x01);
+    marked.resize(marked.size() + 16, 0x77);
+    CHECK(msr::decode_adx(marked, pcm, why));
+    CHECK(pcm.left_right.size() == 64 && pcm.left_right[0] == 100);
 }
 
 int g_saved_mode = -1;  // what the settings were told: 1 stereo, 0 mono
