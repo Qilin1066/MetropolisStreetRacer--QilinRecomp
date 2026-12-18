@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Windows players can opt in to RetroAchievements Casual mode from the RetroAchievements tab in F1 settings. Sign in there to load achievements for the disc and record unlocks during that session.
+
 ## [0.14.0] - 2026-12-17
 
 - Another region's or version's disc of the game (its bootstrap names Metropolis Street Racer) is now taken by the launcher: `qilin identify` answers it as "a release of the game this port hasn't been checked with, so it is built unchecked" (exit 0, `"checked": false`) with its title, product, version, `MSR.BIN`'s and IP.BIN's SHA-256 and where to report it, instead of refusing it; the download's steps (desktop and Android) pass `--unchecked` to `qilin lift`, which the USA build ignores. Its saves go to the same memory card as the USA disc's. README "Your disc" has a new "Other versions" paragraph.
