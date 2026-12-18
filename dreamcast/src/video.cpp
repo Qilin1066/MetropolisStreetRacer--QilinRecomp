@@ -578,6 +578,7 @@ void run_menu() {
 }
 
 void (*g_blank_hook)() = nullptr;
+static void (*g_gameplay_blank_hook)() = nullptr;
 // A debug option: a player's run doesn't fill its errors log (the launcher shows its last lines
 // after a crash) with a progress line every few seconds.
 void on_blank(void (*hook)()) {
@@ -585,6 +586,12 @@ void on_blank(void (*hook)()) {
     g_blank_hook = wanted && *wanted && *wanted != '0' ? hook : nullptr;
 }
 uint64_t pictures_shown() { return g_pictures; }
+
+void on_gameplay_blank(void (*hook)()) { g_gameplay_blank_hook = hook; }
+
+void notify(const std::string& message) {
+    if (g_menu) g_menu->notify(message, 5000);
+}
 
 static void log_presentation() {
     if (!g_display->sdl_window()) return;
@@ -605,6 +612,7 @@ static void log_presentation() {
 
 void vblank() {
     if (g_blank_hook) g_blank_hook();
+    if (g_gameplay_blank_hook) g_gameplay_blank_hook();
     if (!g_renderer) return;
     run_menu();
     measure_screen();

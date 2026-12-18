@@ -54,6 +54,8 @@ public:
     bool quit_requested() const { return quit_; }
     // Said in the hint's place for a while, and in the menu (the settings file's mistakes at start).
     void notify(const std::string& text, uint64_t ms = 20000);
+    // A port can register one game-specific settings tab before opening the window.
+    static void set_extra_tab(const char* title, void (*draw)());
     void set_restore_note(const std::string& text) { restore_note_ = text; }
     // Whether the controls changed since the last call (the main loop's
     // table of them is rebuilt).
