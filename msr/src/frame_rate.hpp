@@ -30,6 +30,7 @@ void set_after_camera(void (*hook)(qilin::rt::Context& c));
 // The widescreen's side (msr/src/game.cpp, in msr_game): widens the view the camera's drawing just
 // set up by the screen's widening, and forgets what it widened before a fresh game image.
 void widen_view(qilin::rt::Context& c);
+void extend_draw_distance(unsigned multiplier);
 void restart_widescreen();
 // The build's places for the interrupts' default handler and the widescreen (game.cpp): null for
 // an unchecked build (no widescreen; every handler the table has is called).

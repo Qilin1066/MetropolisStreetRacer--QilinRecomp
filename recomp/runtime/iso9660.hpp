@@ -1,9 +1,28 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace qilin::iso9660 {
+
+inline bool same_path(std::string_view first, std::string_view second) {
+    const auto upper = [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; };
+    return std::ranges::equal(first, second, [&](char a, char b) { return upper(a) == upper(b); });
+}
+
+// File lists omit the ISO version suffix. A bootstrap can spell it out.
+inline std::string_view boot_name(std::string_view name) {
+    if (name.find_first_of("/\\:") != name.npos) return {};
+    if (const auto version = name.find(';'); version != name.npos) {
+        const auto digits = name.substr(version + 1);
+        if (digits.empty() || !std::ranges::all_of(digits, [](char c) { return c >= '0' && c <= '9'; })) return {};
+        name = name.substr(0, version);
+    }
+    if (name.ends_with('.')) name.remove_suffix(1);
+    return name;
+}
 
 // The caller bounds available bytes to the current logical sector.
 inline bool valid_directory_record(const uint8_t* record, std::size_t available) {

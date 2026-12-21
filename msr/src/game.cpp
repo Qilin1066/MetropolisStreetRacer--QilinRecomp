@@ -157,6 +157,7 @@ struct Widened {
     uint32_t game(uint32_t now) const { return valid && now == written ? own : now; }
 };
 Widened g_scale, g_plane_d, g_plane_x;
+std::array<Widened, 4> g_distance;
 
 float g_target = 1.0f;  // what the screen asks for (widen_to), 1 to 3
 // The widening each parameter buffer's scene was drawn with (its TA_ISP_BASE when the camera was
@@ -241,7 +242,30 @@ void widen_view(rt::Context& c) {
                      double(rt::f32(scale)), double(rt::f32(plane_d)), double(rt::f32(plane_x)));
 }
 
+void extend_draw_distance(unsigned multiplier) {
+    if (!g_places) return;
+    const uint32_t view = g_places->view;
+    // The sphere and box visibility tests read +0x4C. The camera derives
+    // the pass cutoff at +0x50 and the reciprocal distances at +0x40/+0x44.
+    constexpr std::array<uint32_t, 4> offsets{0x4C, 0x50, 0x40, 0x44};
+    const float scale = float(std::clamp(multiplier, 1u, 16u));
+    for (size_t i = 0; i < offsets.size(); ++i) {
+        const uint32_t address = view + offsets[i];
+        const uint32_t current = rt::ld32(address);
+        const uint32_t original = g_distance[i].game(current);
+        const float value = rt::f32(original);
+        if (!(value > 0.0f && std::isfinite(value))) {
+            g_distance[i] = {};
+            continue;
+        }
+        const uint32_t extended = rt::b32(i < 2 ? value * scale : value / scale);
+        if (current != extended) rt::st32(address, extended);
+        g_distance[i] = {original, extended, original != extended};
+    }
+}
+
 void restart_widescreen() {
+    g_distance = {};
     g_scale = g_plane_d = g_plane_x = {};
     g_scene_count = 0;
     g_renders_since_camera = 1000;

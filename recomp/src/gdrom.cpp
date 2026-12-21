@@ -126,7 +126,7 @@ std::expected<void, std::string> measure(GdTrack& t, std::optional<uint64_t> end
     return {};
 }
 
-// Redump CUE: FILE "name" BINARY / TRACK nn MODE1/2352 | AUDIO / INDEX ...
+// GD-ROM CUE: one BINARY file may contain several tracks. INDEX times are file-relative.
 std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     auto lines = read_lines(image);
     if (!lines) return std::unexpected(lines.error());
@@ -135,6 +135,12 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     bool have_area = false, high_density = false, file_used = true;
     bool have_index1 = false, have_pregap = false, have_postgap = false;
     std::optional<CueIndex> last_index;
+    struct CueTrack {
+        bool shares_file;
+        uint32_t first_sector = 0;
+        uint32_t pregap = 0;
+    };
+    std::vector<CueTrack> cue_tracks;
     std::filesystem::path file;
     const auto missing_index = [&] {
         return !disc.tracks.empty() && !have_index1;
@@ -168,7 +174,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             if (!have_area)
                 return fail(where + ": no \"REM SINGLE-DENSITY AREA\" / \"REM HIGH-DENSITY AREA\" remarks: "
                                     "not a Redump GD-ROM cue sheet");
-            if (file_used) return fail(where + ": more than one TRACK in a FILE (Redump has one file a track)");
+            if (file.empty()) return fail(where + ": TRACK before FILE");
             std::istringstream words(line);
             std::string keyword, num, mode, extra;
             if (!(words >> keyword >> num >> mode) || (words >> extra)) return fail(where + ": malformed TRACK line");
@@ -184,15 +190,8 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             else if (mode == "MODE1/2352") t.data = true, t.sector_size = kRawSector;
             else if (mode == "MODE1/2048") t.data = true, t.sector_size = kSectorData;
             else return fail(where + ": track " + num + " has unsupported mode " + mode);
-            if (auto ok = measure(t); !ok) return std::unexpected(ok.error());
-            // Files of an area follow one another on the disc.
-            const GdTrack* previous = disc.tracks.empty() ? nullptr : &disc.tracks.back();
-            if (previous && previous->high_density == high_density) t.start = previous->end_with_postgap();
-            else t.start = high_density ? kHighDensityStart : 0;
-            if (previous && previous->high_density && !high_density)
-                return fail(where + ": single-density track after the high-density area");
-            if (uint64_t(t.start) + t.sectors > kMaxDiscSectors) return fail(where + ": track runs past the disc's end");
             disc.tracks.push_back(std::move(t));
+            cue_tracks.push_back({file_used});
             file_used = true;
             have_index1 = have_pregap = have_postgap = false;
             last_index.reset();
@@ -204,20 +203,7 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             const auto gap = parse_cue_time(std::string_view(line).substr(6));
             if (!gap || *gap > kMaxDiscSectors) return fail(where + ": invalid CUE PREGAP time (expected MM:SS:FF)");
             have_pregap = true;
-            auto& track = disc.tracks.back();
-            const auto count = disc.tracks.size();
-            if (count > 1) {
-                const auto& previous = disc.tracks[count - 2];
-                if (previous.high_density == track.high_density) {
-                    if (uint64_t(track.end()) + *gap > kMaxDiscSectors)
-                        return fail(where + ": track runs past the disc's end");
-                    track.start += *gap;
-                    if (!track.data) track.silent_pregap = *gap;
-                } else if (uint64_t(previous.end_with_postgap()) + *gap > kHighDensityStart) {
-                    return fail(where + ": high-density pregap overlaps the single-density area");
-                }
-            }
-            // The first stored sector in each density area keeps its fixed address.
+            cue_tracks.back().pregap = *gap;
             continue;
         }
         if (word == "INDEX") {
@@ -226,12 +212,12 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             const auto entry = parse_cue_index(std::string_view(line).substr(5));
             if (!entry) return fail(where + ": " + entry.error());
             auto& track = disc.tracks.back();
-            if (entry->sector >= track.sectors) return fail(where + ": INDEX lies outside track " + std::to_string(track.number));
             if ((!last_index && entry->number > 1) ||
                 (last_index && entry->number != last_index->number + 1))
                 return fail(where + ": INDEX numbers are out of order in track " + std::to_string(track.number));
             if (last_index && entry->sector < last_index->sector)
                 return fail(where + ": INDEX positions go backwards in track " + std::to_string(track.number));
+            if (!last_index && cue_tracks.back().shares_file) cue_tracks.back().first_sector = entry->sector;
             last_index = *entry;
             if (entry->number == 1) {
                 track.pregap = entry->sector;
@@ -247,8 +233,6 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
             const auto gap = parse_cue_time(std::string_view(line).substr(7));
             if (!gap) return fail(where + ": invalid CUE POSTGAP time (expected MM:SS:FF)");
             auto& track = disc.tracks.back();
-            if (uint64_t(track.end()) + *gap > kMaxDiscSectors)
-                return fail(where + ": track runs past the disc's end");
             track.postgap = *gap;
             have_postgap = true;
             continue;
@@ -259,6 +243,47 @@ std::expected<GdRom, std::string> open_cue(const std::filesystem::path& image) {
     }
     if (!file_used) return fail(where + ": a FILE without a TRACK");
     if (missing_index()) return fail(missing_index_message());
+
+    // The next track's first stored sector ends the previous track in that file.
+    for (size_t i = 1; i < disc.tracks.size(); ++i) {
+        if (!cue_tracks[i].shares_file) continue;
+        const auto first = cue_tracks[i].first_sector;
+        const auto previous_first = cue_tracks[i - 1].first_sector;
+        if (first <= previous_first)
+            return fail(where + ": shared FILE track positions must increase");
+        const auto& previous = disc.tracks[i - 1];
+        disc.tracks[i].file_offset = previous.file_offset + uint64_t(first - previous_first) * previous.sector_size;
+    }
+    for (size_t i = 0; i < disc.tracks.size(); ++i) {
+        auto& track = disc.tracks[i];
+        const auto& layout = cue_tracks[i];
+        std::optional<uint64_t> end;
+        if (i + 1 < disc.tracks.size() && cue_tracks[i + 1].shares_file)
+            end = disc.tracks[i + 1].file_offset;
+        if (auto ok = measure(track, end); !ok) return std::unexpected(ok.error());
+
+        track.pregap -= layout.first_sector;
+        for (auto& index : track.sub_indexes) index -= layout.first_sector;
+        if (track.pregap >= track.sectors || (!track.sub_indexes.empty() && track.sub_indexes.back() >= track.sectors))
+            return fail(where + ": INDEX lies outside track " + std::to_string(track.number));
+
+        uint64_t start = track.high_density ? kHighDensityStart : 0;
+        if (i != 0) {
+            const auto& previous = disc.tracks[i - 1];
+            const uint64_t next = uint64_t(previous.end_with_postgap()) + layout.pregap;
+            if (previous.high_density == track.high_density) {
+                start = next;
+                if (!track.data) track.silent_pregap = layout.pregap;
+            } else if (!track.high_density) {
+                return fail(where + ": single-density track after the high-density area");
+            } else if (next > kHighDensityStart) {
+                return fail(where + ": high-density pregap overlaps the single-density area");
+            }
+        }
+        if (start + track.sectors + track.postgap > kMaxDiscSectors)
+            return fail(where + ": track runs past the disc's end");
+        track.start = static_cast<uint32_t>(start);
+    }
     return disc;
 }
 

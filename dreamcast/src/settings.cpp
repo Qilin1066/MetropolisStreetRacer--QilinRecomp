@@ -411,6 +411,10 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             } else if (name == "internal_scale") {
                 if (v == "auto" || v == "0") s.scale = 0;  // auto
                 else if (!number(s.scale, 1, 8)) return false;
+            } else if (name == "draw_distance") {
+                unsigned x = 0;
+                if (!quiet_number(x, 1, 16) || (x & (x - 1))) return fail("draw_distance is 1, 2, 4, 8 or 16");
+                s.draw_distance = x;
             } else if (name == "anisotropy") {
                 unsigned x = 0;  // (stored only once it is a power of two; one message for every wrong value, as msaa's)
                 if (!quiet_number(x, 1, 16) || (x & (x - 1))) return fail("anisotropy is 1, 2, 4, 8 or 16");
@@ -595,6 +599,8 @@ std::string settings_text(const Settings& s) {
         "# Anisotropic filtering of the textures the game filters: 1 (the console's), 2, 4, 8 or 16. Sharper\n"
         "# textures at a grazing angle (a floor far off); the game's unfiltered textures stay as they are.\n"
         "anisotropy = " + std::to_string(s.anisotropy) + "\n"
+        "# Draw-distance multiplier where the game supports it: 1 (original), 2, 4, 8 or 16.\n"
+        "draw_distance = " + std::to_string(s.draw_distance) + "\n"
         "# Multisample anti-aliasing: 1 (none, the console's), 2, 4 or 8 samples a pixel (at most what the\n"
         "# GPU has). Smooths polygons' edges; with internal_scale above 1 they're smoother still.\n"
         "msaa = " + std::to_string(s.msaa) + "\n"

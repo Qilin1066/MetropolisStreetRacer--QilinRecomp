@@ -12,11 +12,15 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 
 **RetroAchievements on Windows:** Press F1 and open the RetroAchievements tab to sign in. This enables Casual mode for the USA Rev A disc and shows progress and unlocks from the [existing Dreamcast set](https://retroachievements.org/game/343). Sign-in lasts for the current game session. Your password and session token stay out of the settings file. Playing without signing in keeps the game offline.
 
-**Files:** a `.cue` with its `.bin` tracks beside it, a `.gdi` with its track files beside it, or a `.chd` on its own. The download reads them where they are: nothing else is needed, and nothing is uploaded. Other kinds are refused: a `.cdi`, an `.iso`, or a `.zip`/`.7z` of the dump (unpack it first).
+**Files:** a GD-ROM `.cue` with its `.bin` files beside it, a `.gdi` with its track files beside it, or a `.chd` on its own. CUE tracks can share a single BIN file. The download reads them where they are: nothing else is needed, and nothing is uploaded. Other kinds are refused: a `.cdi`, an `.iso`, or a `.zip`/`.7z` of the dump (unpack it first).
 
 **Make one from your own console:** dump your own GD-ROM as a Redump-style dump (a `.cue` and one `.bin` per track); this repository has no dumping guide of its own.
 
 **Check your dump:** the launcher checks it as soon as you choose it, or run `qilin identify <disc.cue> --json` (exit 0 the right disc, or another release of the game, built unchecked; 3 another disc; 2 unreadable). It hashes the game's program on the disc, `MSR.BIN`, whose SHA-256 must be `7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888`. The right disc: "This is Metropolis Street Racer (USA), MK-51012 version 1.010: the right disc." Another game's disc: "This disc isn't a version this download knows…", naming what the disc says it is (product, version, region, kind of file) and what is needed.
+
+A reissue that names the game in IP.BIN can use a known build if IP.BIN points to a renamed, byte-identical copy of `MSR.BIN`. The launcher stages it under the usual filename for recompilation.
+
+The boot filename in `IP.BIN` can use a different case or include an ISO version suffix such as `;1`. The launcher still checks the executable against the build it uses.
 
 **Other versions:** another region's or version's disc of the game (the European one, or Japan's), whose bootstrap (IP.BIN) names it, is taken *unchecked*: identify answers exit 0, "a release of the game this port hasn't been checked with, so it is built unchecked", with its title, product, version, `MSR.BIN`'s and IP.BIN's SHA-256 (also on standard error), and the launcher builds it with `qilin lift --unchecked`. It plays only as far as the recompiler's own analysis reaches, without widescreen, the frame-rate choices and the port's other additions (a 50 Hz disc runs at its own 50 Hz). When it stops, its message names the disc and its hashes: please [open an issue](https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues) with it, so the release can be added. Saves are the game's, not the region's: one memory card (`memory_card_a1.bin`) in the one data folder (`msr`), whichever disc the game was built from.
 
@@ -62,6 +66,8 @@ The game boots through its title cards to the title screen and the attract demo,
 | Runtime: start-up, guest threads, interrupts, GD-ROM, memory card, clock, launcher replaced natively | ✅ enough for the menus and the first race (`docs/runtime.md`) |
 | Graphics | ✅ the menus, the attract demo and the race are drawn; widescreen races and attract demo to 21:9 and beyond (the HUD's corner pieces at the screen's corners), the menus 4:3 (`docs/runtime.md`, "Widescreen") |
 | Intro movie (Sofdec, through pl_mpeg and an ADX decoder) | 🔨 written (`msr/src/movie.cpp`, `adx.cpp`) |
+
+**F1 > Graphics > Draw distance** extends the 3D camera's visibility range from the original up to 16x. The setting is saved in `msr.ini`.
 
 ## Playing
 

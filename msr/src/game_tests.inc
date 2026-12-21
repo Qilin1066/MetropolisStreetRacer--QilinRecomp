@@ -628,6 +628,18 @@ void test_widescreen() {
     dreamcast::game::widen_to(1.0f);
     msr::widen_view(c);
     CHECK(rt::ld32(scale_at) == rt::b32(3.0f) && rt::ld32(d_at) == rt::b32(d) && rt::ld32(x_at) == rt::b32(x));
+    // The far limit and its screen-size thresholds track the current camera.
+    const uint32_t far_at = usa.view + 0x4Cu, pass_at = usa.view + 0x50u, size_at = usa.view + 0x44u;
+    rt::st32(far_at, rt::b32(18000.0f));
+    rt::st32(pass_at, rt::b32(9000.0f));
+    rt::st32(size_at, rt::b32(0.125f));
+    msr::extend_draw_distance(16);
+    msr::extend_draw_distance(16);
+    CHECK(rt::f32(rt::ld32(far_at)) == 288000.0f && rt::f32(rt::ld32(pass_at)) == 144000.0f);
+    CHECK(rt::f32(rt::ld32(size_at)) == 0.125f / 16.0f);
+    msr::extend_draw_distance(1);
+    CHECK(rt::f32(rt::ld32(far_at)) == 18000.0f && rt::f32(rt::ld32(pass_at)) == 9000.0f);
+    CHECK(rt::f32(rt::ld32(size_at)) == 0.125f);
     // No camera for a few renders (a menu): drawn at 4:3.
     dreamcast::game::widen_to(4.0f / 3.0f);
     msr::widen_view(c);

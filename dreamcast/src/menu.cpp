@@ -638,6 +638,19 @@ void Menu::draw_menu() {
             game_page();
             ImGui::EndTabItem();
         }
+        if (draw_distance_ && ImGui::BeginTabItem("Graphics")) {
+            char label[24];
+            std::snprintf(label, sizeof label, s_.draw_distance == 1 ? "Original (1x)" : "%ux", s_.draw_distance);
+            if (ImGui::BeginCombo("Draw distance", label)) {
+                for (unsigned distance : {1u, 2u, 4u, 8u, 16u}) {
+                    std::snprintf(label, sizeof label, distance == 1 ? "Original (1x)" : "%ux", distance);
+                    if (ImGui::Selectable(label, s_.draw_distance == distance)) s_.draw_distance = distance;
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::TextWrapped("Higher draw distances can reduce frame rate.");
+            ImGui::EndTabItem();
+        }
         if (g_extra_tab_draw && ImGui::BeginTabItem(g_extra_tab_title)) {
             g_extra_tab_draw();
             ImGui::EndTabItem();

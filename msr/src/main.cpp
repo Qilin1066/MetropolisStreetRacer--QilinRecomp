@@ -108,13 +108,14 @@ std::optional<std::vector<uint8_t>> read_whole(const std::filesystem::path& p, s
 
 struct Disc {
     std::unique_ptr<shinobi::Drive> drive;
+    std::string program_name = "MSR.BIN";
     std::vector<uint8_t> program, ip_bin, movie;  // movie: MOVIES/MSR.SFD, the launcher's intro
 };
 
 // A file in an extracted disc folder, its path's parts matched without regard to case (the
 // disc's names are upper case; a copy's may not be).
 std::optional<std::vector<uint8_t>> read_in_folder(const std::filesystem::path& folder, std::initializer_list<std::string_view> parts,
-                                                   size_t limit) {
+                                                   size_t limit, bool* present = nullptr) {
     std::filesystem::path at = folder;
     for (const std::string_view part : parts) {
         // Stepped with an error code: the range-for's increment throws on a folder entry that
@@ -124,13 +125,14 @@ std::optional<std::vector<uint8_t>> read_in_folder(const std::filesystem::path& 
         bool found = false;
         for (std::filesystem::directory_iterator it(at, ec), end; !ec && it != end; it.increment(ec)) {
             const std::string name = qilin::utf8_path(it->path().filename());
-            if (std::ranges::equal(name, part, [](char x, char y) { return std::toupper(static_cast<unsigned char>(x)) == y; })) {
+            if (qilin::iso9660::same_path(name, part)) {
                 at = it->path(), found = true;
                 break;
             }
         }
         if (!found) return std::nullopt;
     }
+    if (present) *present = true;
     return read_whole(at, limit);
 }
 
@@ -143,11 +145,19 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
     if (std::filesystem::is_directory(path, ec)) {
         // Matched without regard to case, as the intro is: a copy made on a system that lowers
         // names (msr.bin) is the same disc.
-        auto program = read_in_folder(path, {"MSR.BIN"}, kRamEnd - kProgram);
-        if (!program || program->empty()) rt::fatal("%s: missing, oversized or unreadable MSR.BIN", shown.c_str());
-        d.program = std::move(*program);
         if (auto ip = read_in_folder(path, {"IP.BIN"}, kProgram - kIpBin)) d.ip_bin = std::move(*ip);
         else rt::log("msr: no readable IP.BIN in %s (qilin extract writes it): its place in RAM (0x%08X) stays empty", shown.c_str(), kIpBin);
+        bool canonical_present = false;
+        auto program = read_in_folder(path, {d.program_name}, kRamEnd - kProgram, &canonical_present);
+        const auto bootstrap = qilin::IpBin::parse(d.ip_bin);
+        const auto boot = bootstrap ? qilin::iso9660::boot_name(bootstrap->boot_file) : std::string_view{};
+        if (!canonical_present && !boot.empty() && !qilin::iso9660::same_path(boot, "IP.BIN")) {
+            d.program_name = boot;
+            program = read_in_folder(path, {d.program_name}, kRamEnd - kProgram);
+        }
+        if (!program || program->empty())
+            rt::fatal("%s: missing, oversized or unreadable %s", shown.c_str(), d.program_name.c_str());
+        d.program = std::move(*program);
         if (load_intro) {
             if (auto movie = read_in_folder(path, {"MOVIES", "MSR.SFD"}, kMaxIntroBytes)) d.movie = std::move(*movie);
             else rt::log("msr: skipping missing or unreadable intro in %s", shown.c_str());
@@ -162,12 +172,7 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
     auto files = disc->files();
     if (!files) rt::fatal("%s: %s", shown.c_str(), files.error().c_str());
     for (const qilin::GdFile& f : *files)
-        if (f.path == "MSR.BIN") {
-            if (f.size > kRamEnd - kProgram) rt::fatal("%s: MSR.BIN is larger than RAM", shown.c_str());
-            auto bytes = disc->read_file(f);
-            if (!bytes) rt::fatal("%s: MSR.BIN: %s", shown.c_str(), bytes.error().c_str());
-            d.program = std::move(*bytes);
-        } else if (load_intro && f.path == "MOVIES/MSR.SFD") {
+        if (load_intro && qilin::iso9660::same_path(f.path, "MOVIES/MSR.SFD")) {
             if (f.size > kMaxIntroBytes) {
                 rt::log("msr: the intro in %s is %llu bytes, more than the %u MB allowed for it (a damaged image?): not shown",
                         shown.c_str(), static_cast<unsigned long long>(f.size), kMaxIntroBytes >> 20);
@@ -179,11 +184,18 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
                 load_intro = false;
             }
         }
-    if (d.program.empty()) rt::fatal("%s: no MSR.BIN on this disc (is it Metropolis Street Racer?)", shown.c_str());
     if (load_intro && d.movie.empty()) rt::log("msr: skipping missing or unreadable intro in %s", shown.c_str());
     auto ip = disc->system_area();
     if (!ip) rt::fatal("%s: IP.BIN: %s", shown.c_str(), ip.error().c_str());
     d.ip_bin = std::move(*ip);
+    const auto bootstrap = qilin::IpBin::parse(d.ip_bin);
+    const auto* program = qilin::game_program(*files, "MSR.BIN", bootstrap ? std::string_view(bootstrap->boot_file) : std::string_view{});
+    if (!program || program->size == 0) rt::fatal("%s: no game program on this disc", shown.c_str());
+    d.program_name = program->path;
+    if (program->size > kRamEnd - kProgram) rt::fatal("%s: %s is larger than RAM", shown.c_str(), program->path.c_str());
+    auto bytes = disc->read_file(*program);
+    if (!bytes) rt::fatal("%s: %s: %s", shown.c_str(), program->path.c_str(), bytes.error().c_str());
+    d.program = std::move(*bytes);
     d.drive = shinobi::Drive::of_image(std::move(*disc));
     return d;
 }
@@ -259,22 +271,10 @@ int run(int argc, char** argv) {
     disc = read_disc(qilin::native_path(argv[1]), load_intro);
     // The game this build was lifted from, and nothing else: lifted code is that file's.
     const std::string sha = qilin::sha256_hex(disc.program);
-    // qilin lift builds only from the supported disc's MSR.BIN (known_builds.cpp), so a mismatch
-    // means this image is another disc: another region's, or a patched or damaged copy. Building
-    // again from it can't help; say which disc the game plays, not only what differs.
-    // A build made unchecked from another release's disc (no places of the port's for it) started
-    // with some other image: "plays only the North American disc" was wrong there.
-    if (sha != rt::g_lifted_sha256 && !msr::game_places(rt::g_lifted_sha256))
-        rt::fatal("this disc's MSR.BIN (SHA-256 %s) isn't the one this build was made from (%s), another release's "
-                  "disc built unchecked. Start the game with that disc's image, or build again from this one (the "
-                  "launcher builds again when you choose it)",
-                  sha.c_str(), rt::g_lifted_sha256);
     if (sha != rt::g_lifted_sha256)
-        rt::fatal("this disc's MSR.BIN (SHA-256 %s) isn't the one this build was made from (%s). The game plays "
-                  "only the North American disc (MK-51012 V1.010), unchanged: this image is another region's disc, "
-                  "or a patched or damaged copy. Start the game with an image of that disc, such as the one it was "
-                  "built from",
-                  sha.c_str(), rt::g_lifted_sha256);
+        rt::fatal("this disc's %s (SHA-256 %s) differs from the program used for this build (%s). "
+                  "Start the game with the disc image it was built from, or build it again from this one.",
+                  disc.program_name.c_str(), sha.c_str(), rt::g_lifted_sha256);
     // Another build of the game than the port's (qilin lift --unchecked made it from this disc's
     // MSR.BIN): no places for the port's own parts (game_places.hpp), and every stop says what the
     // disc is and what to report.
@@ -285,7 +285,7 @@ int run(int argc, char** argv) {
         static const std::string title = ip ? ip->title : std::string(), product = ip ? ip->product_number : std::string(),
                                  version = ip ? ip->version : std::string();
         dreamcast::program::set_unchecked({.game = "Metropolis Street Racer", .title = title, .product = product, .version = version,
-                                           .boot_file = "MSR.BIN", .boot_sha256 = sha, .ip_sha256 = ip_sha,
+                                           .boot_file = disc.program_name, .boot_sha256 = sha, .ip_sha256 = ip_sha,
                                            .issues = "https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues"});
     }
 
@@ -300,7 +300,7 @@ int run(int argc, char** argv) {
 #if defined(MSR_RETRO_ACHIEVEMENTS)
     msr::ra::register_game([path = qilin::native_path(argv[1])] {
         const auto ip = qilin::IpBin::parse(disc.ip_bin);
-        if (!ip || ip->boot_file != "1ST_READ.BIN") return std::string{};
+        if (!ip || !qilin::iso9660::same_path(qilin::iso9660::boot_name(ip->boot_file), "1ST_READ.BIN")) return std::string{};
         // Hash from the original disc independently of the guest drive's open handles.
         if (disc.drive->image()) {
             const auto image = qilin::GdRom::open(path);
@@ -308,11 +308,11 @@ int run(int argc, char** argv) {
             const auto files = image->files();
             if (!files) return std::string{};
             for (const auto& file : *files) {
-                if (file.path != ip->boot_file || file.size > rt::GuestMemory::kRamSize) continue;
+                if (!qilin::iso9660::same_path(file.path, "1ST_READ.BIN") || file.size > rt::GuestMemory::kRamSize) continue;
                 const auto bytes = image->read_file(file);
                 return bytes ? msr::ra::hash_disc(disc.ip_bin, *bytes) : std::string{};
             }
-        } else if (auto bytes = read_in_folder(path, {ip->boot_file}, rt::GuestMemory::kRamSize)) {
+        } else if (auto bytes = read_in_folder(path, {"1ST_READ.BIN"}, rt::GuestMemory::kRamSize)) {
             return msr::ra::hash_disc(disc.ip_bin, *bytes);
         }
         return std::string{};
@@ -332,6 +332,7 @@ int run(int argc, char** argv) {
     static std::optional<shinobi::DiscAudio> disc_audio;  // static, as the disc: the sound thread reads it to the end
     if (const qilin::GdRom* image = disc.drive->image()) disc_audio.emplace(*image);
     dreamcast::map_aica(disc_audio ? &*disc_audio : nullptr);
+    if (places) dreamcast::video::offer_draw_distance();
     dreamcast::video::start();
     msr::play_intro(std::move(disc.movie));  // the launcher's cold start, before the game's sound starts
     dreamcast::sound::start();
@@ -348,7 +349,10 @@ int run(int argc, char** argv) {
             own_refresh = static_cast<double>(rt::f32(bits));
         }
         msr::install_frame_rate(*places, own_refresh);
-        msr::set_after_camera(msr::widen_view);  // widescreen (game.cpp)
+        msr::set_after_camera([](rt::Context& c) {
+            msr::widen_view(c);
+            msr::extend_draw_distance(dreamcast::video::draw_distance());
+        });
     }
     // A GD-ROM DMA's end is the system bus's normal event 14 (0xA40), delivered at the next poll.
     // (Only the normal events 0xA00-0xAE0 are that; another would wrap into a wrong event.)

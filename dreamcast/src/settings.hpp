@@ -69,6 +69,7 @@ struct Settings {
     unsigned scanlines = 60;          // CRT: the gaps between raster lines, 0-100 (percent dark)
     unsigned mask = 30;               // CRT: the phosphor stripes, 0-100
     unsigned scale = 1;               // internal_scale: 1-8x the console's 640x480; 0: auto (the screen's height)
+    unsigned draw_distance = 1;      // render-distance multiplier in games that support it
     unsigned anisotropy = 1;          // filtered textures' filtering: 1 (the console's), 2, 4, 8 or 16
     unsigned msaa = 1;                // multisampling, samples a pixel: 1 (none, the console's), 2, 4 or 8
     bool texture_packs = true;        // draw the replacements in textures/load in the data folder

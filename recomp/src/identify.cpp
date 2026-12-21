@@ -209,15 +209,27 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
     // Each supported disc's program that this disc has, hashed once.
     const SupportedDisc* build = nullptr;
     bool any_program = false;
+    std::string_view alias;
     std::vector<std::pair<std::string_view, std::string>> hashed;  // program, its SHA-256
     for (const SupportedDisc& d : discs) {
         if (std::ranges::contains(hashed, d.program, &std::pair<std::string_view, std::string>::first)) continue;
-        const auto file = std::ranges::find(*files, d.program, &GdFile::path);
-        if (file == files->end()) continue;
-        any_program = true;
+        const GdFile* file = game_program(*files, d.program, same_game(*ip, d) ? std::string_view(ip->boot_file) : std::string_view{});
+        if (!file) continue;
         auto bytes = disc->read_file(*file);
-        if (!bytes) return answer(2, "Can't read " + std::string(d.program) + " from this disc: " + bytes.error() + ".");
-        hashed.emplace_back(d.program, sha256_hex(*bytes));
+        if (!bytes) return answer(2, "Can't read " + file->path + " from this disc: " + bytes.error() + ".");
+        std::string hash = sha256_hex(*bytes);
+        if (!iso9660::same_path(file->path, d.program)) {
+            // The bootstrap file may be an intro or launcher. An exact game digest
+            // is required before treating an alternate filename as the game.
+            if (hash == d.sha256) {
+                build = &d;
+                alias = file->path;
+                break;
+            }
+            continue;
+        }
+        any_program = true;
+        hashed.emplace_back(d.program, std::move(hash));
         for (const SupportedDisc& e : discs)
             if (e.program == d.program && e.sha256 == hashed.back().second) build = &e;
         if (build) break;
@@ -294,6 +306,12 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
         return i;
     }
     i.message = "This is " + describe(*build) + ": the right disc.";
+    if (!alias.empty()) {
+        i.id = ip->product_number;
+        i.version = plain_version(ip->version);
+        i.message = "This disc (" + says + ") has the exact game program from " + describe(*build) +
+                    " under " + std::string(alias) + ". This release's other disc data is untested.";
+    }
     return i;
 }
 

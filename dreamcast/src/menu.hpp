@@ -74,6 +74,7 @@ public:
     // The game can be drawn at other frame rates (game::frame_rate_choice): the Display page
     // offers the frame rate.
     void offer_frame_rates(bool offer) { frame_rates_ = offer; }
+    void offer_draw_distance() { draw_distance_ = true; }
     // The game widens its world to the screen (game::widen_to): the Display page offers the
     // aspect ratio, with a line of the game's own under it (where its HUD goes, say).
     void offer_aspect(std::string note) { aspect_ = true, aspect_note_ = std::move(note); }
@@ -137,7 +138,7 @@ private:
     std::string restore_note_;   // said under the previous saves (why a restore wasn't done)
     std::vector<std::string> sound_devices_;  // the playback devices, as the list last opened
     unsigned running_scale_ = 1;
-    bool frame_rates_ = false;
+    bool frame_rates_ = false, draw_distance_ = false;
     bool aspect_ = false;
     std::string aspect_note_;
     // F9: the frames still to take, and those taken (PNG); where the capture

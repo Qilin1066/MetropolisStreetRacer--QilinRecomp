@@ -22,6 +22,9 @@ namespace dreamcast::video {
 // screen_<number>.ppm); QILIN_RESIZE resizes the headless screen on the way.
 // QILIN_PICTURES ends the run after presenting the requested picture.
 void start();
+// A game that can extend its own rendering distance enables the menu option before start.
+void offer_draw_distance();
+unsigned draw_distance();
 
 // STARTRENDER: draws the scene into its frame buffer.
 void render();

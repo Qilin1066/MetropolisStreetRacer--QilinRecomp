@@ -2,7 +2,7 @@
 //
 //   qilin disc    <image.cue|.gdi|.chd> [--json out.json]
 //                                                       tracks, IP.BIN's fields and the file list (JSON)
-//   qilin extract <image.cue|.gdi|.chd> --out <dir> [--file PATH]...
+//   qilin extract <image.cue|.gdi|.chd> --out <dir> [--program NAME] [--file PATH]...
 //                                                       IP.BIN and every file of the disc, into <dir>; with
 //                                                       --file, only the files named (the player kit's steps)
 //   qilin identify <image.cue|.gdi|.chd> --json [--build <title>]
@@ -88,7 +88,7 @@ int usage(std::FILE* to = stderr) {
                "qilin " QILIN_VERSION "\n"
                "usage:\n"
                "  qilin disc    <image.cue|.gdi|.chd> [--json out.json]\n"
-               "  qilin extract <image.cue|.gdi|.chd> --out <dir> [--file PATH]...\n"
+               "  qilin extract <image.cue|.gdi|.chd> --out <dir> [--program NAME] [--file PATH]...\n"
                "  qilin identify <image.cue|.gdi|.chd> --json [--build <title>]\n"
                "  qilin info    <1ST_READ.BIN> [--ip IP.BIN] [--json out.json]\n"
                "  qilin insns   <1ST_READ.BIN> [-o out.txt]\n"
@@ -109,7 +109,7 @@ int usage(std::FILE* to = stderr) {
 
 struct Args {
     std::string command, input;
-    std::optional<std::string> out, json, out_dir, ip;
+    std::optional<std::string> out, json, out_dir, ip, program;
     std::vector<std::string> files;  // extract --file: the disc's paths, '/' between folders
     uint32_t base = 0;
     bool list = false;
@@ -122,7 +122,7 @@ struct Args {
 // command that has none would otherwise print nothing more and say nothing).
 const std::map<std::string_view, std::set<std::string_view>>& command_options() {
     static const std::map<std::string_view, std::set<std::string_view>> kOptions = {
-        {"disc", {"--json"}},           {"extract", {"--out", "--file"}}, {"info", {"--ip", "--json"}},
+        {"disc", {"--json"}},           {"extract", {"--out", "--file", "--program"}}, {"info", {"--ip", "--json"}},
         {"insns", {"-o"}},              {"disasm", {"--base", "-o"}},     {"profile", {}},
         {"cfg", {"--json"}},            {"coverage", {"--list"}},         {"suspects", {}},
         {"trial", {"--base"}},          {"armdis", {"--base"}},           {"armlift", {"--out", "--unchecked"}},
@@ -168,6 +168,7 @@ Args parse_args(std::span<char*> argv) {
         else if (arg == "--out") a.out_dir = value();
         else if (arg == "--ip") a.ip = value();
         else if (arg == "--file") a.files.push_back(value());
+        else if (arg == "--program") a.program = value();
         else if (arg == "--list") a.list = true;
         else if (arg == "--test-program") a.test_program = true;
         else if (arg == "--unchecked") a.unchecked = true;
@@ -331,18 +332,38 @@ int cmd_extract(const Args& a) {
         f.close();
         if (!f) throw Failure{std::format("cannot write {}", utf8_path(p))};
     };
-    // --file: only the files named (each must be on the disc), and not IP.BIN.
+    const bool selected = a.program.has_value() || !a.files.empty();
     std::vector<GdFile> chosen;
-    for (const std::string& want : a.files) {
-        const auto it = std::ranges::find(d.files, want, &GdFile::path);
-        if (it == d.files.end()) throw Failure{std::format("{} isn't on this disc", want)};
-        if (std::ranges::contains(chosen, want, &GdFile::path)) throw Failure{std::format("--file {} is given twice", want)};
-        chosen.push_back(*it);
+    if (a.program) {
+        const auto builds = supported_discs();
+        if (!std::ranges::contains(builds, *a.program, &SupportedDisc::program))
+            throw Failure{std::format("{} isn't a known game program name", *a.program)};
+        const GdFile* program = game_program(d.files, *a.program, d.ip.boot_file);
+        if (!program) throw Failure{std::format("No {} or usable bootstrap program on this disc", *a.program)};
+        if (!iso9660::same_path(program->path, *a.program)) {
+            const auto bytes = must(d.disc.read_file(*program), program->path);
+            const std::string hash = sha256_hex(bytes);
+            const bool known = std::ranges::any_of(builds, [&](const SupportedDisc& build) {
+                return build.program == *a.program && build.sha256 == hash;
+            });
+            if (!known)
+                throw Failure{std::format("{} is missing and {} doesn't match a known game program", *a.program, program->path)};
+        }
+        chosen.push_back(*program);
+        chosen.back().path = *a.program;
     }
-    const std::vector<GdFile>& files = a.files.empty() ? d.files : chosen;
+    for (const std::string& want : a.files) {
+        const GdFile* file = disc_file(d.files, want);
+        if (!file) throw Failure{std::format("{} isn't on this disc", want)};
+        if (disc_file(chosen, want)) throw Failure{std::format("--file {} is given twice", want)};
+        chosen.push_back(*file);
+        chosen.back().path = want;
+    }
+    const std::vector<GdFile>& files = selected ? chosen : d.files;
     // The boot file IP.BIN names, looked for before anything is written: found missing at the end,
     // the whole disc had been written already, without the disc.json that marks it done.
-    if (a.files.empty() && !std::ranges::contains(d.files, d.ip.boot_file, &GdFile::path))
+    const auto* bootstrap_file = disc_file(d.files, iso9660::boot_name(d.ip.boot_file));
+    if (!selected && !bootstrap_file)
         throw Failure{std::format("IP.BIN names the boot file {}, which isn't in the disc's root", d.ip.boot_file)};
     // The room the files need, checked first: a full disk otherwise failed after most of a
     // gigabyte, as "cannot write <file>", which didn't say why. (Files already there, from an
@@ -355,7 +376,7 @@ int cmd_extract(const Args& a) {
     if (const auto room = std::filesystem::space(dir, ec); !ec && room.available < needed)
         throw Failure{std::format("{} needs {} MB free for the disc's files and has {} MB", utf8_path(dir), (needed >> 20) + 1,
                                   room.available >> 20)};
-    if (a.files.empty()) {
+    if (!selected) {
         for (const GdFile& file : files) {
             std::string name = file.path;
             for (char& c : name)
@@ -373,7 +394,7 @@ int cmd_extract(const Args& a) {
     std::vector<uint8_t> buffer(size_t(kChunk) * kSectorData);
     for (const GdFile& file : files) {
         // "IP.BIN" is what the system area is written as; a disc file of that name would be lost.
-        if (file.path == "IP.BIN") throw Failure{"the disc has a file named IP.BIN in its root"};
+        if (iso9660::same_path(file.path, "IP.BIN")) throw Failure{"the disc has a file named IP.BIN in its root"};
         const std::filesystem::path target = dir / native_path(file.path);
         std::filesystem::create_directories(target.parent_path(), ec);
         if (ec) throw Failure{std::format("cannot create {}", utf8_path(target.parent_path()))};
@@ -392,13 +413,13 @@ int cmd_extract(const Args& a) {
         });
         bytes += file.size;
     }
-    if (!a.files.empty()) {
+    if (selected) {
         std::println("{} files, {} bytes, written to {}", files.size(), bytes, utf8_path(dir));
         return 0;
     }
     write_text(utf8_path(dir / "disc.json"), to_json(d.disc, d.ip, d.files));
     std::println("{} files, {} bytes, IP.BIN and disc.json written to {}", d.files.size(), bytes, utf8_path(dir));
-    std::println("boot file: {}", utf8_path(dir / d.ip.boot_file));
+    std::println("boot file: {}", utf8_path(dir / native_path(bootstrap_file->path)));
     return 0;
 }
 

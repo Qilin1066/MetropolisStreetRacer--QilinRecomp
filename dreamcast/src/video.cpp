@@ -48,6 +48,7 @@ namespace {
 std::unique_ptr<qilin::host::Display> g_display;
 std::unique_ptr<renderer::Renderer> g_renderer;
 Settings g_settings;
+bool g_draw_distance_offered = false;
 std::filesystem::path g_data;
 std::unique_ptr<Menu> g_menu;
 std::thread::id g_thread;
@@ -311,6 +312,9 @@ void set_texture_packs() {
 
 }  // namespace
 
+void offer_draw_distance() { g_draw_distance_offered = true; }
+unsigned draw_distance() { return g_draw_distance_offered ? g_settings.draw_distance : 1u; }
+
 void start() {
     if (const char* limit = std::getenv("QILIN_PICTURES");
         limit && (!frame_tools::number(limit, g_picture_limit) || g_picture_limit == 0))
@@ -391,6 +395,7 @@ void start() {
             g_menu->notify(text);
         }
         g_menu->offer_frame_rates(game::frame_rate_choice());
+        if (g_draw_distance_offered) g_menu->offer_draw_distance();
 #if defined(QILIN_ASPECT_NOTE)  // (CMake: a game that widens its world, game::widen_to)
         g_menu->offer_aspect(QILIN_ASPECT_NOTE);
 #endif

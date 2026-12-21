@@ -1,4 +1,5 @@
 #include "gdrom.hpp"
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -175,6 +176,68 @@ int main(int argc,char** argv) {
         if(bool(disc)!=valid){++failed;std::fprintf(stderr,"FAIL %s: %s\n",name,disc?"accepted":disc.error().c_str());}
     };
     check("plain.gdi",gdi,true);check("plain.cue",cue,true);
+    {
+        std::array<char, 2352> sector{};
+        std::ofstream bin(root / "combined.bin", std::ios::binary);
+        for (char marker : {char(10), char(11), char(22), char(33)}) {
+            sector.fill(0);
+            if (marker == 10 || marker == 33) {
+                for (size_t i = 1; i < 11; ++i) sector[i] = static_cast<char>(0xFF);
+                // MSF 00:02:00 for sector 0, 10:02:00 for sector 45000.
+                sector[12] = marker == 33 ? 0x10 : 0;
+                sector[13] = 2;
+                sector[15] = 1;
+                sector[16] = marker;
+            } else {
+                sector[0] = marker;
+            }
+            bin.write(sector.data(), sector.size());
+        }
+    }
+    const std::string combined =
+        "REM SINGLE-DENSITY AREA\nFILE \"combined.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n"
+        "TRACK 02 AUDIO\nINDEX 00 00:00:01\nINDEX 01 00:00:02\nREM HIGH-DENSITY AREA\n"
+        "TRACK 03 MODE1/2352\nINDEX 01 00:00:03\n";
+    check("combined.cue", combined, true);
+    if (const auto disc = qilin::GdRom::open(root / "combined.cue")) {
+        const auto& track = disc->tracks;
+        const auto audio = disc->read_audio(1, 2);
+        std::array<uint8_t, 2048> data{};
+        const bool data_ok = disc->read(45000, 1, data) && data[0] == 33;
+        if (track[0].sectors != 1 || track[1].file_offset != 2352 ||
+            !(track[1].index1() == 2 && track[1].start == 1) || track[2].file_offset != 7056 ||
+            !audio || audio->size() != 2352 || (*audio)[0] != 11 || (*audio)[1176] != 22 || !data_ok) {
+            ++failed;
+            std::fprintf(stderr, "FAIL shared BIN offsets, pregap, or sector reads\n");
+        }
+    }
+    {
+        std::ifstream raw(root / "combined.bin", std::ios::binary);
+        std::ofstream bin(root / "mixed-sector.bin", std::ios::binary);
+        std::array<char, 2048> cooked{};
+        cooked[0] = 10;
+        bin.write(cooked.data(), cooked.size());
+        raw.seekg(2352);
+        bin << raw.rdbuf();
+    }
+    auto mixed_sector = combined;
+    mixed_sector.replace(mixed_sector.find("combined.bin"), 12, "mixed-sector.bin");
+    mixed_sector.replace(mixed_sector.find("MODE1/2352"), 10, "MODE1/2048");
+    check("mixed-sector.cue", mixed_sector, true);
+    if (const auto disc = qilin::GdRom::open(root / "mixed-sector.cue")) {
+        std::array<uint8_t, 2048> data{};
+        if (disc->tracks[1].file_offset != 2048 || disc->tracks[2].file_offset != 6752 ||
+            !disc->read(45000, 1, data) || data[0] != 33) {
+            ++failed;
+            std::fprintf(stderr, "FAIL tracks with different sector sizes in one BIN\n");
+        }
+    }
+    auto overlapping = combined;
+    overlapping.replace(overlapping.find("INDEX 01 00:00:03"), 17, "INDEX 01 00:00:01");
+    check("overlapping.cue", overlapping, false);
+    auto past_end = combined;
+    past_end.replace(past_end.find("INDEX 01 00:00:03"), 17, "INDEX 01 00:00:04");
+    check("past-end.cue", past_end, false);
     {
         std::ofstream audio(root / "pregap.bin", std::ios::binary);
         audio.put(11);

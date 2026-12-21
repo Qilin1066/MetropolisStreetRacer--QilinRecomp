@@ -2105,13 +2105,23 @@ void test_identify() {
         {"Fixture (World)", "T-00000", "V1.002", "1ST_READ.BIN", zero, "", ""},
         {"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", sha, "", ""},
     };
-    const SupportedDisc elsewhere[] = {{"Fixture (World)", "T-00000", "V1.002", "ALT.BIN", sha, "", ""}};
+    const SupportedDisc elsewhere[] = {{"Fixture (World)", "T-00001", "V1.002", "ALT.BIN", zero, "", ""}};
+    const SupportedDisc renamed[] = {{"Fixture (World)", "T-00000", "V1.001", "ALT.BIN", sha, "", ""}};
+    const SupportedDisc launcher_only[] = {{"Fixture (World)", "T-00000", "V1.001", "ALT.BIN", zero, "", ""}};
 
     const Identity right = identify(cue, "Fixture (World)", discs);
     CHECK(right.ok && right.code == 0 && right.title == "Fixture (World)" && right.id == "T-00000" && right.version == "1.002");
     CHECK(right.message == "This is Fixture (World), T-00000 version 1.002: the right disc.");
     const Identity any = identify(cue, "", discs);
     CHECK(any.ok && any.code == 0);
+    const Identity reissue = identify(cue, "Fixture (World)", renamed);
+    CHECK(reissue.ok && reissue.checked && reissue.version == "1.002" && reissue.message.contains("under 1ST_READ.BIN"));
+    CHECK(!identify(cue, "", launcher_only).ok);
+    const GdFile alternate_files[] = {{"1st_read.bin", 0, 0}, {"msr.Bin", 0, 0}, {"sound/manatee.drv", 0, 0}};
+    CHECK(game_program(alternate_files, "MSR.BIN", "1st_READ.bin;1") == &alternate_files[1]);
+    CHECK(game_program(alternate_files, "ALT.BIN", "1st_READ.bin;1") == &alternate_files[0]);
+    CHECK(game_program(alternate_files, "ALT.BIN", "SOUND/MANATEE.DRV") == nullptr);
+    CHECK(disc_file(alternate_files, "SOUND/MANATEE.DRV") == &alternate_files[2]);
     // Another build's disc: readable, not the supported one.
     const Identity other = identify(cue, "Fixture (World)", other_first);
     CHECK(!other.ok && other.code == 3 && other.title == "Other Game (Europe)");
@@ -2129,7 +2139,7 @@ void test_identify() {
     const Identity absent = identify(cue, "Fixture (World)", elsewhere);
     CHECK(!absent.ok && absent.code == 3 && absent.title == "A SYNTHETIC DISC");
     CHECK(absent.message == "This disc (A SYNTHETIC DISC, product T-00000, version 1.002, regions Japan, USA and Europe) has no ALT.BIN, "
-                            "the game's program. This download is for Fixture (World), T-00000 version 1.002.");
+                            "the game's program. This download is for Fixture (World), T-00001 version 1.002.");
     CHECK(identify(cue, "No Such Build", discs).code == 2);
     // Another release of a supported game: the bootstrap names the game (its title, or its product
     // number's family) and the disc has its program, which none of the known builds is. It is built
