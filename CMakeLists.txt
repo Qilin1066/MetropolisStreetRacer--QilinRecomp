@@ -12,7 +12,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 16.0 CACHE STRING "oldest iOS the runtime runs on")
 endif()
 # The single source of the version number (see CHANGELOG.md for the scheme).
-project(MetropolisStreetRacerQilinRecomp VERSION 0.13.0 LANGUAGES C CXX)  # C: SDL3 and volk
+project(MetropolisStreetRacerQilinRecomp VERSION 0.14.3 LANGUAGES C CXX)  # C: SDL3 and volk
 
 # The runtime's fatal messages start with the game's short name, in every target that
 # compiles it.
@@ -129,9 +129,11 @@ endforeach()
 
 # ---- Disc image, IP.BIN and boot-file loaders: runtime code too (no std::format) ----
 # msr/recomp/known_builds.cpp: the game's own builds and disc, the one part that isn't shared.
+# msr/recomp/game_places.cpp: the frame-rate setters found by their shape (game_places.hpp).
 add_library(qilin_disc STATIC recomp/src/gdrom.cpp recomp/src/bootfile.cpp recomp/src/sha256.cpp
-    msr/recomp/known_builds.cpp)
-target_include_directories(qilin_disc PUBLIC recomp/src recomp/runtime)  # recomp/runtime: path.hpp, command_line.hpp
+    msr/recomp/known_builds.cpp msr/recomp/game_places.cpp)
+# msr/recomp: game_places.hpp, the places of the port's own parts in each known build.
+target_include_directories(qilin_disc PUBLIC recomp/src recomp/runtime msr/recomp)  # recomp/runtime: path.hpp, command_line.hpp
 target_link_libraries(qilin_disc PRIVATE chdr-static qilin_warnings)
 if(WIN32)
     target_link_libraries(qilin_disc PUBLIC shell32)  # CommandLineToArgvW (command_line.hpp)
@@ -211,6 +213,23 @@ qilin_dreamcast_tests(msr "Metropolis Street Racer")
 option(QILIN_BRINGUP "Note the guest instruction of each access in the game build" ON)
 
 if(QILIN_HOST)
+    if(WIN32)
+        FetchContent_Declare(rcheevos GIT_REPOSITORY https://github.com/RetroAchievements/rcheevos.git
+                             GIT_TAG 1433173220a7eaede6a9ed7a18e94117be1821e0 SOURCE_SUBDIR no-cmake)
+        FetchContent_MakeAvailable(rcheevos)
+        set(rcheevos_src "${rcheevos_SOURCE_DIR}/src")
+        file(GLOB rcheevos_sources "${rcheevos_src}/rapi/*.c" "${rcheevos_src}/rcheevos/*.c")
+        add_library(msr_rcheevos STATIC ${rcheevos_sources}
+            ${rcheevos_src}/rc_client.c ${rcheevos_src}/rc_compat.c
+            ${rcheevos_src}/rc_util.c ${rcheevos_src}/rc_version.c ${rcheevos_src}/rhash/md5.c)
+        target_include_directories(msr_rcheevos SYSTEM PUBLIC ${rcheevos_SOURCE_DIR}/include ${rcheevos_src})
+        target_compile_definitions(msr_rcheevos PRIVATE RC_DISABLE_LUA)
+        if(MINGW)
+            # Have rcheevos use its Windows clock instead of pulling Winpthreads into the kit.
+            set_property(SOURCE "${rcheevos_src}/rc_client.c" APPEND PROPERTY COMPILE_DEFINITIONS _STRICT_STDC=1)
+        endif()
+    endif()
+
     # pl_mpeg (MIT, one header) decodes the intro movie's MPEG-1 video and
     # separates its streams (msr/src/movie.cpp); pinned to a commit.
     FetchContent_Declare(pl_mpeg GIT_REPOSITORY https://github.com/phoboslab/pl_mpeg
@@ -247,9 +266,11 @@ if(QILIN_HOST)
     # The sound chip with the sound CPU (shinobi/src/sound_cpu.cpp) running a stand-in driver,
     # and CD audio through the disc reader (shinobi/src/disc_audio.hpp).
     add_executable(shinobi_aica_test shinobi/tests/aica_test.cpp shinobi/src/sound_cpu.cpp recomp/runtime/bus.cpp
-        recomp/runtime/dispatch.cpp recomp/runtime/system.cpp)
-    target_include_directories(shinobi_aica_test PRIVATE shinobi/src)
-    target_link_libraries(shinobi_aica_test PRIVATE dreamcast_hw qilin_platform qilin_warnings Threads::Threads)
+        recomp/runtime/dispatch.cpp recomp/runtime/system.cpp dreamcast/src/aica.cpp dreamcast/src/sound.cpp
+        dreamcast/src/sh4.cpp dreamcast/src/pvr.cpp dreamcast/src/ta.cpp)
+    target_include_directories(shinobi_aica_test PRIVATE shinobi/src dreamcast/src)
+    target_link_libraries(shinobi_aica_test PRIVATE qilin_runtime qilin_disc qilin_host_msr
+        qilin_platform qilin_warnings Threads::Threads)
     add_test(NAME shinobi_aica_test COMMAND shinobi_aica_test)
     # Extra environment for the tests that draw (VAR=value;...). CI's sanitizer run preloads the
     # Vulkan driver, so the loader's dlclose at vkDestroyInstance doesn't unmap it before the leak
@@ -293,6 +314,9 @@ if(QILIN_HOST)
 else()
     target_include_directories(shinobi_hw PRIVATE dreamcast/src)
     target_include_directories(shinobi_hw PUBLIC host/include)  # settings' value types, without the host implementation
+    # The guest clock the real-time clock counts from (dreamcast::guest_ns), which dreamcast_hw
+    # brings with the host layer.
+    target_sources(shinobi_hw PRIVATE dreamcast/src/clock.cpp)
 endif()
 
 # ---- The game's own port (msr/src): the launcher's replacement, the ADX decoder, the
@@ -328,6 +352,13 @@ set(QILIN_KIT_CXXFLAGS -ffp-contract=off -fno-fast-math -frounding-math)
 if(QILIN_BRINGUP)
     list(APPEND QILIN_KIT_CXXFLAGS -DQILIN_BRINGUP)
 endif()
+# Android's on-device build compiles the lifted code with the flags written in DeviceBuild.java
+# and DeviceRecipe.java (tools/player-kit/android), not from build-flags.txt.
+if(ANDROID AND QILIN_PLAYER_KIT AND NOT "${QILIN_KIT_CXXFLAGS}" STREQUAL "-ffp-contract=off;-fno-fast-math;-frounding-math")
+    message(FATAL_ERROR "the Android kit's lifted code is compiled on the device with -ffp-contract=off -fno-fast-math "
+                        "-frounding-math, not ${QILIN_KIT_CXXFLAGS}: configure it with -DQILIN_BRINGUP=OFF, or change "
+                        "tools/player-kit/android with it")
+endif()
 
 if(QILIN_HOST)
     find_package(Threads REQUIRED)
@@ -348,8 +379,19 @@ if(QILIN_HOST)
         target_link_options(msr_game INTERFACE -Wl,--stack,8388608)
     endif()
     add_library(msr_game_archive STATIC $<TARGET_OBJECTS:msr_game>)
+    if(TARGET msr_rcheevos)
+        target_sources(msr_game PRIVATE msr/src/retro_achievements.cpp)
+        target_link_libraries(msr_game PUBLIC msr_rcheevos qilin_imgui)
+        target_compile_definitions(msr_game PRIVATE MSR_RETRO_ACHIEVEMENTS QILIN_VERSION="${PROJECT_VERSION}")
+        list(APPEND QILIN_KIT_LIBRARIES msr_rcheevos)
+        install(FILES "${rcheevos_SOURCE_DIR}/LICENSE" DESTINATION LICENSES RENAME rcheevos.txt COMPONENT msr)
+        file(READ "${rcheevos_src}/rhash/md5.c" rcheevos_md5_source)
+        string(REGEX MATCH "^/[*][^*]*[*]/" rcheevos_md5_notice "${rcheevos_md5_source}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/rcheevos-md5.txt" "${rcheevos_md5_notice}\n")
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/rcheevos-md5.txt" DESTINATION LICENSES COMPONENT msr)
+    endif()
     # (iOS: an app, linked by the iOS kit's Xcode project, tools/player-kit/check-ios-kit.sh.)
-    if(NOT QILIN_IOS)
+    if(NOT QILIN_IOS AND NOT ANDROID)
         add_executable(msr_link_check tools/player-kit/link_check.cpp)
         target_link_libraries(msr_link_check PRIVATE msr_game)
     endif()
@@ -431,6 +473,10 @@ add_executable(qilin_tests recomp/tests/tests.cpp dreamcast/src/clock.cpp recomp
 target_link_libraries(qilin_tests PRIVATE qilin_core qilin_runtime qilin_platform msr_port qilin_warnings)
 target_include_directories(qilin_tests PRIVATE dreamcast/src)
 target_compile_definitions(qilin_tests PRIVATE QILIN_TEST_FRAME_RATE)
+if(QILIN_HOST)  # the widescreen (msr/src/game.cpp) reads the graphics chip's registers: the Dreamcast layer's
+    target_sources(qilin_tests PRIVATE msr/src/game.cpp)
+    target_compile_definitions(qilin_tests PRIVATE QILIN_TEST_WIDESCREEN)
+endif()
 qilin_tool(qilin_tests)
 add_test(NAME qilin_tests COMMAND qilin_tests)
 # The console's own hardware, alone (shinobi/tests/port_test.cpp): the real-time clock's and

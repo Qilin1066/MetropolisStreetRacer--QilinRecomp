@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <string>
 #include <filesystem>
 #include <system_error>
 
@@ -34,6 +35,29 @@
 #ifndef QILIN_APP
 #error "QILIN_APP (the game's short name) is the host layer's: link qilin_host_<game>"
 #endif
+#ifndef QILIN_VERSION
+#error "QILIN_VERSION (the project's version) is the game's library's: define it where QILIN_DREAMCAST_SOURCES are built"
+#endif
+
+// The build line's system and processor (open_log).
+#if defined(_WIN32)
+#define QILIN_PROGRAM_OS "Windows"
+#elif defined(__ANDROID__)
+#define QILIN_PROGRAM_OS "Android"
+#elif defined(QILIN_IOS)
+#define QILIN_PROGRAM_OS "iOS"
+#elif defined(__APPLE__)
+#define QILIN_PROGRAM_OS "macOS"
+#else
+#define QILIN_PROGRAM_OS "Linux"
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+#define QILIN_PROGRAM_ARCH "x86-64"
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define QILIN_PROGRAM_ARCH "ARM64"
+#else
+#define QILIN_PROGRAM_ARCH "another processor"
+#endif
 
 // Where the game was: rt::g_pc, which checked and bring-up builds note.
 #if defined(QILIN_CHECKED_MEMORY) || defined(QILIN_BRINGUP)
@@ -46,6 +70,9 @@ namespace rt = qilin::rt;
 
 namespace {
 
+// (A literal: the signal handler writes it as it is.)
+constexpr const char* kBuildLine = QILIN_APP_TITLE " QilinRecomp " QILIN_VERSION " (" QILIN_PROGRAM_OS " " QILIN_PROGRAM_ARCH ")";
+
 #if defined(_WIN32)
 // The C runtime's own filter, which this one takes the place of: it is what turns an exception
 // nobody caught into std::terminate (and so into `terminated`'s line), so it is called on
@@ -55,6 +82,7 @@ LPTOP_LEVEL_EXCEPTION_FILTER g_runtime_filter = nullptr;
 LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
     for (std::FILE* out : {stderr, rt::log_file()}) {  // (and into the log file)
         if (!out) continue;
+        std::fprintf(out, "%s\n", kBuildLine);
 #ifdef QILIN_PROGRAM_KNOWS_PC
         std::fprintf(out, QILIN_APP ": crashed: exception %08lX at host %p; the game was at %08X\n",
                      static_cast<unsigned long>(e->ExceptionRecord->ExceptionCode), e->ExceptionRecord->ExceptionAddress, rt::g_pc);
@@ -76,7 +104,7 @@ int g_log_fd = -1;
 // ends the program as it would have (with its core dump or crash report).
 // It runs on a stack of its own, so a used-up stack is reported too.
 void crashed(int sig, siginfo_t* info, void*) {
-    char line[200];
+    char line[256];
     size_t n = 0;
     const auto text = [&](const char* t) {
         while (*t && n < sizeof line - 1) line[n++] = *t++;
@@ -84,7 +112,8 @@ void crashed(int sig, siginfo_t* info, void*) {
     const auto hex = [&](unsigned long long v, int digits) {
         for (int k = digits - 1; k >= 0 && n < sizeof line - 1; --k) line[n++] = "0123456789ABCDEF"[(v >> (4 * k)) & 15u];
     };
-    text(QILIN_APP ": crashed: ");
+    text(kBuildLine);
+    text("\n" QILIN_APP ": crashed: ");
     text(sig == SIGSEGV ? "a segmentation fault"
          : sig == SIGBUS ? "a bus error"
          : sig == SIGILL ? "an illegal instruction"
@@ -109,6 +138,7 @@ void crashed(int sig, siginfo_t* info, void*) {
 // says, before the program ends. (Not std::abort: that would be reported
 // again as a crash.)
 [[noreturn]] void terminated() {
+    rt::log("%s", kBuildLine);
     if (const std::exception_ptr e = std::current_exception()) {
         try {
             std::rethrow_exception(e);
@@ -133,7 +163,15 @@ void crashed(int sig, siginfo_t* info, void*) {
 
 }  // namespace
 
+const char* build_line() { return kBuildLine; }
+
 void open_log() {
+    static bool opened = false;  // (the iPad's main opens it before it looks for the disc, and run again)
+    if (opened) return;
+    opened = true;
+    // The first line, on stderr too (and alone there where the log can't be written).
+    rt::set_build_line(kBuildLine);
+    std::fprintf(stderr, "%s\n", kBuildLine);
 #if !defined(QILIN_IOS)
     const std::filesystem::path dir = qilin::host::user_folder(), log = dir / QILIN_APP ".log";
     std::error_code ec;
@@ -145,6 +183,7 @@ void open_log() {
         return;
     }
     std::setvbuf(f, nullptr, _IONBF, 0);
+    std::fprintf(f, "%s\n", kBuildLine);
 #if !defined(_WIN32)
     g_log_fd = fileno(f);
 #endif
@@ -172,6 +211,33 @@ void report_crashes() {
         if (sigaction(sig, &action, nullptr) != 0) rt::log(QILIN_APP ": signal %d's crash report can't be set up", sig);
 #endif
 }
+
+std::string unchecked_note(const UncheckedDisc& d) {
+    const auto text = [](std::string_view v) { return std::string(v.empty() ? std::string_view("(none)") : v); };
+    std::string note = "unchecked build: " + text(d.title) + " (" + text(d.product) + " " + text(d.version) + "), " +
+                       text(d.boot_file) + " SHA-256 " + text(d.boot_sha256);
+    if (!d.ip_sha256.empty()) note += ", IP.BIN SHA-256 " + std::string(d.ip_sha256);
+    note += ".\n  This disc is " + text(d.game) + ", but not a build this port has been checked with: it was lifted with "
+            "the control flow the recompiler finds on its own, without the jump tables, callbacks and native parts a "
+            "checked build has, so it stops at the first indirect jump or call to code it didn't find, or at the first "
+            "thing the port doesn't do for it.\n  Please report this message, with the hashes above";
+    if (!d.issues.empty()) note += ", at " + std::string(d.issues);
+    note += ": they say which disc to add.";
+    return note;
+}
+
+namespace {
+std::string g_unchecked_note;  // (kept: rt::set_report_note keeps its pointer)
+}
+
+void set_unchecked(const UncheckedDisc& disc) {
+    if (!g_unchecked_note.empty()) return;
+    g_unchecked_note = unchecked_note(disc);
+    rt::log("%s", g_unchecked_note.c_str());
+    rt::set_report_note(g_unchecked_note.c_str());
+}
+
+bool unchecked() { return !g_unchecked_note.empty(); }
 
 void run_above_background() {
 #if defined(_WIN32)

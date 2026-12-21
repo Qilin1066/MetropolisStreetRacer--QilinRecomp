@@ -26,7 +26,9 @@
 #include "aica.hpp"
 #include "bios.hpp"
 #include "drive.hpp"
+#include "bootfile.hpp"
 #include "game.hpp"
+#include "game_places.hpp"
 #include "gdrom.hpp"
 #include "guest.hpp"
 #include "memory.hpp"
@@ -53,6 +55,13 @@
 #include "sha256.hpp"
 #include "sound_cpu.hpp"
 #include "system.hpp"
+#if defined(MSR_RETRO_ACHIEVEMENTS)
+#include "retro_achievements.hpp"
+#endif
+
+#if defined(__ANDROID__)
+#include <SDL3/SDL_main.h>
+#endif
 
 #if defined(QILIN_IOS)
 // iPadOS and iOS: SDL's own main starts UIKit and calls this file's main
@@ -99,26 +108,31 @@ std::optional<std::vector<uint8_t>> read_whole(const std::filesystem::path& p, s
 
 struct Disc {
     std::unique_ptr<shinobi::Drive> drive;
+    std::string program_name = "MSR.BIN";
     std::vector<uint8_t> program, ip_bin, movie;  // movie: MOVIES/MSR.SFD, the launcher's intro
 };
 
 // A file in an extracted disc folder, its path's parts matched without regard to case (the
 // disc's names are upper case; a copy's may not be).
 std::optional<std::vector<uint8_t>> read_in_folder(const std::filesystem::path& folder, std::initializer_list<std::string_view> parts,
-                                                   size_t limit) {
+                                                   size_t limit, bool* present = nullptr) {
     std::filesystem::path at = folder;
     for (const std::string_view part : parts) {
+        // Stepped with an error code: the range-for's increment throws on a folder entry that
+        // can't be read, which ended the game with "an exception nobody caught" instead of the
+        // missing file's message.
         std::error_code ec;
         bool found = false;
-        for (const auto& e : std::filesystem::directory_iterator(at, ec)) {
-            const std::string name = qilin::utf8_path(e.path().filename());
-            if (std::ranges::equal(name, part, [](char x, char y) { return std::toupper(static_cast<unsigned char>(x)) == y; })) {
-                at = e.path(), found = true;
+        for (std::filesystem::directory_iterator it(at, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string name = qilin::utf8_path(it->path().filename());
+            if (qilin::iso9660::same_path(name, part)) {
+                at = it->path(), found = true;
                 break;
             }
         }
         if (!found) return std::nullopt;
     }
+    if (present) *present = true;
     return read_whole(at, limit);
 }
 
@@ -131,10 +145,19 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
     if (std::filesystem::is_directory(path, ec)) {
         // Matched without regard to case, as the intro is: a copy made on a system that lowers
         // names (msr.bin) is the same disc.
-        auto program = read_in_folder(path, {"MSR.BIN"}, kRamEnd - kProgram);
-        if (!program || program->empty()) rt::fatal("%s: missing, oversized or unreadable MSR.BIN", shown.c_str());
-        d.program = std::move(*program);
         if (auto ip = read_in_folder(path, {"IP.BIN"}, kProgram - kIpBin)) d.ip_bin = std::move(*ip);
+        else rt::log("msr: no readable IP.BIN in %s (qilin extract writes it): its place in RAM (0x%08X) stays empty", shown.c_str(), kIpBin);
+        bool canonical_present = false;
+        auto program = read_in_folder(path, {d.program_name}, kRamEnd - kProgram, &canonical_present);
+        const auto bootstrap = qilin::IpBin::parse(d.ip_bin);
+        const auto boot = bootstrap ? qilin::iso9660::boot_name(bootstrap->boot_file) : std::string_view{};
+        if (!canonical_present && !boot.empty() && !qilin::iso9660::same_path(boot, "IP.BIN")) {
+            d.program_name = boot;
+            program = read_in_folder(path, {d.program_name}, kRamEnd - kProgram);
+        }
+        if (!program || program->empty())
+            rt::fatal("%s: missing, oversized or unreadable %s", shown.c_str(), d.program_name.c_str());
+        d.program = std::move(*program);
         if (load_intro) {
             if (auto movie = read_in_folder(path, {"MOVIES", "MSR.SFD"}, kMaxIntroBytes)) d.movie = std::move(*movie);
             else rt::log("msr: skipping missing or unreadable intro in %s", shown.c_str());
@@ -149,27 +172,38 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
     auto files = disc->files();
     if (!files) rt::fatal("%s: %s", shown.c_str(), files.error().c_str());
     for (const qilin::GdFile& f : *files)
-        if (f.path == "MSR.BIN") {
-            if (f.size > kRamEnd - kProgram) rt::fatal("%s: MSR.BIN is larger than RAM", shown.c_str());
-            auto bytes = disc->read_file(f);
-            if (!bytes) rt::fatal("%s: MSR.BIN: %s", shown.c_str(), bytes.error().c_str());
-            d.program = std::move(*bytes);
-        } else if (load_intro && f.path == "MOVIES/MSR.SFD" && f.size <= kMaxIntroBytes) {
-            if (auto bytes = disc->read_file(f)) d.movie = std::move(*bytes);
-            else rt::log("msr: cannot read intro in %s: %s", shown.c_str(), bytes.error().c_str());
+        if (load_intro && qilin::iso9660::same_path(f.path, "MOVIES/MSR.SFD")) {
+            if (f.size > kMaxIntroBytes) {
+                rt::log("msr: the intro in %s is %llu bytes, more than the %u MB allowed for it (a damaged image?): not shown",
+                        shown.c_str(), static_cast<unsigned long long>(f.size), kMaxIntroBytes >> 20);
+                load_intro = false;  // said why: not again below
+            } else if (auto bytes = disc->read_file(f)) {
+                d.movie = std::move(*bytes);
+            } else {
+                rt::log("msr: cannot read intro in %s: %s", shown.c_str(), bytes.error().c_str());
+                load_intro = false;
+            }
         }
-    if (d.program.empty()) rt::fatal("%s: no MSR.BIN on this disc (is it Metropolis Street Racer?)", shown.c_str());
     if (load_intro && d.movie.empty()) rt::log("msr: skipping missing or unreadable intro in %s", shown.c_str());
     auto ip = disc->system_area();
     if (!ip) rt::fatal("%s: IP.BIN: %s", shown.c_str(), ip.error().c_str());
     d.ip_bin = std::move(*ip);
+    const auto bootstrap = qilin::IpBin::parse(d.ip_bin);
+    const auto* program = qilin::game_program(*files, "MSR.BIN", bootstrap ? std::string_view(bootstrap->boot_file) : std::string_view{});
+    if (!program || program->size == 0) rt::fatal("%s: no game program on this disc", shown.c_str());
+    d.program_name = program->path;
+    if (program->size > kRamEnd - kProgram) rt::fatal("%s: %s is larger than RAM", shown.c_str(), program->path.c_str());
+    auto bytes = disc->read_file(*program);
+    if (!bytes) rt::fatal("%s: %s: %s", shown.c_str(), program->path.c_str(), bytes.error().c_str());
+    d.program = std::move(*bytes);
     d.drive = shinobi::Drive::of_image(std::move(*disc));
     return d;
 }
 
 // Bring-up: every five seconds of guest time, a line saying where the game is (the instruction
 // of its last access outside the CPU's registers) and how many pictures it has shown, so a
-// run that shows nothing still says whether the game is running and where.
+// run that shows nothing still says whether the game is running and where. Only with
+// QILIN_PROGRESS=1 (dreamcast::video::on_blank): a player's errors log stays free of it.
 void progress() {
     // Every five seconds of guest time (the blanks' rate can change: frame_rate.cpp).
     static uint64_t reported = 0;
@@ -193,10 +227,34 @@ int run(int argc, char** argv) {
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
     argv = command_line.values();
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: msr <disc image (.cue, .gdi or .chd), or a folder of the extracted disc>\n");
-        return 1;
+    // A wrong command line opens no log (that would move the last run's to <game>.old.log):
+    // the build line and the usage to stderr.
+    // --version and --help answer on stdout and exit 0, as qilin's do: taken as a disc's path, they
+    // opened the log (moving the last run's to msr.old.log) only to stop on a file not found.
+    if (argc == 2 && (std::strcmp(argv[1], "--version") == 0 || std::strcmp(argv[1], "-V") == 0)) {
+        std::printf("%s\n", dreamcast::program::build_line());
+        return 0;
     }
+    const bool help = argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0);
+    if (argc != 2 || help) {
+        std::fprintf(help ? stdout : stderr,
+                     "%s\nusage: msr <disc image (.cue, .gdi or .chd), or a folder of the extracted disc>\n"
+                     "       msr --version | --help\n",
+                     dreamcast::program::build_line());
+        return help ? 0 : 1;
+    }
+#if !defined(QILIN_IOS)  // (an app runs once, in a container of its own)
+    // One copy of the game to a data folder (qilin/host/paths.hpp), before the log is turned over:
+    // a second (Play pressed twice, a shortcut beside the launcher) moved the first's log to
+    // msr.old.log and wrote its settings and memory cards over the first's. 3 s: a restart (the
+    // menu's "Restore and restart") starts the next copy just before this one ends.
+    if (!qilin::host::lock_user_folder(3000)) {
+        std::fprintf(stderr, "%s\n", dreamcast::program::build_line());
+        rt::fatal("Metropolis Street Racer is already running with the data folder %s. Close it first: two copies would "
+                  "overwrite each other's saves and settings",
+                  qilin::utf8_path(qilin::host::user_folder()).c_str());
+    }
+#endif
     // The log, crash reports and the process's priority (dreamcast/src/program.hpp).
     dreamcast::program::open_log();
     dreamcast::program::report_crashes();
@@ -206,12 +264,30 @@ int run(int argc, char** argv) {
     dreamcast::set_command_line(argc, argv);  // for the menu's "Restore and restart"
     const char* headless = std::getenv("QILIN_HEADLESS");
     const bool load_intro = !(headless && *headless && *headless != '0');
-    Disc disc = read_disc(qilin::native_path(argv[1]), load_intro);
+    // Static, as the memory below: the CD audio (the sound thread) reads the image and the boot
+    // ROM's GD-ROM calls use the drive until the process ends, after run has returned (a stop's
+    // report, the game's end). A local here was freed under them as run returned.
+    static Disc disc;
+    disc = read_disc(qilin::native_path(argv[1]), load_intro);
     // The game this build was lifted from, and nothing else: lifted code is that file's.
     const std::string sha = qilin::sha256_hex(disc.program);
     if (sha != rt::g_lifted_sha256)
-        rt::fatal("this disc's MSR.BIN (SHA-256 %s) isn't the one this build was made from (%s)", sha.c_str(),
-                  rt::g_lifted_sha256);
+        rt::fatal("this disc's %s (SHA-256 %s) differs from the program used for this build (%s). "
+                  "Start the game with the disc image it was built from, or build it again from this one.",
+                  disc.program_name.c_str(), sha.c_str(), rt::g_lifted_sha256);
+    // Another build of the game than the port's (qilin lift --unchecked made it from this disc's
+    // MSR.BIN): no places for the port's own parts (game_places.hpp), and every stop says what the
+    // disc is and what to report.
+    const msr::GamePlaces* const places = msr::game_places(sha);
+    if (!places) {
+        const auto ip = qilin::IpBin::parse(disc.ip_bin);
+        static const std::string ip_sha = qilin::sha256_hex(disc.ip_bin);
+        static const std::string title = ip ? ip->title : std::string(), product = ip ? ip->product_number : std::string(),
+                                 version = ip ? ip->version : std::string();
+        dreamcast::program::set_unchecked({.game = "Metropolis Street Racer", .title = title, .product = product, .version = version,
+                                           .boot_file = disc.program_name, .boot_sha256 = sha, .ip_sha256 = ip_sha,
+                                           .issues = "https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues"});
+    }
 
     // Static: run returns (a stop's report, the game's end) with the sound, interrupt and display
     // threads still using guest memory, and main ends the process without destructors. A local
@@ -220,6 +296,28 @@ int run(int argc, char** argv) {
     if (!memory.ok()) rt::fatal("can't map the guest's memory: %s", memory.error());
     rt::g_mem = memory.base();
     load_program(disc.program, disc.ip_bin);
+
+#if defined(MSR_RETRO_ACHIEVEMENTS)
+    msr::ra::register_game([path = qilin::native_path(argv[1])] {
+        const auto ip = qilin::IpBin::parse(disc.ip_bin);
+        if (!ip || !qilin::iso9660::same_path(qilin::iso9660::boot_name(ip->boot_file), "1ST_READ.BIN")) return std::string{};
+        // Hash from the original disc independently of the guest drive's open handles.
+        if (disc.drive->image()) {
+            const auto image = qilin::GdRom::open(path);
+            if (!image) return std::string{};
+            const auto files = image->files();
+            if (!files) return std::string{};
+            for (const auto& file : *files) {
+                if (!qilin::iso9660::same_path(file.path, "1ST_READ.BIN") || file.size > rt::GuestMemory::kRamSize) continue;
+                const auto bytes = image->read_file(file);
+                return bytes ? msr::ra::hash_disc(disc.ip_bin, *bytes) : std::string{};
+            }
+        } else if (auto bytes = read_in_folder(path, {"1ST_READ.BIN"}, rt::GuestMemory::kRamSize)) {
+            return msr::ra::hash_disc(disc.ip_bin, *bytes);
+        }
+        return std::string{};
+    }, {memory.ram(), rt::GuestMemory::kRamSize});
+#endif
 
     shinobi::map_onchip();
     dreamcast::map_pvr();
@@ -231,17 +329,31 @@ int run(int argc, char** argv) {
     // carries is.
     const shinobi::sound_cpu::Session sound_cpu(std::nullopt);
     // CD audio from the disc image (a folder of extracted files has none).
-    std::optional<shinobi::DiscAudio> disc_audio;
+    static std::optional<shinobi::DiscAudio> disc_audio;  // static, as the disc: the sound thread reads it to the end
     if (const qilin::GdRom* image = disc.drive->image()) disc_audio.emplace(*image);
     dreamcast::map_aica(disc_audio ? &*disc_audio : nullptr);
+    if (places) dreamcast::video::offer_draw_distance();
     dreamcast::video::start();
     msr::play_intro(std::move(disc.movie));  // the launcher's cold start, before the game's sound starts
     dreamcast::sound::start();
     shinobi::install_bios(*disc.drive);
-    msr::install_launcher();
-    msr::install_console_settings();
-    msr::install_frame_rate();
-    msr::set_after_camera(msr::widen_view);  // widescreen (game.cpp)
+    msr::use_game_places(places);
+    if (places) {  // (an unchecked build has none of the port's own parts: game_places.hpp)
+        msr::install_launcher(places->start_program);
+        msr::install_console_settings(*places);
+        // The refresh the program starts with, from its file (where it's loaded: kProgram).
+        double own_refresh = 60.0;
+        if (const uint32_t at = places->frame_rate.refresh - kProgram; at < disc.program.size() && disc.program.size() - at >= 4) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, disc.program.data() + at, 4);
+            own_refresh = static_cast<double>(rt::f32(bits));
+        }
+        msr::install_frame_rate(*places, own_refresh);
+        msr::set_after_camera([](rt::Context& c) {
+            msr::widen_view(c);
+            msr::extend_draw_distance(dreamcast::video::draw_distance());
+        });
+    }
     // A GD-ROM DMA's end is the system bus's normal event 14 (0xA40), delivered at the next poll.
     // (Only the normal events 0xA00-0xAE0 are that; another would wrap into a wrong event.)
     shinobi::set_bus_event([](rt::Context& c, uint32_t event) {
@@ -257,6 +369,7 @@ int run(int argc, char** argv) {
         rt::Context c;
         c.r[15] = kStackTop;
         c.fpscr = 0x00040000u;  // DN = 1: denormals flushed, as the console starts
+        rt::set_rounding(c.fpscr);  // to nearest: a restart can come from code rounding to zero
         c.vbr = 0x8C000000u;    // the boot ROM's: start-up copies its exception code there (0x8C130918)
         try {
             rt::call_guest(c, kProgram);
@@ -355,6 +468,7 @@ char* g_args[3];
 
 int main(int argc, char** argv) {
     qilin::host::ios::start();
+    dreamcast::program::open_log();  // the build line first, even where no disc is found (run's call then does nothing)
     rt::on_fatal(qilin::host::ios::show_fatal);
     g_disc = disc_in_documents();
     if (qilin::host::ios::self_test()) {

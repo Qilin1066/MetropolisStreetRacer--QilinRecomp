@@ -77,7 +77,8 @@ const Device* device_at(uint32_t a, unsigned n) {
 // RAM through an address guest.hpp's fast path doesn't take (none, as all
 // sixteen views are mapped; kept for a bus access made on RAM's behalf).
 uint8_t* ram(uint32_t a, unsigned n) {
-    if (!in_ram(a) || ((a & 0x00FFFFFFu) + n) > 0x01000000u) return nullptr;
+    // (In 64 bits: a length near 4 GB wrapped the sum, and the copy ran outside guest memory.)
+    if (!in_ram(a) || uint64_t{a & 0x00FFFFFFu} + n > 0x01000000u) return nullptr;
     return g_mem + a;
 }
 

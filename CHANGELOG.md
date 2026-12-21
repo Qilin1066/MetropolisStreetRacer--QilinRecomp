@@ -11,10 +11,132 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-18
+
+- Fix the GCC 14 build by trimming the intro's decoded audio buffer at the ADX end marker.
+
+## [0.14.2] - 2026-12-18
+
+- `msr --version` and `msr --help` answer (exit 0) instead of opening the log, which moved the last run's to `msr.old.log`, and stopping on a file named `--version`.
+- `qilin identify`: the North American disc whose `MSR.BIN` isn't the known file is called what it is, a damaged or modified dump to check against Redump or dump again, instead of "a release of the game this port hasn't been checked with"; text that isn't UTF-8 (a Latin-1 file name, a system message in the code page) no longer makes its JSON answer unreadable; a failed write of its answer exits 2 instead of 0; `--build` without a value or given twice is said so; a path that can't be made UTF-8 gives a JSON answer instead of an abort.
+- `qilin`: an empty (0-byte) track file is reported as empty (copy or download it again) instead of "isn't a whole number of 2352-byte sectors"; `armlift` on the game's `MSR.BIN` stops with a message instead of lifting the SH-4 program as ARM code over the sound driver; an option where a value should be (`--out --unchecked`) is refused; `extract` looks for the boot file before writing a gigabyte; a file read short or a folder given as a file is refused; JSON printed to standard output is checked to the end; `--help`; `--unchecked` in the usage.
+- The intro movie keeps its pictures with its sound after a stall (a window dragged or resized, a PC that hitched) instead of racing to catch up, and can be skipped, with the window answering, while it waits for a picture.
+- The intro's sound: a stream cut short plays what it has instead of nothing, CRI's end-of-stream frame ends it instead of a burst of noise, and an encrypted stream is refused instead of played as noise.
+- A rival's lights fade in as its car comes into view at more than 30 pictures a second, instead of snapping on.
+- The sound driver's bus error is reported at the sound CPU's instruction, with its registers, instead of the SH-4's (0 in a release build).
+- A write to the boot ROM (a null-pointer store) is dropped, as the console drops it, instead of stopping the game; a zero-byte stream transfer fails instead of raising an endless DMA end.
+- Guest threads (the game's tasks) get 8 MB of stack, as the main thread has, on every system: on Linux and macOS a task with deep calls crashed with no report at 1 MB.
+- The ARM lifter stores a base register written back by the same store as it was before (`str r0,[r0],#4`), and a word loaded into the pc is a word address; the SH-4 lifter stops on an instruction run in the precision it isn't defined for (fmac, fipr, ftrv, fsca, fsrra, fldi0/1 in double precision; fcnvsd/fcnvds in single) instead of running it, and no longer writes `rN = rN;` (Clang's -Wself-assign).
+- Differential test: functions right in any floating-point mode are tried in other modes again (the marker it looked for had gone, so none were); mode stops no longer count as reading FPSCR; a run that tested nothing, or crashed the harness, fails; a `--gen` folder without an `rts ; nop` function is said so.
+- Players' downloads: the Windows README can no longer be shipped cut off by a template mistake; RecompLauncher's saves and settings panels follow `MSR_SAVE_DIR` too (`--save-env`); release notes list every download whichever workflow creates the release, with a link to the changes; the Android APK's version is checked against CMakeLists.txt as the other downloads' are.
+- Android: a disc the check refuses shows what identify said ("This disc isn't a version this download knows...") instead of "Disc check failed (3)"; after a failed build or import, "Save troubleshooting log" saves the build log; a build that ends after the player left the screen no longer crashes the app; the folder picker's text says the disc needs a folder of its own (Android doesn't let an app open Download itself).
+- Docs: THIRD_PARTY.md lists what the Android APK carries; README and the Android workflow say what the emulator check runs (an x86_64 self-test build); the macOS README lists the iOS kit; docs/platforms.md's launcher version and runner; comments no longer call the project GPL-3.0 (LICENSE: all rights reserved).
+- A build made unchecked from another release's disc, started with a different image, says so and what to do, instead of "this build plays only the North American disc".
+- Tests: the boot ROM's GD-ROM calls are tested (a stream piece by piece, the zero-byte and over-long transfers, a stream ended by a new one, a DMA read, the high-density table of contents, a program start forgetting requests).
+- Tests: the folder drive's test folder is named for the program, so 18 Wheeler's tests running at the same time no longer remove it.
+- Android (from 18 Wheeler's app): a cue sheet with a UTF-8 byte-order mark no longer loses track 1; a sheet naming a track twice in different case copies it once; other files in the chosen folder with the same name or a "/" no longer refuse the import (only the disc's own files must be unique); the free space is checked before copying, and replacing a disc no longer needs room for two copies; error dialogs say the message, not "java.io.IOException", and a failed build shows the build log's last lines; "Save troubleshooting log" saves msr.log, msr.old.log and the build log in one file; a file picked as a CHD is checked by its header before it is copied; a double tap on Play no longer ends the game just started; Play without a controller says there are no touch controls; the screen stays on while copying or building; a language, font-size or display-size change no longer ends the game or the copy under way; the app has its icon; the device compiles several lifted files at once; TVs get their low-latency mode. A plain-Java check (`tools/player-kit/android/check-java.sh`) runs in the APK workflow.
+- Only one copy of the game runs on a data folder: a second (Play pressed twice, a shortcut beside the launcher) says the game is already running and ends, instead of moving the first's log to `msr.old.log` and writing its settings and memory cards over the first's.
+- At more than 30 pictures a second, a race restarted mid-race settles its cars on their true values instead of on velocities shown in the port's units (a quarter of the game's at 120) and poses between steps.
+- Recompiler: the floating-point exit modes settle however deep calls are nested (after 16 rounds they were left part way, without a word, and the outer callers lifted for a mode their callees no longer returned in), and end for recursion whose mode flips each round; a pool word code may write (the libraries' handler table) is called where it points at run time, not at the function it first held; a literal the code reads or writes through, or whose bytes use a register no caller sets as an address, is a pointer to data and no longer made a function from whatever its bytes decode as (18 Wheeler's European disc had five such functions; this disc's lift is unchanged); the ARM lifter stores a base register that the same `stm` writes back as the ARM7 does (the old value only as the lowest register).
+- Disc images: a cue or gdi sheet saved as UTF-16 (Notepad's "Unicode") or with classic Mac line ends (CR alone) is read instead of refused ("NUL in track sheet", or one long line).
+- A stop on one of the game's tasks (a guest thread, on a stack of its own) shows its call chain; the report showed none.
+- Tests: the widescreen's view (widened from the game's own values each picture, never twice over, a value the game sets again widened anew, menus at 4:3), the race's setup at high frame rates, the deep and recursive exit modes, calls through writable pool words, literals read through, `stm` with the base in its list, UTF-16 and CR-only sheets, a task's backtrace.
+
+## [0.14.1] - 2026-12-18
+
+- Windows players can opt in to RetroAchievements Casual mode from the RetroAchievements tab in F1 settings. Sign in there to load achievements for the disc and record unlocks during that session.
+
+## [0.14.0] - 2026-12-17
+
+- Another region's or version's disc of the game (its bootstrap names Metropolis Street Racer) is now taken by the launcher: `qilin identify` answers it as "a release of the game this port hasn't been checked with, so it is built unchecked" (exit 0, `"checked": false`) with its title, product, version, `MSR.BIN`'s and IP.BIN's SHA-256 and where to report it, instead of refusing it; the download's steps (desktop and Android) pass `--unchecked` to `qilin lift`, which the USA build ignores. Its saves go to the same memory card as the USA disc's. README "Your disc" has a new "Other versions" paragraph.
+- Tests no longer fail only because other builds are loading the computer: the sound output test waits for SDL's dummy device to ask for samples (up to 30 s after the old minimum) instead of judging after a fixed 300 ms or 0.3-0.6 s of puts; shinobi_aica_test gives the sound CPU's thread 30 s rather than 2 s to leave reset.
+- Another region's or version's disc can be tried unchecked: `qilin lift --unchecked` lifts a program the port doesn't know with the control flow the recompiler finds on its own, and the game then stops at the first indirect jump or call it couldn't follow, with the disc's title, product number, version and hashes to report. The build-specific places the port's own parts use (the console settings, the launcher, the frame rate, the widescreen) are a row per build beside its known build (`msr/recomp/game_places.hpp`); the frame-rate setters and the race clock's steps can be found by their shape, and the frame rate takes the program's own display refresh instead of assuming 60 Hz (a PAL program at 50 Hz runs its blanks at 50). The North American disc's lift is byte-identical.
+- The errors log (`run-errors.log`, whose last lines the launcher shows after a crash) no longer gets a progress line every five seconds ("msr: 120 s: ... pictures shown"), which pushed the real error out of view: the line is now a debug option, `QILIN_PROGRESS=1`.
+- iPad: when the app leaves the front (Control Centre, a call, the home screen), drawing stops at that moment, as the system requires, instead of at the game's next look at its events, by which time a picture could already have been sent to the GPU in the background.
+- On a 50 Hz screen with vsync on, the game no longer runs a sixth slow: pictures are presented at most at the screen's rate instead of each present holding up the game's 60 vertical blanks a second.
+- A race frame rate the PC can't keep up with no longer puts part of the game in slow motion (the race clock, the scenery, what moves a set step a picture): the game is told the rate the pictures really come at, up to the one chosen.
+- Disc images: a CUE or GDI sheet whose track names aren't UTF-8 is reported as such (save it as UTF-8) instead of "The recompiler failed", and a disc on a RAM disk or network mount that can't give its files' full paths is read all the same.
+- Extracting the disc to a drive without room for it now says how much space is needed, before writing anything; it failed near the end with "cannot write <file>".
+- A crash in a game task started by another task is reported as a crash, instead of the program failing with no report.
+- The game's exit and the soft reset (A+B+X+Y+Start) finish writing a save in progress before the program ends; a save made just before was lost.
+- A streamed disc read that the game finished with no longer stops the game when the loader asks about it once more ("a transfer from a stream that isn't open").
+- After an interrupt, the game's floating-point rounding mode is put back as it was (it stayed at round-to-nearest).
+- A sound output chosen in the settings and then unplugged (a USB or Bluetooth headset) no longer leaves the game silent: the sound moves to the system's default output.
+- Overlapping see-through surfaces at the same depth are blended in the order the game drew them, and a scene with more than 64 see-through shadow volumes no longer stops the game (the rest are left out, with one line in the log).
+- A display that briefly loses its picture (a monitor plugged or unplugged, a mode switch) no longer ends the game; it waits up to five seconds for it to come back. Android: the swapchain is no longer rebuilt over and over on phones held in landscape.
+- Closing the window while the settings menu is open keeps the changes made in it; a settings file that can't be saved shows a message on screen; binding a control while the left stick is pushed binds the button pressed, not a D-pad direction.
+- A save is written even when its history copy can't be made (the log says so); before, the save itself was skipped. A looping sound whose loop is empty ends instead of stopping the game.
+- Launcher: a CUE or GDI sheet whose track names aren't UTF-8 gives a message instead of crashing; a download error that merely contains "403" or "429" is no longer reported as GitHub's rate limit; crash reports include the newest F9 capture; two results finishing in one frame are both shown; macOS no longer leaves an `open` process behind for each button that opens a page. Windows: a game restarted by "Restore and restart" writes to the same log as before.
+- The end of the intro movie's sound is no longer cut off: after the last picture the rest of it plays out (at most 3 s, still skippable).
+- After a restart (the attract demo handing back, LAUNCH BROWSER) that follows a race drawn at more than 30 pictures a second, the game's start-up runs at the console's 60 Hz again, not at the race's rate.
+- README and docs/runtime.md describe the widescreen HUD as it is (its corner pieces at the screen's corners) and say the USA disc's text is English whatever the language setting.
+- Go back to the title screen when LAUNCH BROWSER is chosen, instead of stopping the game (the port has no web browser).
+- Stop a second crash after the game stops or ends: the disc and its CD audio stay open while the sound thread still reads them.
+- README: a "Your disc" section says which release works (USA `MK-51012` 1.010), which files the download reads (`.cue`/`.bin`, `.gdi`, `.chd`; not `.cdi`, `.iso` or an archive), how to make one from your own console and how to check it (`MSR.BIN`'s SHA-256 and `qilin identify`'s answer).
+- `qilin identify` on a disc this download doesn't support now names its region and the kind of file chosen (".gdi image"), as well as its product and version, and, run without `--build`, the release(s) the download is for.
+- The download's README lines up its "What's in here" list (the long "Play Metropolis Street Racer" name pushed the first line out of its column).
+- The launcher: a build that fails because the drive filled up says so, naming the drive and its free space (it said only "failed (exit code 1)", with "No space left on device" in build.log), and its text wraps only between words (a file type such as `.wbfs` was split as "(." and "wbfs").
+- Windows: the data folder's `.lock` file is no longer left behind after the game closes. It is deleted when it is let go, by the game or by Windows however the game ends, as in Billy Hatcher; a player took the one left there for a sign the game hadn't closed properly.
+- Android: every release now has an APK (`-android.apk`) that builds the game on the phone or tablet from your own disc, with no PC needed. It's signed with the same key every release, so updates install over it; an earlier preview APK must be uninstalled first. You can choose a CHD file, or a folder holding a GDI or CUE sheet and its track files. The game is now linked without OpenGL ES (it draws with Vulkan), which the phone's build was missing. Android's own rotation of the picture is used, so it's no longer shown sideways and stretched in landscape. CI builds the APK and runs its on-device toolchain in an Android emulator before each release.
+- The recompiler (shared with 18 Wheeler--QilinRecomp) now also finds functions that follow nop padding after data and are reached only through a table of pointers.
+
+## [0.13.10] - 2026-12-16
+
+- Fix the Test Drive crash after choosing a city: the recompiler now finds the callbacks the game reaches only through stored pointers (#12, #9).
+- Take controller and keyboard input in the settings menu every time it is opened, not only the first time.
+- Put the build's version and platform on the first line of every log and crash report.
+- Stop a clipped sample's overshoot carrying into the following samples of ADX music and sound.
+- Stop the game crashing when a disc folder holds an entry it can't read.
+- Tell the player what to do at the wrong-disc and LAUNCH BROWSER stops, and name a missing `IP.BIN` or an intro over the size limit in the log.
+- Correct the README: the Mac download needs macOS 14.5 (not 10.15), widescreen and high refresh rates are done, and the Aspect ratio and Frame rate settings are named.
+
+## [0.13.9] - 2026-12-15
+
+- Lift the indirect Test Drive callback used when choosing a city.
+- Fix Windows descriptor-pool compiler warnings and use valid CUE test sector positions.
+
+## [0.13.3] - 2026-12-14
+
+- Fix Windows launchers reporting a complete player kit as incomplete
+- Fix a compiler error in the desktop launcher build
+- Verify recovered Dreamcast restore transactions
+- Handle long Windows launcher input and tool paths
+- Fix Windows launcher reopening player kit files
+- Publish display state only after a successful present
+- Recover playback across audio device and queue changes
+- Journal Dreamcast save restores until the staged replacement commits
+- Keep Dreamcast memory card writes and save snapshots consistent during retries
+- Keep the active Android game intact until its replacement is ready
+- Recover Android on-device builds and serialize game imports
+- Keep Dreamcast screen captures and RAM dumps aligned with picture requests
+- Preserve pending F9 reports on exit and track accepted presents
+- Finish F9 reports with the readable frames collected
+- Keep settings navigation in focus and consume picture preview presses
+- Route Escape to active settings widgets and reset menu state between visits
+- Track settings shortcuts in event order and honor binding deadlines
+- Keep settings menus usable after resizing, reopening and controller changes
+- Fix Vulkan settings menu initialization and format recovery
+- Select a compute-capable Vulkan queue from complete device lists
+- Fix swapchain capture policy and reject oversized headless resizes
+- Honor screenshot cancellation and complete requests on window close
+- Use FSR only for supported viewport upscaling
+- Reuse Dreamcast framebuffer attachments and descriptor capacity
+- Reclaim idle Dreamcast texture upload buffers
+
+## [0.13.2] - 2026-12-14
+
+### Fixed
+
+- Fixed Windows launchers reporting a complete player kit as incomplete when opening the icon object or another file with an extended-length path. [Issue #11](https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues/11)
+
+## [0.13.1] - 2026-12-13
+
 ### Changed
 
 - **The lifted code keeps RAM's base in a register** (as Toy Commander's lifter does): each function copies `rt::g_mem` into a local at its start (`QILIN_MEM`) and passes it to the memory accessors (`rt::ld32(mem, a)`), where the global was loaded again after every store and call (a four-push prologue loaded it four times). The game's program is 1.5% smaller (26.8 to 26.4 MB), and the scripted first race (docs/runtime.md, 176 s) used 28.2 s of the game thread's CPU instead of 31.0 (two runs each); the physics log and car states are byte for byte the same.
 - **Saves are written off the game's thread** (Toy Commander's `SaveWriter`, `dreamcast/src/save_history.cpp`): a memory-card block or a flash write copies the contents and returns; a writer thread writes the file safely (a temporary file, flushed, renamed over) and makes the save history's backup before the first write of a save. Each block was a whole 128 KB file written and flushed on the game's thread: 8.5 ms on average, up to 28 ms, measured on this PC's drives; a save of many blocks now writes the card once. A write that fails is logged and the next block refused, as before; quitting, a restart and a stop wait for the writes in hand.
+- **Smoother edges at a higher internal resolution** (shared `host/shaders/plain.frag`, from Toy Commander): where the picture is drawn larger than the window shows it (supersampling), each window pixel is now the average of the frame's pixels under it, in linear light, instead of one bilinear tap that skipped most of them. `qilin_vktest` checks a 4x picture of one-pixel stripes comes out as their average.
+- SMAA runs at its ULTRA preset (was HIGH): fainter edges found, and long and diagonal edges followed further.
 - The host layer (`host/`) is its own shared group, `host`, carried by all three Dreamcast ports and Tokyo Bus Guide--QilinRecomp (PlayStation 2), with Toy Commander's as the master (`tools/shared/manifest.json`, `tools/shared/host.sha256`). Merged with Tokyo Bus Guide's: SMAA and FSR 1 in their own file (`host/src/post.cpp`), the pipeline cache's and cache files' code, the picture's layout, the sticks' dead zone; with vsync and low latency the swapchain keeps the fewest images, waits for a picture are bounded by the refresh's budget, and a dropped picture is reported. The data folder is `MSR_SAVE_DIR`, then `QILIN_SAVE_DIR`, then on Windows a kit's `data_folder`, then the per-user folder, as before. New host tests: `qilin_layout_test`, `qilin_pipeline_cache_test`, `qilin_paths_game_variable_test`, `qilin_audio_out_test`, `qilin_folder_lock_test`, `qilin_cache_file_test`, `qilin_analog_test`.
 - **The code shared with the other Dreamcast ports is now identical copies, checked** (`docs/shared-code.md`). `host/`, `dreamcast/`, the player kit's scripts and the CI workflows are Toy Commander--QilinRecomp's files, copied by `tools/shared/sync.py` and checked by a new ctest, `shared_files_check`; what differs between the projects is in `tools/game.conf`. The build calls the shared CMake functions (`host/host.cmake`, `dreamcast/dreamcast.cmake`): the libraries are now `qilin_host_msr` and `dreamcast_menu_msr`. The program's log, crash reports and priority are the shared `dreamcast/src/program.cpp`, and CD audio reaches the sound chip through `dreamcast::CdAudio` (`shinobi/src/disc_audio.hpp`).
 - **The console below the lifted Shinobi library moved to `shinobi/`** (namespace `shinobi`): the boot ROM's system calls and font, the on-chip registers, the real-time clock, the drive and the sound CPU, with their tests (`shinobi_port_test`, `shinobi_aica_test`; once `msr_port_test` and `dreamcast_aica_test`), in the new library `shinobi_hw`. They and `recomp/` are the `lifted-shinobi` group, the same files in 18 Wheeler--QilinRecomp, of which this repository is the master.

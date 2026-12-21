@@ -204,9 +204,29 @@ void set_cd_pan(unsigned input, uint32_t value) {
     g_regs[0x2040u + 4 * input] = static_cast<uint8_t>(p & 0x1F);
 }
 
-// The sound chip's interrupt to the SH-4 (MCIPD's bit 5): the system bus's
-// external event 1.
-void interrupt_sh4() { raise_external_event(1); }
+// The sound chip's interrupts to the SH-4: MCIEB (0x28B4) enables them,
+// MCIPD (0x28B8) has those pending, and writing ones to MCIRE (0x28BC)
+// clears them. The chip's line, the system bus's external event 1, is up
+// while one is both pending and enabled (the external status follows the
+// line: pvr.cpp). The driver raises bit 5; both games' audio managers enable
+// it when they install the driver and, in their handler of event 0xB20,
+// write it to MCIRE before they read the messages (Toy Commander's
+// 0x8C08339C, from its handler 0x8C069A06), as with the real driver.
+constexpr uint32_t kMciEb = 0x28B4u, kMciPd = 0x28B8u, kMciRe = 0x28BCu, kToSh4 = 0x20u, kMciBits = 0x7FFu;
+uint32_t chip_word(uint32_t off) {
+    uint32_t v;
+    std::memcpy(&v, g_regs + off, 4);
+    return v;
+}
+void set_chip_word(uint32_t off, uint32_t v) { std::memcpy(g_regs + off, &v, 4); }
+void update_sh4_line() {
+    if (chip_word(kMciPd) & chip_word(kMciEb) & kMciBits) raise_external_event(1);
+    else clear_external_event(1);
+}
+void interrupt_sh4() {
+    set_chip_word(kMciPd, chip_word(kMciPd) | kToSh4);
+    update_sh4_line();
+}
 
 void post_message(uint8_t byte) {
     uint32_t at = rd32(kMessageNext);
@@ -266,7 +286,7 @@ void run_command(const uint8_t* cmd) {
         set_shadow(port, 0, shadow(port, 0) | ((address >> 16) & 0x7Fu) | format << 7);
         set_shadow(port, 1, address & 0xFFFFu);
         set_shadow(port, 2, 0);
-        set_shadow(port, 3, samples - 1);
+        set_shadow(port, 3, samples ? samples - 1 : 0);  // (an empty sample: not 65,535 samples of whatever follows)
         set_shadow(port, 6, static_cast<uint32_t>(cmd[13]) << 8 | cmd[14]);
         break;
     }
@@ -285,6 +305,13 @@ void run_command(const uint8_t* cmd) {
     case 0x98: set_pitch(port, static_cast<int32_t>(u32(8)), u32(4), false, false); break;  // relative, for now
     case 0xAC: set_pitch(port, static_cast<int32_t>(u32(8)), u32(4), true, true); break;    // [4] FNS, [8] octave
     case 0x9C:  // play several: [2] loop; key on together at the end
+        // A port whose sound has played to its end is still keyed on until driver_frame reaps it
+        // (every 5 ms): keyed off first, as the console's channel is off by then, or its key-on
+        // below found it on and the sound was dropped (a loop asked for here stayed silent).
+        // A pass of its own, before any is loaded: the strobe keys on every channel with KYONB.
+        each_port(cmd, [&](unsigned p) {
+            if (sound::finished(p)) set_hw(p, 0, (hw(p, 0) & 0x07FFu) | 0x8000u);
+        });
         g_deferred_key_on = true;
         {
             int last = -1;
@@ -336,6 +363,9 @@ void log_command(const uint8_t* cmd) {
 }
 
 void take_commands() {
+    // Commands can change pan and CD gains through the driver, outside the
+    // register write hook. Render elapsed samples with their previous values.
+    sound::sync();
     wr32(kFlag, 0);
     for (uint32_t n = 0; n < kSlots; ++n) {
         const uint32_t at = kQueue + 16u * g_next_slot;
@@ -452,9 +482,11 @@ void start_driver() {
     else if (table[0] == kDriver190.active && table[1] == kDriver190.messages && table[2] == kDriver190.positions) g_driver = kDriver190;
     else throw rt::Stop{rt::Stop::Unsupported, 0, table[0]};  // a sound driver the stand-in doesn't know
     if (g_trace) std::fprintf(stderr, "sound: the driver is version %s\n", g_driver.version);
-    g_driver_started = true;
+    g_next_slot = 0;
+    g_deferred_key_on = false;
     for (unsigned port = 0; port < 64; ++port)
         for (unsigned w = 0; w < kRegisters; ++w) set_shadow(port, w, rd32(g_driver.templ + 4 * w));
+    sound::sync();
     const uint32_t full = 0xFu, zero = 0;
     std::memcpy(g_regs + 0x2800u, &full, 4);
     std::memcpy(g_regs + 0x2040u, &zero, 4), std::memcpy(g_regs + 0x2044u, &zero, 4);
@@ -463,6 +495,7 @@ void start_driver() {
     const uint32_t free_from = 0x30040u;
     wr32(0xB408u, free_from);
     wr32(0xECu, free_from);
+    g_driver_started = true;
 }
 
 void reg_write(uint32_t a, uint32_t v, unsigned n) {
@@ -474,8 +507,20 @@ void reg_write(uint32_t a, uint32_t v, unsigned n) {
     std::memcpy(&previous, g_regs + off, 4);
     uint32_t value = previous;
     std::memcpy(reinterpret_cast<uint8_t*>(&value) + (a & 3u), &v, n);
+    if (off == kMciEb || off == kMciPd || off == kMciRe) {
+        // The bits this write sets (a byte or halfword write leaves the others alone).
+        const uint32_t written = (n == 4 ? v : v & ((1u << (8 * n)) - 1u)) << (8 * (a & 3u));
+        if (off == kMciEb) set_chip_word(kMciEb, value & kMciBits);
+        else if (off == kMciPd) set_chip_word(kMciPd, previous | (written & kToSh4));  // the SH-4 can raise only its own
+        else set_chip_word(kMciPd, chip_word(kMciPd) & ~written);  // MCIRE itself keeps nothing: it reads 0
+        update_sh4_line();
+        return;
+    }
     store_register(off, previous, value);
-    if (kRegLo + off == kArmReset && (previous & 1u) && !(value & 1u)) start_driver();
+    if (kRegLo + off == kArmReset && ((previous ^ value) & 1u)) {
+        if (value & 1u) g_driver_started = false;
+        else start_driver();
+    }
 }
 
 }  // namespace

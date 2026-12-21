@@ -9,10 +9,13 @@
 // Runtime code: no std::format (macOS 10.15).
 #pragma once
 
+#include <chrono>
+
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,17 +27,22 @@ struct SaveBackup {
 };
 
 // A flushed copy of `folder`/`name` into the history (nothing if the save
-// doesn't exist yet), the oldest beyond five removed. False, with `error`
+// doesn't exist yet or matches the latest snapshot), the oldest beyond five
+// removed. False, with `error`
 // saying why, if the copy couldn't be made.
 bool backup_save(const std::filesystem::path& folder, const std::string& name, std::string& error);
 // Every copy, the newest first.
 std::vector<SaveBackup> save_backups(const std::filesystem::path& folder);
-// Ask for a copy to be restored at the next start.
+// Flush outstanding saves, then ask for a copy to be restored at the next start.
+// An unfinished restore must be canceled before choosing another backup.
 bool request_save_restore(const std::filesystem::path& folder, const std::filesystem::path& backup, std::string& error);
 // At start-up, before the saves are read: the restore asked for, if any.
 // False, with `error`, if one was asked for and couldn't be done (the request
 // is kept, for the next start and for a look at it).
 bool apply_save_restore(const std::filesystem::path& folder, std::string& error);
+// Query or cancel a request before the next game start.
+bool save_restore_pending(const std::filesystem::path& folder);
+bool cancel_save_restore(const std::filesystem::path& folder, std::string& error);
 
 // Write a whole file safely: into a temporary file beside it, flushed to
 // the disk, then renamed over it, so a failure or a crash leaves the old one.
@@ -56,15 +64,16 @@ public:
     explicit SaveWriter(const char* what) : what_(what) {}
     SaveWriter(const SaveWriter&) = delete;
     SaveWriter& operator=(const SaveWriter&) = delete;
-    // The file; set before the first post.
+    // Set before the first post. Changing files waits for writes to the old one.
     void set_file(const std::filesystem::path& file);
     // The file's new contents, written soon.
     void post(const uint8_t* data, size_t n);
     // Whether the last write failed (logged; the next post tries again with
     // its contents): the caller tells the game its save didn't go through.
     bool failed() const;
-    // Waits until everything posted is on the disk (or has failed).
-    void finish();
+    // Wait for posted writes. When requested, retry the latest failed image
+    // once so shutdown can recover even if the game never posts again.
+    void finish(bool retry_failed = false);
 
 private:
     void run();
@@ -73,15 +82,17 @@ private:
     mutable std::mutex m_;
     std::condition_variable wake_, idle_;
     std::vector<uint8_t> next_;
+    std::optional<std::chrono::steady_clock::time_point> last_post_;
+    bool backup_pending_ = false;
     bool pending_ = false, busy_ = false, failed_ = false, started_ = false;
 };
-// Every SaveWriter's posts on the disk: before the program ends or restarts
-// (the menu's quit, the window closed, a restart, an exception nothing caught).
-void finish_saves();
+// Drain every writer and retry any final failed image once before quit or restart.
+bool finish_saves();
 
 // Start this program again with its command line (the menu's "Restore and
 // restart"); main records the command line first.
 void set_command_line(int argc, char** argv);
-[[noreturn]] void restart_program();
+// Returns with a message if automatic restart fails. The request stays queued.
+void restart_program(std::string& error);
 
 }  // namespace dreamcast

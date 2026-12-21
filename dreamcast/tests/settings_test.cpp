@@ -1,17 +1,28 @@
 // The settings file (dreamcast/src/settings.cpp): what it writes reads
 // back the same, edits are read, and mistakes are reported with their line.
 // (From Punch-Out's.)
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <stdexcept>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #include "qilin/host/pad.hpp"
+#include "qilin/host/settings_storage.hpp"
 #include "settings.hpp"
 #include "system.hpp"
 
@@ -46,10 +57,10 @@ void check(bool ok, const char* what) {
 }
 
 bool same(const tc::Settings& a, const tc::Settings& b) {
-    if (a.scale != b.scale || a.preset != b.preset || a.fullscreen != b.fullscreen || a.monitor != b.monitor || a.scaling != b.scaling ||
+    if (a.scale != b.scale || a.fullscreen != b.fullscreen || a.monitor != b.monitor || a.scaling != b.scaling ||
         a.smooth != b.smooth || a.look != b.look || a.scanlines != b.scanlines || a.mask != b.mask || a.vsync != b.vsync || a.gpu != b.gpu ||
         a.performance_overlay != b.performance_overlay || a.match_refresh != b.match_refresh || a.variable_refresh != b.variable_refresh ||
-        a.rumble != b.rumble || a.language != b.language || a.stereo != b.stereo || a.anisotropy != b.anisotropy || a.msaa != b.msaa ||
+        a.rumble != b.rumble || a.language != b.language || a.stereo != b.stereo || a.draw_distance != b.draw_distance || a.anisotropy != b.anisotropy || a.msaa != b.msaa ||
         a.texture_packs != b.texture_packs || a.dump_textures != b.dump_textures ||
         a.rumble_strength != b.rumble_strength || a.volume != b.volume || a.mute_unfocused != b.mute_unfocused ||
         a.sound_device != b.sound_device || a.stick_deadzone != b.stick_deadzone || a.low_latency != b.low_latency || a.smaa != b.smaa || a.fsr != b.fsr ||
@@ -70,6 +81,20 @@ std::string error_of(const std::string& text) {
 }  // namespace
 
 int main() {
+    {
+        tc::Settings display;
+        display.scale = 3;
+        display.anisotropy = 8;
+        display.scaling = qilin::host::Scaling::stretch;
+        const std::string saved = tc::settings_text(display);
+        tc::set_original_display(display, true);
+        check(display.scale == 1 && display.anisotropy == 1, "Original uses native resolution and filtering");
+        check(display.scaling == qilin::host::Scaling::fit, "Original preserves the picture's aspect ratio");
+        check(tc::settings_text(display) == saved, "Original does not change the saved picture settings");
+        tc::set_original_display(display, false);
+        check(display.scale == 3 && display.anisotropy == 8, "leaving Original restores the enhanced settings");
+        check(display.scaling == qilin::host::Scaling::stretch, "leaving Original restores window fill");
+    }
     using tc::Binding;
     namespace host = qilin::host;
     const tc::Settings d = tc::default_settings();
@@ -102,7 +127,43 @@ int main() {
         untouched.controls[tc::kCtlStart] = d.controls[tc::kCtlStart];
         check(ok && same(untouched, d), "controls not mentioned keep their defaults");
     }
-    check(error_of("[controls]\njump = pad:A\n").rfind("line 2: 'jump' isn't a control", 0) == 0, "an unknown control is reported with its line");
+    {
+        // A name or a section this version doesn't know (a later version's setting): not a mistake,
+        // kept as written and written back in its place (it was reported, and the file rewritten without it).
+        tc::Settings s, back;
+        std::string e;
+        check(tc::parse_settings("[controls]\njump = pad:A  # later\n[display]\nhdr = true\n[audio]\nreverb = 3\n[console]\nsound = mono\n", s, e) &&
+                  s.other_lines.size() == 4 && s.other_lines[0].first == "controls" && s.other_lines[0].second == "jump = pad:A  # later" &&
+                  s.other_lines[2].second == "[audio]" && !s.stereo,
+              "unknown names and sections are kept, the known ones around them read");
+        const std::string text = tc::settings_text(s);
+        check(text.find("\njump = pad:A  # later\n") != std::string::npos && text.find("\nhdr = true\n") < text.find("[controls]") &&
+                  text.find("\n[audio]\nreverb = 3\n") > text.find("[console]"),
+              "and written back in their sections");
+        check(tc::parse_settings(text, back, e) && same(back, s) && back.other_lines.size() == s.other_lines.size() && tc::settings_text(back) == text,
+              "a second save keeps them once (no copies piling up)");
+    }
+    {
+        // Notepad's "Unicode" (UTF-16 with its byte order mark, either order) and an old Mac editor's
+        // lone \r line ends: read as the same lines (every line failed before, and the file was replaced).
+        const std::string plain = "[display]\nmonitor = \xC3\xA9" "cran \xF0\x9F\x98\x80\n[controls]\nvolume = 40\n";
+        std::string le = "\xFF\xFE", be = "\xFE\xFF";
+        const std::u16string units = u"[display]\r\nmonitor = \u00E9cran \U0001F600\r\n[controls]\r\nvolume = 40\r\n";
+        for (char16_t u : units) {
+            le += char(u & 0xFF), le += char(u >> 8);
+            be += char(u >> 8), be += char(u & 0xFF);
+        }
+        tc::Settings a, b, c, ref;
+        std::string e;
+        check(tc::parse_settings(plain, ref, e) && ref.monitor == "\xC3\xA9" "cran \xF0\x9F\x98\x80" && ref.volume == 40, "the UTF-8 reference reads");
+        check(tc::parse_settings(le, a, e) && same(a, ref), "UTF-16 little-endian (Notepad's Unicode) reads");
+        check(tc::parse_settings(be, b, e) && same(b, ref), "UTF-16 big-endian reads");
+        std::string mac = plain;
+        std::replace(mac.begin(), mac.end(), '\n', '\r');
+        check(tc::parse_settings(mac, c, e) && same(c, ref), "CR-only line ends read as lines");
+        check(qilin::settings_io::text_as_utf8(std::string("\xFF\xFE\x00\xD8\x41\x00", 6)) == "\xEF\xBF\xBD" "A",
+              "a lone surrogate becomes U+FFFD");
+    }
     check(error_of("[controls]\na = pad:Z\n").rfind("line 2: 'Z' isn't a pad button", 0) == 0, "an unknown pad button");
     check(error_of("[controls]\na = Z\n").rfind("line 2: 'Z' isn't an input", 0) == 0, "an input without its kind");
     {
@@ -164,6 +225,14 @@ int main() {
         x = 0.05f, y = 0.0f;
         tc::apply_stick_deadzone(x, y, 0);
         check(x == 0.05f, "no dead zone: the stick as the pad gives it");
+        x = 0.2f;
+        y = std::numeric_limits<float>::quiet_NaN();
+        tc::apply_stick_deadzone(x, y, 0);
+        check(x == 0.0f && y == 0.0f, "invalid stick coordinates are neutral even with no dead zone");
+        x = std::numeric_limits<float>::infinity();
+        y = 0.5f;
+        tc::apply_stick_deadzone(x, y, 20);
+        check(x == 0.0f && y == 0.0f, "an infinite stick position cannot propagate to the game");
     }
     check(error_of("[controls]\nstick_deadzone = 51\n").rfind("line 2: stick_deadzone is a whole number from 0 to 50", 0) == 0, "a dead zone out of range");
     check(error_of("[display]\ninternal_scale = 9\n").rfind("line 2: internal_scale is a whole number from 1 to 8", 0) == 0, "a scale out of range");
@@ -173,7 +242,7 @@ int main() {
         check(tc::parse_settings("[display]\ninternal_scale = auto\nmatch_refresh = false\nvariable_refresh = true\n", s, e) && s.scale == 0 &&
                   !s.match_refresh && s.variable_refresh,
               "auto scale and the refresh switches");
-        check(tc::parse_settings("[display]\npreset = desktop\ninternal_scale = 2\n", s, e) && s.scale == 2 && s.preset == "desktop" &&
+        check(tc::parse_settings("[display]\npreset = desktop\ninternal_scale = 2\n", s, e) && s.scale == 2 &&
                   s.anisotropy == 16 && s.msaa == 4,
               "a preset, then a key that overrides it");
         check(tc::parse_settings("[display]\npreset = desktop\nmsaa = 1\n", s, e) && s.msaa == 1, "msaa overrides the preset's");
@@ -198,9 +267,10 @@ int main() {
     check(error_of("[controls]\nstart = key:F9\n").find("kept for the program") != std::string::npos, "nor F9 (a capture)");
     {
         tc::Settings s = d;
-        s.preset = "desktop", s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = host::Scaling::integer;
+        s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = host::Scaling::integer;
         s.smooth = false, s.look = host::Look::crt, s.scanlines = 80, s.mask = 0, s.scale = 5;
         s.vsync = false, s.gpu = "AMD Radeon RX 6600", s.rumble = false, s.language = 3, s.stereo = false, s.performance_overlay = true;
+        s.draw_distance = 16;
         s.anisotropy = 8, s.msaa = 8, s.texture_packs = false, s.dump_textures = true, s.rumble_strength = 40, s.volume = 65, s.mute_unfocused = true;
         s.low_latency = false, s.sound_device = "Speakers (Realtek Audio)", s.aspect_w = 16, s.aspect_h = 10, s.frame_rate = 144;
         s.controls[tc::kCtlL] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
@@ -222,7 +292,8 @@ int main() {
     check(error_of("[display]\nmsaa = 0\n").find("msaa is 1, 2, 4 or 8") != std::string::npos, "msaa of 0");
     check(error_of("[controls]\nvolume = 101\n").find("from 0 to 100") != std::string::npos, "a volume out of range");
     check(error_of("scale = 2\n").rfind("line 1: 'scale' comes before any [section]", 0) == 0, "a setting outside a section");
-    check(error_of("[audio]\n").rfind("line 1: there's no section [audio]", 0) == 0, "an unknown section");
+    check(error_of("[audio]\n").empty() && error_of("[]\n").rfind("line 1: a section is written [name]", 0) == 0,
+          "an unknown section is kept; an empty name is a mistake");
     check(error_of("[controls]\na = pad:A\na = pad:B\n").rfind("line 3: 'a' is set twice", 0) == 0, "a control set twice");
     check(error_of("[controls]\r\na = pad:A\r\n").empty(), "Windows line endings");
     check(error_of("\xEF\xBB\xBF[controls]\na = pad:A\n").empty(), "UTF-8 BOM from Windows editors");
@@ -242,11 +313,21 @@ int main() {
         const auto file = tc::settings_file(dir);
         std::filesystem::remove(file);
         std::filesystem::create_directory(file);
-        bool refused = false;
-        std::string why;
-        try { (void)tc::load_settings(dir); } catch (const std::runtime_error& error) { refused = true, why = error.what(); }
-        check(refused && std::filesystem::is_directory(file), "unreadable existing settings are not replaced with defaults");
-        check(why.find(QILIN_APP ".ini") != std::string::npos, "and the error names the file");
+        std::vector<std::string> problems;
+        const auto recovered = tc::load_settings(dir, &problems);
+        check(recovered.volume == tc::default_settings().volume && !recovered.save_allowed &&
+              !tc::save_settings(dir, recovered) && std::filesystem::is_directory(file),
+              "an unreadable settings path uses defaults and remains untouched");
+        check(!problems.empty() && problems.front().find(QILIN_APP ".ini") != std::string::npos,
+              "the warning names the unreadable file");
+
+        std::filesystem::remove(file);
+        const auto defaults = tc::default_settings();
+        auto oversized = defaults;
+        oversized.sound_device.assign(1024 * 1024, 'a');
+        check(tc::save_settings(dir, defaults) && !tc::save_settings(dir, oversized) &&
+              tc::load_settings(dir).sound_device == defaults.sound_device,
+              "an oversized write leaves existing settings readable");
         std::filesystem::remove_all(dir);
     }
     {
@@ -276,14 +357,21 @@ int main() {
         check(kept.look == host::Look::crt && kept.vsync == d.vsync && kept.anisotropy == d.anisotropy && kept.msaa == d.msaa &&
                   kept.volume == 40 && kept.controls[tc::kCtlA] == d.controls[tc::kCtlA] && kept.controls[tc::kCtlB].size() == 1 &&
                   kept.controls[tc::kCtlB][0].key == "W",
-              "past its mistakes, every line that reads is kept; the others (and a whole unknown section) are the defaults");
-        check(errors.size() == 5 && errors[0].rfind("line 3: vsync is true or false", 0) == 0, "and each mistake is told with its line: five of them");
+              "past its mistakes, every line that reads is kept; the others are the defaults (an unknown section's lines are its own)");
+        check(errors.size() == 4 && errors[0].rfind("line 3: vsync is true or false", 0) == 0, "and each mistake is told with its line: four of them");
+        check(kept.other_lines.size() == 2 && kept.other_lines[1].second == "volume = 3", "the unknown section is kept, with its line");
         check(error_of("[console]\nlanguage = 9\n").rfind("line 2: language is 1 (English)", 0) == 0, "one sentence for one mistake");
         check(error_of("[display]\nmsaa = 16\n").rfind("line 2: msaa is 1, 2, 4 or 8", 0) == 0, "for msaa too");
         errors.clear();
         const tc::Settings corrected = tc::parse_settings_keeping_going("[controls]\na = bad\na = key:W\n", errors);
         check(errors.size() == 1 && corrected.controls[tc::kCtlA].size() == 1 && corrected.controls[tc::kCtlA][0].key == "W",
               "an invalid binding does not hide a later valid one");
+        std::string binary = "[display]\ngpu = Radeon";
+        binary.push_back('\0');
+        binary += "ignored\n[controls]\nvolume = 67\n";
+        check(error_of(binary).starts_with("line 2: a settings line contains a NUL byte"), "NUL in a settings value is rejected with its line");
+        const tc::Settings recovered = tc::parse_settings_keeping_going(binary, errors);
+        check(recovered.gpu == d.gpu && recovered.volume == 67 && errors.size() == 1, "recovery skips a binary setting and keeps later valid lines");
     }
     {
         // The file with mistakes: the game starts, the file as it was is kept beside it, and a clean one written.
@@ -293,6 +381,10 @@ int main() {
         const std::string ini = QILIN_APP ".ini";
         const std::string broken = "[display]\nlook = crt\nvsync = maybe\n[controls]\nvolume = 40\nstart = key:F1\n";
         { std::ofstream(dir / ini, std::ios::binary) << broken; }
+        const auto outside = dir / "independent.txt";
+        { std::ofstream(outside, std::ios::binary) << "independent"; }
+        std::error_code link_error;
+        std::filesystem::create_hard_link(outside, dir / (ini + ".bad"), link_error);
         std::vector<std::string> problems;
         const tc::Settings kept = tc::load_settings(dir, &problems);
         check(kept.look == host::Look::crt && kept.vsync == d.vsync && kept.volume == 40 &&
@@ -300,11 +392,16 @@ int main() {
               "a file with mistakes doesn't stop the start: its good lines are kept");
         check(!problems.empty() && problems[0].find("2 lines") != std::string::npos && problems[0].find(ini + ".bad") != std::string::npos,
               "and the problems are told: two of them");
-        check(std::filesystem::exists(dir / (ini + ".bad")) && [&] {
-                  std::ifstream in(dir / (ini + ".bad"), std::ios::binary);
+        const auto recovered = dir / (ini + (link_error ? ".bad" : ".bad.1"));
+        check(std::filesystem::exists(recovered) && [&] {
+                  std::ifstream in(recovered, std::ios::binary);
                   return std::string(std::istreambuf_iterator<char>(in), {}) == broken;
               }(),
-              "the file as it was is kept as <game>.ini.bad");
+              "the file as it was is kept without replacing an existing recovery copy");
+        if (!link_error) {
+            std::ifstream in(outside, std::ios::binary);
+            check(std::string(std::istreambuf_iterator<char>(in), {}) == "independent", "a replacement recovery file preserves an existing hard link's original");
+        }
         std::string e;
         tc::Settings reread;
         check([&] {
@@ -312,6 +409,22 @@ int main() {
                   return tc::parse_settings(std::string(std::istreambuf_iterator<char>(in), {}), reread, e) && same(reread, kept);
               }(),
               "and <game>.ini is written back clean");
+#if defined(_WIN32)
+        { std::ofstream(dir / ini, std::ios::binary) << broken; }
+        const HANDLE locked = CreateFileW((dir / ini).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(locked != INVALID_HANDLE_VALUE, "fixture cannot replace the open settings file");
+        if (locked != INVALID_HANDLE_VALUE) {
+            problems.clear();
+            tc::load_settings(dir, &problems);
+            CloseHandle(locked);
+            std::ifstream original(dir / ini, std::ios::binary);
+            check(std::string(std::istreambuf_iterator<char>(original), {}) == broken &&
+                  problems.size() >= 2 && problems[0].find(ini + ".bad") != std::string::npos &&
+                  problems[1].find("could not be repaired on disk") != std::string::npos,
+                  "failed repair preserves the original and accurately reports the backup");
+        }
+#endif
         // A folder nothing can be written in (here: one that isn't there): the defaults, and the game goes on.
         problems.clear();
         const tc::Settings unwritable = tc::load_settings(dir / "no-such-folder", &problems);

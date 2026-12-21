@@ -28,7 +28,12 @@
 //          pointers in data) that points at the first unclaimed word after
 //          claimed bytes: the pointer and the boundary together;
 //        - the first unclaimed word after a function and its pool (the
-//          next function, when nothing reached calls it by a constant).
+//          next function, when nothing reached calls it by a constant);
+//        - last, a longword in reached code's pools that points at an
+//          instruction inside a known function (a callback the program
+//          stores, or a routine's second entry): the function is split
+//          there when the split changes nothing it does (Cfg::splittable).
+//          A candidate calling or jumping into such a point is kept too.
 //      Once discovery settles, retry rejected candidates against the new
 //      boundaries and known targets; repeat if that reveals more functions.
 //   3. Accounting: every byte from the first function to the end of the
@@ -116,6 +121,7 @@ struct Function {
     std::vector<uint32_t> fp_leaks;    // calls and tail calls made in a mode other than the entry mode
     // The mode it returns in (the meet over its returns and tail calls): bits | known bits << 4.
     // Callers go on in it after a direct call; most functions return in the entry mode.
+    std::set<uint32_t> derefs;  // constants code reads or writes through (pointers to data)
     uint8_t fp_exit = 0, fp_exit_known = 0;
     bool fp_exit_seen = false;
     bool changes_fp_mode = false;      // writes FPSCR, or has fschg or frchg
@@ -162,6 +168,8 @@ std::string percent(uint64_t part, uint64_t whole, int decimals);
 
 // Which of PR, SZ and FR an instruction's meaning depends on (kFpPr | kFpSz | kFpFr).
 uint8_t fp_needs(const sh4::Insn& in);
+// The value PR must have for an instruction defined in one precision only: 0, 1, or -1 for either.
+int fp_required_pr(sh4::Op op);
 
 class Cfg {
 public:
@@ -204,15 +212,33 @@ private:
     // function of its own, splitting the function that had it.
     bool acceptable_stub(uint32_t c, const std::vector<Kind>& kinds) const;
     bool targets_acceptable(const Function& f, const std::vector<Kind>& kinds) const;
-    // A call target inside a known function's code that can only be an entry of its own: an
+    // A call target inside a known function's code that can be an entry of its own: an
     // instruction of that function (not a delay slot) right after a delayed rts/bra/jmp/braf and
-    // its slot, or right after an epilogue (a function falling into the one it tail-calls).
+    // its slot, or right after an epilogue (a function falling into the one it tail-calls), or
+    // any point the function can be split at without a change (splittable).
     // The game's 0x8C0AEA42 and 0x8C053106, called only from code found through data.
     bool hidden_entry(uint32_t t) const;
+    // Can the function whose code holds `t` be split there, `t` becoming a function of its own,
+    // with nothing it does changed? Its two parts, explored apart, must together be exactly
+    // what it was: the same instructions, literals, calls, tail calls, jump tables and
+    // floating-point modes, with the only new edges from the first part going to `t` (they
+    // become tail calls to it, a call and a return), none from the second back into the first,
+    // and the floating-point mode proven to be the entry mode wherever control crosses to `t`.
+    // An edge crossing forward to another point makes that point a cut too; one crossing back
+    // (a loop) refuses the split. A function the known-build table names (a range, a
+    // replacement, a wrapper, setjmp), a caller of setjmp, one entered in an inherited
+    // floating-point mode (the exception entry), or a jump's resume address is never split.
+    bool splittable(uint32_t t) const;
     // `lds.l @r15+,pr` then only pops of saved registers, ending just before `t`.
     bool epilogue_before(uint32_t t) const;
     bool seed_literals();
+    bool uses_unset_address(uint32_t start) const;
     bool seed_stubs();
+    // Longwords reached code loads from its pools that point at an instruction inside a known
+    // function, past its start: an entry the program keeps a pointer to (a callback stored in an
+    // object, a routine's second entry), which nothing calls directly. Each becomes a function
+    // where the split is splittable; otherwise an indirect call to it would stop the game.
+    bool seed_inner_entries();
     bool seed_gaps();
     bool seed_data_pointers();
     void find_suspects();

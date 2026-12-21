@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <span>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -62,7 +65,12 @@ State meet(const State& a, const State& b) {
 constexpr unsigned kFpscrShift = 19;
 
 
-// The value PR must have for an instruction defined in one precision only: 0, 1, or -1 for either.
+constexpr uint32_t kMaxPadding = 32;  // hand-written library routines are aligned to 32 bytes with nops
+
+bool is_padding_word(uint16_t w) { return w == 0x0000 || w == 0x0009; }
+
+}  // namespace
+
 int fp_required_pr(Op op) {
     switch (op) {
     case Op::fmac: case Op::fipr: case Op::ftrv: case Op::fsca: case Op::fsrra: case Op::fldi0: case Op::fldi1: return 0;
@@ -70,12 +78,6 @@ int fp_required_pr(Op op) {
     default: return -1;
     }
 }
-
-constexpr uint32_t kMaxPadding = 32;  // hand-written library routines are aligned to 32 bytes with nops
-
-bool is_padding_word(uint16_t w) { return w == 0x0000 || w == 0x0009; }
-
-}  // namespace
 
 // Which mode bits an instruction's meaning depends on.
 uint8_t fp_needs(const sh4::Insn& in) {
@@ -342,8 +344,19 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
             if (need & ~st.fp_known) f.fp_unknown.push_back(pc);
             else if (pr >= 0 && ((st.fp & kFpPr) != 0) != (pr == 1)) f.fp_wrong.push_back(pc);
         }
-        s.forget(sh4::gpr_writes(in));
         const unsigned n = in.n(), m = in.m();
+        // A constant used as an address to read or write through (seed_literals: not a function's).
+        if (record && (sh4::spec(in.op).flags & (sh4::kLoad | sh4::kStore)) && !(sh4::spec(in.op).flags & sh4::kPcRelative))
+            for (const sh4::Opnd o : sh4::spec(in.op).operands) {
+                using enum sh4::Opnd;
+                const auto note = [&](unsigned r) {
+                    if (st.has(r)) f.derefs.insert(guest_code_address(st.value[r]));
+                };
+                if (o == AtRn || o == AtRnDec || o == AtRnInc || o == AtD4RnL || o == AtR0Rn) note(n);
+                if (o == AtRm || o == AtRmInc || o == AtD4RmB || o == AtD4RmW || o == AtD4RmL || o == AtR0Rm) note(m);
+                if (o == AtR0Rn || o == AtR0Rm) note(0);
+            }
+        s.forget(sh4::gpr_writes(in));
         // Bitwise operations keep what is known bit by bit: this is what
         // follows FPSCR through "sts fpscr,rN ; or/and mask,rN ; lds rN,fpscr".
         const auto bitwise = [&](unsigned dest, uint32_t va, uint32_t ka, uint32_t vb, uint32_t kb) {
@@ -746,13 +759,20 @@ bool Cfg::acceptable(const Function& f, const std::vector<Kind>& kinds) const {
     for (const auto& [site, target] : f.calls)
         if (!could_be_code(target) && !std::ranges::binary_search(f.insns, target) && !hidden_entry(target)) return false;
     for (const auto& [site, target] : f.tails)
-        if (!could_be_code(target)) return false;
+        if (!could_be_code(target) && !splittable(target)) return false;
     return true;
 }
 
 bool Cfg::epilogue_before(uint32_t t) const {
-    // Back over the pops of saved registers (mov.l @r15+,rN; fmov @r15+,frN) to lds.l @r15+,pr.
-    for (uint32_t a = t - 2, pops = 0; a >= boot_.base() && pops <= 16; a -= 2, ++pops) {
+    // Back over the next function's arguments, if any (at most four `mov #imm,rN` or `mov rM,rN`
+    // into r4-r7: 0x8C0715E0 ends `lds.l @r15+,pr; mov #0,r4` and runs into 0x8C07160A), then
+    // over the pops of saved registers (mov.l @r15+,rN; fmov @r15+,frN) to lds.l @r15+,pr.
+    uint32_t a = t - 2;
+    for (int args = 0; args < 4 && a >= boot_.base(); ++args, a -= 2) {
+        const Insn in = insn(a);
+        if ((in.op != Op::mov_imm && in.op != Op::mov) || in.n() < 4 || in.n() > 7) break;
+    }
+    for (uint32_t pops = 0; a >= boot_.base() && pops <= 16; a -= 2, ++pops) {
         const Insn in = insn(a);
         if (in.op == Op::lds_l_pr && in.n() == 15) return true;
         const bool pop = (in.op == Op::mov_l_load_inc || in.op == Op::fmov_load_inc) && in.m() == 15 && in.n() != 15;
@@ -770,7 +790,105 @@ bool Cfg::hidden_entry(uint32_t t) const {
     if (epilogue_before(t)) return true;
     const Insn ender = insn(t - 4);
     const bool ends = ender.op == Op::rts || ender.op == Op::bra || ender.op == Op::jmp || ender.op == Op::braf;
-    return ends && o.slots.contains(t - 2);
+    if (ends && o.slots.contains(t - 2)) return true;
+    return splittable(t);
+}
+
+bool Cfg::splittable(uint32_t t) const {
+    if ((t & 1u) || starts_.contains(t) || !in_image(t)) return false;
+    const auto owner = funcs_.upper_bound(t);
+    if (owner == funcs_.begin()) return false;
+    const Function& o = std::prev(owner)->second;
+    // (A function entered in the interrupted code's or its caller's mode, the exception entry
+    // above all, is kept whole: its parts would be analysed as entered in the program's mode.)
+    if (!o.clean() || o.insns.empty() || o.arbitrary_fp_entry) return false;
+    if (build_) {
+        const auto names = [&](std::span<const uint32_t> list) { return std::ranges::find(list, o.start) != list.end(); };
+        if (o.start == build_->setjmp || names(build_->replaced) || names(build_->wrapped)) return false;
+        // (A function calling setjmp is lifted resumable at the call: kept whole.)
+        if (build_->setjmp && std::ranges::any_of(o.calls, [&](const auto& call) { return call.second == build_->setjmp; }))
+            return false;
+        for (const auto& range : build_->function_ranges)
+            if (range.entry == o.start) return false;
+    }
+    // Where the function may be cut: one of its instructions past its start, not a delay slot,
+    // and not where a jump the known-build table names resumes.
+    const auto cuttable = [&](uint32_t x) {
+        if (x <= o.start || o.slots.contains(x) || !std::ranges::binary_search(o.insns, x)) return false;
+        if (build_)
+            for (const auto& call : build_->jump_returns)
+                if (call.resume == x || call.jump == x) return false;
+        return true;
+    };
+    if (!cuttable(t)) return false;
+    // Cutting at `t` may turn other edges inside the function into edges between its parts: each
+    // must go forward (a backward one is a loop through a tail call, which would grow the host's
+    // stack on every turn), and its target becomes a cut too, until no new one appears.
+    std::set<uint32_t> cuts{t};
+    for (int round = 0; round < 16; ++round) {
+        std::vector<uint32_t> from{o.start};
+        from.insert(from.end(), cuts.begin(), cuts.end());
+        std::vector<Function> parts;
+        bool grew = false;
+        for (size_t i = 0; i < from.size(); ++i) {
+            const bool last = i + 1 == from.size();
+            const uint32_t lo = from[i], hi = last ? o.bound : from[i + 1];
+            Function p = explore(lo, hi);
+            if (!p.clean() || p.insns.empty() || p.insns.front() < lo || p.insns.back() >= (last ? o.end : hi)) return false;
+            for (const auto& [site, target] : p.tails) {
+                const auto had = o.tails.find(site);
+                if (had != o.tails.end() && had->second == target) continue;
+                if (target <= site || !cuttable(target)) return false;
+                grew |= cuts.insert(target).second;
+            }
+            for (const JumpTable& table : p.jtabs)
+                if (std::ranges::any_of(table.targets, [&](uint32_t x) { return x < lo || x >= hi; })) return false;
+            if (p.falls_into != (last ? o.falls_into : p.falls_into ? hi : 0)) return false;
+            parts.push_back(std::move(p));
+        }
+        if (grew) continue;
+        // Together, the parts must be exactly the function: the same instructions, literals,
+        // calls, jumps and tables, and the same floating-point modes (a part entered in a mode the
+        // function wasn't in there, or crossing to the next part in another mode, differs).
+        size_t count = 0;
+        for (const Function& p : parts) {
+            count += p.insns.size();
+            if (!std::ranges::includes(o.insns, p.insns)) return false;
+        }
+        if (count != o.insns.size()) return false;
+        // (Keyed by the site, the parts' entries are apart; a literal several parts read is shared.)
+        const auto same_map = [&](auto member, bool apart) {
+            std::remove_cvref_t<decltype(o.*member)> both;
+            size_t n = 0;
+            for (const Function& p : parts) {
+                both.insert((p.*member).begin(), (p.*member).end());
+                n += (p.*member).size();
+            }
+            return (!apart || both.size() == n) && both == o.*member;
+        };
+        const auto same_list = [&](auto member) {
+            std::remove_cvref_t<decltype(o.*member)> all, whole = o.*member;
+            for (const Function& p : parts) all.insert(all.end(), (p.*member).begin(), (p.*member).end());
+            std::ranges::sort(all);
+            std::ranges::sort(whole);
+            return all == whole;
+        };
+        if (!same_map(&Function::calls, true) || !same_map(&Function::jump_returns, true) || !same_map(&Function::jumps, true) ||
+            !same_map(&Function::literals, false) || !same_map(&Function::movas, false))
+            return false;
+        if (!same_list(&Function::icalls) || !same_list(&Function::itails) || !same_list(&Function::fp_modes) ||
+            !same_list(&Function::fp_unknown) || !same_list(&Function::fp_wrong) || !same_list(&Function::fp_leaks))
+            return false;
+        const auto key = [](const JumpTable& j) { return std::tuple(j.at, j.table, j.entry, j.targets); };
+        std::vector<decltype(key(JumpTable{}))> tables, whole;
+        for (const Function& p : parts)
+            for (const JumpTable& j : p.jtabs) tables.push_back(key(j));
+        for (const JumpTable& j : o.jtabs) whole.push_back(key(j));
+        std::ranges::sort(tables);
+        std::ranges::sort(whole);
+        return tables == whole;
+    }
+    return false;
 }
 
 bool Cfg::acceptable_stub(uint32_t c, const std::vector<Kind>& kinds) const {
@@ -833,22 +951,65 @@ bool Cfg::targets_acceptable(const Function& f, const std::vector<Kind>& kinds) 
     for (const auto& [site, target] : f.calls)
         if (!hidden_entry(target) && !ok(target)) return false;
     for (const auto& [site, target] : f.tails)
-        if (!ok(target)) return false;
+        if (!ok(target) && !splittable(target)) return false;
     return true;
 }
 
-// Longwords that reached code loads from its pools and that point into the image.
+// Whether the straight run of instructions from `start` uses a register the caller left
+// meaningless (r0, r1, r3, r8-r14) as an address or a jump target before setting it: compiled
+// code never does; data read as instructions often does (`mov.w r0,@(r0,r0)` is 0x0005). r2
+// (Hitachi's compiler passes a structure's return address there), r4-r7 (arguments) and r15 are
+// the caller's.
+bool Cfg::uses_unset_address(uint32_t start) const {
+    constexpr uint16_t kUnset = 0x7F0B;  // r0, r1, r3, r8-r14
+    const auto addresses = [](const Insn& in) {
+        const sh4::Spec& sp = sh4::spec(in.op);
+        uint16_t used = 0;
+        for (const sh4::Opnd o : sp.operands) {
+            using enum sh4::Opnd;
+            if (o == AtRn || o == AtRnDec || o == AtRnInc || o == AtD4RnL || o == AtR0Rn) used |= 1u << in.n();
+            if (o == AtRm || o == AtRmInc || o == AtD4RmB || o == AtD4RmW || o == AtD4RmL || o == AtR0Rm) used |= 1u << in.m();
+            if (o == AtR0Rn || o == AtR0Rm || o == AtR0Gbr) used |= 1u;
+        }
+        if ((sp.flags & sh4::kIndirect) && sp.operands[0] == sh4::Opnd::Rn) used |= 1u << in.n();  // braf, bsrf
+        return used;
+    };
+    uint16_t set = 0;
+    for (uint32_t a = start, k = 0; k < 64; ++k, a += 2) {
+        const Insn in = insn(a);
+        if (!in.valid()) return false;
+        if (addresses(in) & kUnset & ~set) return true;
+        set |= sh4::gpr_writes(in);
+        if (sh4::spec(in.op).flags & sh4::kBranch) {  // its slot, and no further
+            const Insn slot = insn(a + 2);
+            return slot.valid() && (addresses(slot) & kUnset & ~set) != 0;
+        }
+    }
+    return false;
+}
+
+// Longwords that reached code loads from its pools and that point into the image, unless code
+// uses that value as an address to read or write through (then it is a pointer to data), or the
+// bytes there use a register no caller sets as an address before setting it. Data that happened
+// to decode cleanly became functions: 18 Wheeler's European 1ST_READ.BIN had seven, buffers whose
+// physical addresses (0x0C...) are handed to callees, 0x8C198498 from the literal at 0x8C02BE14
+// among them. Callbacks are handed on as physical addresses too (0x8C0877A0 there), so those
+// still count.
 bool Cfg::seed_literals() {
     std::vector<Kind> kinds = claims();
     std::vector<uint32_t> candidates;
     for (const auto& [start, f] : funcs_)
         for (const auto& [a, size] : f.literals)
             if (size == 4 && boot_.mapped(a, 4)) candidates.push_back(guest_code_address(boot_.u32(a)));
+    std::set<uint32_t> read_through;
+    for (const auto& [start, f] : funcs_) read_through.insert(f.derefs.begin(), f.derefs.end());
     std::ranges::sort(candidates);
     candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
     bool changed = false;
     for (const uint32_t c : candidates) {
-        if (!in_image(c) || starts_.contains(c) || kinds[c - boot_.base()] != Kind::Unknown) continue;
+        if (!in_image(c) || starts_.contains(c) || kinds[c - boot_.base()] != Kind::Unknown || read_through.contains(c) ||
+            uses_unset_address(c))
+            continue;
         if (!tried_.insert(c).second) continue;
         const Function trial = explore(c, bound_of(c));
         if (!acceptable(trial, kinds) || !targets_acceptable(trial, kinds)) {
@@ -857,6 +1018,30 @@ bool Cfg::seed_literals() {
         }
         add_start(c, Origin::Literal);
         claim(trial, kinds);
+        changed = true;
+    }
+    return changed;
+}
+
+bool Cfg::seed_inner_entries() {
+    std::vector<uint32_t> candidates;
+    for (const auto& [start, f] : funcs_)
+        for (const auto& [a, size] : f.literals)
+            if (size == 4 && boot_.mapped(a, 4)) candidates.push_back(guest_code_address(boot_.u32(a)));
+    std::ranges::sort(candidates);
+    candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+    std::set<uint32_t> split;  // owners split in this pass: explored again before another split
+    bool changed = false;
+    for (const uint32_t c : candidates) {
+        if (!in_image(c) || starts_.contains(c)) continue;
+        const auto owner = funcs_.upper_bound(c);
+        if (owner == funcs_.begin()) continue;
+        const Function& o = std::prev(owner)->second;
+        if (c <= o.start || !std::ranges::binary_search(o.insns, c) || split.contains(o.start)) continue;
+        if (!tried_.insert(c).second) continue;
+        if (!splittable(c)) continue;
+        split.insert(o.start);
+        add_start(c, Origin::Literal);
         changed = true;
     }
     return changed;
@@ -894,7 +1079,12 @@ bool Cfg::seed_gaps() {
 
 // Longwords in unclaimed bytes that point at the first unclaimed word after
 // claimed ones: tables of function pointers. The boundary matters: a pointer
-// into the middle of unclaimed bytes could as well be a pointer to data.
+// into the middle of unclaimed bytes could as well be a pointer to data. A
+// word after two or more nops inside an unclaimed run is a boundary too: the
+// compiler pads to a function's alignment with nops, and data that isn't
+// claimed (a pool no reached code loads) can come before that padding. 18
+// Wheeler's 0x8C0A44C0, called through a table at 0x8C1F5870 as 0x0C0A44C0,
+// follows a few such words and then eleven nops, and wasn't found.
 bool Cfg::seed_data_pointers() {
     std::vector<Kind> kinds = claims();
     const uint32_t base = boot_.base(), end = boot_.end();
@@ -910,6 +1100,22 @@ bool Cfg::seed_data_pointers() {
         uint32_t first = (a + 1) & ~1u, padding = 0;
         while (first + 2 <= e && is_padding_word(boot_.u16(first)) && padding < kMaxPadding) first += 2, padding += 2;
         if (first + 2 <= e && a > base) boundaries.insert(first);
+        // Not after `bra`, `braf` or `jmp` and its slot: the compiler pads a
+        // label inside a function the same way (18 Wheeler's 0x8C12E0F4 `bra`
+        // and the loop at 0x8C12E100).
+        uint32_t nops = 0;
+        uint16_t before = 0;
+        for (uint32_t w = first; w + 2 <= e; w += 2) {
+            const uint16_t word = boot_.u16(w);
+            if (word == 0x0009) {
+                ++nops;
+                continue;
+            }
+            const bool jump = (before & 0xF000) == 0xA000 || (before & 0xF0FF) == 0x0023 || (before & 0xF0FF) == 0x402B;
+            if (nops >= 2 && (w & 3) == 0 && !jump) boundaries.insert(w);
+            nops = 0;
+            before = word;
+        }
         a = e;
     }
     std::vector<uint32_t> candidates;
@@ -964,6 +1170,8 @@ std::string Cfg::trial(uint32_t a) const {
         if (!starts_.contains(t)) s += std::format("calls {:08x} (from {:08x}), which is {} and not a function\n", t, site, kind(t));
     for (const auto& [site, t] : f.tails)
         if (!starts_.contains(t)) s += std::format("jumps to {:08x} (from {:08x}), which is {} and not a function\n", t, site, kind(t));
+    if (!starts_.contains(a) && kinds[a - boot_.base()] == Kind::Code)
+        s += splittable(a) ? "its function can be split here without a change\n" : "its function can't be split here\n";
     if (!starts_.contains(a))
         s += acceptable(f, kinds) && targets_acceptable(f, kinds) ? "would be accepted\n" : "would be rejected\n";
     return s;
@@ -1017,7 +1225,9 @@ void Cfg::run() {
                 add_start(guest_code_address(boot_.u32(at)), Origin::Entry);
             }
     }
-    const auto seed = [&] { return seed_literals() || seed_data_pointers() || seed_gaps() || seed_stubs(); };
+    const auto seed = [&] {
+        return seed_literals() || seed_data_pointers() || seed_gaps() || seed_stubs() || seed_inner_entries();
+    };
     for (;;) {
         explore_all();
         if (seed()) continue;
@@ -1041,13 +1251,33 @@ void Cfg::run() {
 // exit modes until none changes. A function whose exit mode isn't fully known
 // leaves its callers' modes unknown after the call (they are then lifted with
 // the mode read at run time).
+//
+// A round settles one more level of calls, so a chain of calls deeper than the rounds allowed
+// used to be left part way, without a word: its outer callers lifted for a callee's exit mode
+// that was no longer what that callee was found to return in. Now the rounds go on to a fixed
+// point: freely for 64 rounds (calls nested that deep), then with each exit met with the one
+// before, which can only lose what is known, so the rounds must end. That is safe, not exact: an
+// exit met with the entry mode first assumed becomes unknown where they differ, and its callers
+// are lifted with the mode read at run time (as recursion whose modes go round in a cycle is).
 void Cfg::settle_fp_exits() {
-    for (int round = 0; round < 16; ++round) {
+    constexpr size_t kFreeRounds = 64;
+    const size_t limit = kFreeRounds + 3 * funcs_.size() + 2;  // each met round drops a known bit, or settles
+    for (size_t round = 0;; ++round) {
         std::map<uint32_t, std::pair<uint8_t, uint8_t>> exits;
-        for (const auto& [start, f] : funcs_)
-            if (f.fp_exit_seen && (f.fp_exit_known != kFpAll || f.fp_exit != entry_mode_))
-                exits[start] = {f.fp_exit, f.fp_exit_known};
+        for (const auto& [start, f] : funcs_) {
+            if (!f.fp_exit_seen) continue;
+            uint8_t fp = f.fp_exit, known = f.fp_exit_known;
+            if (round >= kFreeRounds) {  // met with the last round's (the entry mode where it had none)
+                const auto it = fp_exits_.find(start);
+                const auto [was, was_known] = it != fp_exits_.end() ? it->second : std::pair<uint8_t, uint8_t>{entry_mode_, kFpAll};
+                known = static_cast<uint8_t>(known & was_known & ~(fp ^ was));
+                fp = static_cast<uint8_t>(fp & known);
+            }
+            if (known != kFpAll || fp != entry_mode_) exits[start] = {fp, known};
+        }
         if (exits == fp_exits_) return;
+        if (round >= limit)
+            throw std::runtime_error(std::format("the floating-point exit modes didn't settle in {} rounds", limit));
         fp_exits_ = std::move(exits);
         for (auto& [start, f] : funcs_) {
             const Origin origin = f.origin;  // explore doesn't know how a start was found

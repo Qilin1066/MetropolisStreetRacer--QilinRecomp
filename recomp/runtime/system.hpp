@@ -84,5 +84,16 @@ const char* app_name();
 // stderr. Null until set (and on iPadOS, where stderr is the log).
 void set_log_file(std::FILE* file);
 std::FILE* log_file();
+// The build, "<title> QilinRecomp <version> (<system> <processor>)", which
+// the log starts with (dreamcast/src/program.cpp): the stop report and fatal
+// write it first, so a report pasted on its own still says which build it
+// came from. Set once, before the game starts; nothing until then (the tools).
+void set_build_line(const char* line);
+void write_build_line(std::FILE* out);
+// A note every stop report and fatal error ends with, after the rest: for a build of the game this
+// port has never been checked with (dreamcast::program::set_unchecked), what it is and what to
+// report. Set once, before the game starts; nothing until then.
+void set_report_note(const char* note);
+void write_report_note(std::FILE* out);
 
 }  // namespace qilin::rt

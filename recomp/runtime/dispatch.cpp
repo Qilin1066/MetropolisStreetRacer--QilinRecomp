@@ -129,6 +129,7 @@ void switch_to(GuestThread& to) {
     GuestThread* from = me.resumer;
     if (from && from->state == GuestThread::Done) {
         std::exception_ptr e = std::exchange(from->error, nullptr);
+        me.resumer = nullptr;  // reaped below: this thread, ending in turn, goes to the first (thread_main)
         reap();
         if (e) std::rethrow_exception(e);
     }
@@ -147,7 +148,9 @@ void thread_main(void* arg) {
     }
     t.state = GuestThread::Done;
     t.sites = nullptr;
-    GuestThread& to = *t.resumer;
+    // Its resumer, or the first thread when that one ended and was reaped (an error passed on to
+    // this thread, which then ended with it: it reaches the host's report, not freed memory).
+    GuestThread& to = t.resumer ? *t.resumer : t_first;
     to.state = GuestThread::Running;
     to.resumer = &t;
     t_running = &to;

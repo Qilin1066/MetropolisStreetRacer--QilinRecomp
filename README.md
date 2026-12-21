@@ -2,9 +2,27 @@
 
 **Plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone.
 
-A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega, Dreamcast, 2000) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK (macOS 10.15 or later).
+A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega, Dreamcast, 2000) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK: the macOS download needs macOS 14.5 (Sonoma) or later, for the Command Line Tools of Xcode 16 that build the game on the player's Mac.
 
 > **No game data is included, and none ever will be.** You need your own copy of the game: the North American disc (`MK-51012`, `V1.010`), as a Redump-style `.cue` with its `.bin` tracks, a `.gdi` or a `.chd`. The tools read the disc image, or its extracted files, from a path you give them.
+
+## Your disc
+
+**Supported release:** Metropolis Street Racer (USA), the North American disc, product `MK-51012`, version 1.010 (the recompiler's known build, `msr/recomp/known_builds.cpp`).
+
+**RetroAchievements on Windows:** Press F1 and open the RetroAchievements tab to sign in. This enables Casual mode for the USA Rev A disc and shows progress and unlocks from the [existing Dreamcast set](https://retroachievements.org/game/343). Sign-in lasts for the current game session. Your password and session token stay out of the settings file. Playing without signing in keeps the game offline.
+
+**Files:** a GD-ROM `.cue` with its `.bin` files beside it, a `.gdi` with its track files beside it, or a `.chd` on its own. CUE tracks can share a single BIN file. The download reads them where they are: nothing else is needed, and nothing is uploaded. Other kinds are refused: a `.cdi`, an `.iso`, or a `.zip`/`.7z` of the dump (unpack it first).
+
+**Make one from your own console:** dump your own GD-ROM as a Redump-style dump (a `.cue` and one `.bin` per track); this repository has no dumping guide of its own.
+
+**Check your dump:** the launcher checks it as soon as you choose it, or run `qilin identify <disc.cue> --json` (exit 0 the right disc, or another release of the game, built unchecked; 3 another disc; 2 unreadable). It hashes the game's program on the disc, `MSR.BIN`, whose SHA-256 must be `7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888`. The right disc: "This is Metropolis Street Racer (USA), MK-51012 version 1.010: the right disc." Another game's disc: "This disc isn't a version this download knows…", naming what the disc says it is (product, version, region, kind of file) and what is needed.
+
+A reissue that names the game in IP.BIN can use a known build if IP.BIN points to a renamed, byte-identical copy of `MSR.BIN`. The launcher stages it under the usual filename for recompilation.
+
+The boot filename in `IP.BIN` can use a different case or include an ISO version suffix such as `;1`. The launcher still checks the executable against the build it uses.
+
+**Other versions:** another region's or version's disc of the game (the European one, or Japan's), whose bootstrap (IP.BIN) names it, is taken *unchecked*: identify answers exit 0, "a release of the game this port hasn't been checked with, so it is built unchecked", with its title, product, version, `MSR.BIN`'s and IP.BIN's SHA-256 (also on standard error), and the launcher builds it with `qilin lift --unchecked`. It plays only as far as the recompiler's own analysis reaches, without widescreen, the frame-rate choices and the port's other additions (a 50 Hz disc runs at its own 50 Hz). When it stops, its message names the disc and its hashes: please [open an issue](https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues) with it, so the release can be added. Saves are the game's, not the region's: one memory card (`memory_card_a1.bin`) in the one data folder (`msr`), whichever disc the game was built from.
 
 ## Features
 
@@ -16,7 +34,6 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 - **Anisotropic filtering** — 2x to 16x, for sharper roads and walls at a slant
 - **Texture packs** — replacement PNGs at any size; the game's own textures can be saved out to make one
 - **A CRT look** — raster lines and phosphor stripes, each adjustable
-- **Presets** — original, low-end (a Raspberry Pi 4-class board) and desktop
 
 ### Performance
 
@@ -30,6 +47,8 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 - **Save history** — a copy of the memory card is kept before each save, and the menu puts an earlier one back
 - **Windows, Linux and macOS** — on x86-64 and ARM64 (a Raspberry Pi 4 or 5 included), with a launcher that builds the game from your disc; and the iPad, built and installed from the Mac
 - **Bug reports in one key** — F9 captures the next pictures, the log and the settings into one file
+
+In F1, tick **Original** to compare the original picture with your current display settings. Untick it to restore your settings.
 
 ## Status
 
@@ -45,8 +64,10 @@ The game boots through its title cards to the title screen and the attract demo,
 | Differential test against QEMU's SH-4 | 🔨 0 failures; 5,241 of 5,252 functions conclusive in the v0.9.0 run (`docs/recompiler-core.md`) |
 | Sound | 🔨 the game's sound driver (`MANATEE.DRV`) is lifted from ARM7 to C++ and runs on its own thread (`docs/sound.md`) |
 | Runtime: start-up, guest threads, interrupts, GD-ROM, memory card, clock, launcher replaced natively | ✅ enough for the menus and the first race (`docs/runtime.md`) |
-| Graphics | ✅ the menus, the attract demo and the race are drawn; widescreen not yet (the game's cameras stay 4:3) |
+| Graphics | ✅ the menus, the attract demo and the race are drawn; widescreen races and attract demo to 21:9 and beyond (the HUD's corner pieces at the screen's corners), the menus 4:3 (`docs/runtime.md`, "Widescreen") |
 | Intro movie (Sofdec, through pl_mpeg and an ADX decoder) | 🔨 written (`msr/src/movie.cpp`, `adx.cpp`) |
+
+**F1 > Graphics > Draw distance** extends the 3D camera's visibility range from the original up to 16x. The setting is saved in `msr.ini`.
 
 ## Playing
 
@@ -60,6 +81,18 @@ Each release has a download for Windows, Linux (x86-64, and ARM64 for a Raspberr
 On a Mac with Xcode, the app can also build the game for an iPad and install it there (**Play on iPad**, with your Apple ID; it copies the disc image across), as Toy Commander--QilinRecomp's does: `docs/platforms.md`.
 
 The download's `README.txt` has the details: what each system needs (Vulkan 1.3 above all), where the logs, saves and settings go, updates, and the first-start warnings Windows and macOS show for unsigned programs. The downloads are built by `.github/workflows/player-kit*.yml` (`tools/player-kit/`, the launcher shared with Toy Commander--QilinRecomp).
+
+### Android
+
+Each release also has `MetropolisStreetRacer--QilinRecomp-X.Y.Z-android.apk`, for a 64-bit ARM phone or tablet with Android 13 or later and a Vulkan 1.3 driver. It builds the game on the device itself; no PC is needed.
+
+1. Download the APK on the device and open it (allow your browser or file manager to install apps when Android asks). If you installed an earlier preview APK, uninstall it first: the release APK is signed with the project's own key, which is the same for every release, so later updates install over it.
+2. Open **Metropolis Street Racer** and choose your disc: **Choose game (CHD file)** for a `.chd`, or **Choose a GDI or CUE folder** for a folder holding the `.gdi` or `.cue` and its track files. It's copied into the app (only the sheet and the tracks it names), so the device needs room for the image, and more for the build. Changing to another disc keeps the current copy until the new one is complete, unless there's only room for one.
+3. Tap **Build game** and keep the app on screen until it says **Ready to play** (the screen stays on meanwhile): the app recompiles and compiles the game on the device, which takes a while. Then **Play**. Connect a game controller (or a keyboard) to play: there are no touch controls.
+
+If something goes wrong, **Save troubleshooting log** saves the game's logs and the build's in one file to send with a report.
+
+The APK is built by `.github/workflows/android-apk.yml` (`tools/player-kit/build-android-apk.sh`, the app in `tools/player-kit/android/`, whose Java `tools/player-kit/android/check-java.sh` checks without a device), which also runs the app's on-device toolchain check in an x86_64 Android emulator before each release (a self-test build of the app for that emulator, with x86_64 tools: the ARM64 APK's own compiler isn't run there).
 
 ### Building it yourself
 
@@ -83,8 +116,8 @@ build-game/msr path/to/game.cue                            # or the extracted fo
 A controller, or the keyboard, is the pad on port A. Keys: Z X A S for A B X Y, Return for Start, I J K L for the d-pad, arrows for the stick, Q and W for the triggers; all can be rebound.
 
 - **F1** or **Esc** (controller: Back + Start): settings. **F3**: frame times. **F9**: capture the next frames for a bug report (with the log and the settings, one `.tar` in `captures` in the data folder: send it). **F11** or **Alt+Enter**: full screen.
-- The menu sets resolution, anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode. Presets: `original`, `low-end`, `desktop`.
-- `msr.ini`, the memory card, flash memory, F9's captures and the log (`msr.log`, and `msr.old.log` the run before) live in `%LOCALAPPDATA%\qilin\msr`, `~/Library/Application Support/qilin/msr` or `$XDG_DATA_HOME/qilin/msr` (default `~/.local/share/qilin/msr`); `QILIN_SAVE_DIR` overrides.
+- The menu sets resolution, the aspect ratio (wider than 4:3, races and the attract demo show more of the world, with the HUD's corner pieces at the screen's corners; the menus stay 4:3), the frame rate in races (`original` 30, a number up to 1000, the display's refresh or unlimited, with the cars' physics kept at the original's step), anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode (this USA disc's text is English whatever the language).
+- `msr.ini`, the memory card, flash memory, F9's captures and the log (`msr.log`, and `msr.old.log` the run before) live in `%LOCALAPPDATA%\qilin\msr`, `~/Library/Application Support/qilin/msr` or `$XDG_DATA_HOME/qilin/msr` (default `~/.local/share/qilin/msr`); `MSR_SAVE_DIR` overrides, and `QILIN_SAVE_DIR` when `MSR_SAVE_DIR` isn't set.
 - The game's own Clock Settings screen comes up at every start: its races follow the time of day.
 
 Test runs: `QILIN_HEADLESS=1`, `QILIN_SHOT=<folder>,<every>[,<from>-<to>]` (PPM screenshots), `QILIN_PRESS` (scripted presses) and `QILIN_DUMP` (RAM dumps); syntax and a script to the first race in `docs/runtime.md`.
@@ -189,6 +222,6 @@ The game itself is Sega's and Bizarre Creations' and is not covered by anything 
 - **Vulkan 1.3 only**, on a baseline the Pi 4's driver offers, so one render path runs everywhere.
 - **The hardware-facing code is replaced natively**: boot ROM, system layer, GD-ROM, graphics, sound output, controllers, memory cards and the launcher. The C runtime and software libraries are lifted with the game.
 - **Ground truth is Flycast** running the original game; the differential test uses QEMU's SH-4.
-- **Enhancements behind settings**, off in the `original` preset; widescreen to 21:9 and high refresh rates are planned.
+- **Display enhancements** can be compared with the console picture through the **Original** checkbox. Widescreen (to 21:9 and beyond) and race frame rates above the console's 30 are there, with the cars' physics kept at the original's step.
 
 See [`docs/`](docs/) for the roadmap and the analysis notes.

@@ -34,7 +34,9 @@ Playing
 3. Click "Choose your disc" and pick your disc's .cue, .gdi or .chd file,
    or drag the file onto the window. (Where the desktop has no file
    chooser, type or paste the file's path.) It tells you straight away if
-   the disc is the wrong game or another version.
+   the disc is the wrong game. Another region's or version's disc of the
+   game is built unchecked: it may stop early, and its message says what
+   to report.
 4. Wait for the first build: a few minutes on a desktop PC. Your game
    files never leave your computer.
 5. Click Play. The window hides while the game runs. "Add to the
@@ -102,7 +104,8 @@ and @GAME@.old.log the run before.
 
 What's in here
 --------------
-Play @TITLE@        chooses your disc, builds the game (once) and starts it
+Play @TITLE@
+                    chooses your disc, builds the game (once) and starts it
 @IF RECOMPILES=boot-file@
 kit/qilin           the recompiler: turns the disc's @BOOT@ into C++
 @END@

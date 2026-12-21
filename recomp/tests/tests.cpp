@@ -7,6 +7,7 @@
 #include <bit>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
@@ -20,8 +21,10 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <span>
 #include <vector>
 
+#include "bios.hpp"
 #include "bootfile.hpp"
 #include "cfg.hpp"
 #include "arm/decoder.hpp"
@@ -39,6 +42,7 @@
 #include "guest.hpp"
 #include "fiber.hpp"
 #include "memory.hpp"
+#include "path.hpp"
 #include "lifter.hpp"
 #include "report.hpp"
 #include "sha256.hpp"
@@ -267,13 +271,18 @@ void test_boot_file() {
 
 // ---------------------------------------------------------------- function discovery
 
-BootFile program(std::initializer_list<unsigned> words) {
+BootFile program_of(std::span<const uint16_t> words) {
     std::vector<uint8_t> bytes;
     for (const unsigned w : words) {
         bytes.push_back(static_cast<uint8_t>(w));
         bytes.push_back(static_cast<uint8_t>(w >> 8));
     }
     return *BootFile::parse(bytes);
+}
+BootFile program(std::initializer_list<unsigned> words) {
+    std::vector<uint16_t> halves;
+    for (const unsigned w : words) halves.push_back(static_cast<uint16_t>(w));
+    return program_of(halves);
 }
 
 void test_cfg() {
@@ -525,6 +534,36 @@ void test_cfg() {
         CHECK(cfg2.trial(B + 0x1C).contains("would be rejected"));
         CHECK(cfg2.trial(B + 0x14).contains("already a function"));
     }
+    // A function after nop padding inside unclaimed data, known only from a
+    // pointer to it (18 Wheeler's 0x8C0A44C0); the same padding after a `bra`
+    // is a label inside a function and isn't a start.
+    {
+        const BootFile padded = program({
+            /* 00 */ 0x000B, 0x0009,  // rts ; nop
+            /* 04 */ 0xFFFF, 0xFFFF,  // data no code loads
+            /* 08 */ 0x0009, 0x0009,  // padding
+            /* 0c F */ 0xE000,        // mov #0,r0
+            /* 0e */ 0x000B, 0x0009,  // rts ; nop
+            /* 12 */ 0xFFFF,
+            /* 14 */ 0x000C, 0x8C01,  // a pointer to F
+        });
+        Cfg cfg4(padded);
+        cfg4.run();
+        CHECK(cfg4.functions().size() == 2);
+        CHECK(cfg4.functions().contains(B + 0x0C) && cfg4.functions().at(B + 0x0C).origin == Origin::DataPointer);
+        const BootFile label = program({
+            /* 00 */ 0x000B, 0x0009,
+            /* 04 */ 0xFFFF,
+            /* 06 */ 0xA002, 0x0009,  // bra 0x10 ; nop
+            /* 0a */ 0x0009,
+            /* 0c */ 0xE000, 0x000B, 0x0009,
+            /* 12 */ 0xFFFF,
+            /* 14 */ 0x000C, 0x8C01,
+        });
+        Cfg cfg5(label);
+        cfg5.run();
+        CHECK(!cfg5.functions().contains(B + 0x0C));
+    }
     // Bytes a function jumps over and nothing refers to are dead, not unknown.
     {
         // bra 0x0a ; nop ; six bytes of junk ; (0a) rts ; nop
@@ -591,6 +630,109 @@ void test_cfg() {
         CHECK(std::ranges::find(cfg_late.rejected(), B + 0x30) == cfg_late.rejected().end());
     }
 
+    // Entries known only from a pointer the code keeps (issue #12's callback): a function is split
+    // at one when nothing it does changes. C, after the C library's copy at 0x8C11BAE0, branches
+    // past its second entry E, so the cut at E needs another at F; C2's E2 is inside a loop that
+    // would cross the cut, and stays inside C2.
+    {
+        const BootFile kept = program({
+            /* 00 main */ 0xD104,  // mov.l 0x14,r1     (C)
+            /* 02 */ 0x410B,       // jsr @r1
+            /* 04 */ 0x0009,       // nop
+            /* 06 */ 0xD104,       // mov.l 0x18,r1     (C2)
+            /* 08 */ 0x410B,       // jsr @r1
+            /* 0a */ 0x0009,       // nop
+            /* 0c */ 0xD203,       // mov.l 0x1c,r2     (E: kept, never called here)
+            /* 0e */ 0xD304,       // mov.l 0x20,r3     (E2: likewise)
+            /* 10 */ 0x000B,       // rts
+            /* 12 */ 0x0009,       // nop
+            /* 14 */ 0x0030, 0x8C01, 0x0050, 0x8C01, 0x0038, 0x8C01, 0x0052, 0x8C01,
+            /* 24 */ 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            /* 30 C */ 0xC807,     // tst #7,r0
+            /* 32 */ 0x8B04,       // bf 0x3e
+            /* 34 */ 0x7401,       // add #1,r4
+            /* 36 */ 0x7401,       // add #1,r4         (and on into E)
+            /* 38 E */ 0x7402,     // add #2,r4
+            /* 3a */ 0x000B,       // rts
+            /* 3c */ 0x0009,       // nop
+            /* 3e F */ 0x7403,     // add #3,r4
+            /* 40 */ 0x000B,       // rts
+            /* 42 */ 0x0009,       // nop
+            /* 44 */ 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            /* 50 C2 */ 0x7401,    // add #1,r4
+            /* 52 E2 */ 0x4510,    // dt r5
+            /* 54 */ 0x8BFC,       // bf 0x50           (back across E2)
+            /* 56 */ 0x000B,       // rts
+            /* 58 */ 0x0009,       // nop
+        });
+        Cfg cfg_kept(kept);
+        cfg_kept.run();
+        const auto& split = cfg_kept.functions();
+        CHECK(split.size() == 5);
+        CHECK(split.contains(B + 0x38) && split.at(B + 0x38).origin == Origin::Literal);
+        CHECK(split.contains(B + 0x3E) && split.at(B + 0x3E).origin == Origin::TailCall);
+        if (split.contains(B + 0x30)) {
+            const Function& first = split.at(B + 0x30);
+            CHECK(first.end == B + 0x38 && first.falls_into == B + 0x38 && first.tails.size() == 1 &&
+                  first.tails.at(B + 0x32) == B + 0x3E);
+        }
+        CHECK(!split.contains(B + 0x52) && split.contains(B + 0x50) && split.at(B + 0x50).end == B + 0x5A);
+        CHECK(cfg_kept.trial(B + 0x52).contains("can't be split"));
+    }
+    // A function that restores PR, sets the next one's argument and runs into it (the game's
+    // 0x8C0715E0: lds.l @r15+,pr; mov #0,r4, into 0x8C07160A) has its epilogue done.
+    {
+        const BootFile args = program({
+            /* 00 main */ 0xD102,  // mov.l 0x0c,r1     (Y)
+            /* 02 */ 0x410B,       // jsr @r1
+            /* 04 */ 0x0009,       // nop
+            /* 06 */ 0xD202,       // mov.l 0x10,r2     (X: kept, never called here)
+            /* 08 */ 0x000B,       // rts
+            /* 0a */ 0x0009,       // nop
+            /* 0c */ 0x001C, 0x8C01, 0x0014, 0x8C01,
+            /* 14 X */ 0x4F22,     // sts.l pr,@-r15
+            /* 16 */ 0xE001,       // mov #1,r0
+            /* 18 */ 0x4F26,       // lds.l @r15+,pr
+            /* 1a */ 0xE400,       // mov #0,r4         (and on into Y)
+            /* 1c Y */ 0xE002,     // mov #2,r0
+            /* 1e */ 0x000B,       // rts
+            /* 20 */ 0x0009,       // nop
+        });
+        Cfg cfg_args(args);
+        cfg_args.run();
+        const auto& with_args = cfg_args.functions();
+        CHECK(with_args.size() == 3);
+        CHECK(with_args.contains(B + 0x14) && with_args.at(B + 0x14).origin == Origin::Literal &&
+              with_args.at(B + 0x14).falls_into == B + 0x1C);
+    }
+
+    // A literal the code reads through is a pointer to data, not a function, however cleanly the
+    // bytes there decode (18 Wheeler's European disc had seven such functions):
+    // mov.l L,r1 ; mov.l @r1,r1 ; rts ; nop ; L: 0x8C010010 ; (0c) 0xFFFF 0xFFFF ; (10) rts ; nop
+    {
+        const BootFile data = program({0xD101, 0x6112, 0x000B, 0x0009, 0x0010, 0x8C01, 0xFFFF, 0xFFFF, 0x000B, 0x0009});
+        Cfg dc(data);
+        dc.run();
+        CHECK(dc.functions().contains(B));
+        CHECK(!dc.functions().contains(B + 0x10) || dc.functions().at(B + 0x10).origin != Origin::Literal);
+        // The same pointer handed on (mov.l L,r4 ; rts ; nop) is still taken as a function's.
+        const BootFile passed = program({0xD401, 0x000B, 0x0009, 0x0009, 0x0010, 0x8C01, 0xFFFF, 0xFFFF, 0x000B, 0x0009});
+        Cfg pc(passed);
+        pc.run();
+        CHECK(pc.functions().contains(B + 0x10) && pc.functions().at(B + 0x10).origin == Origin::Literal);
+        // Handed on, but the bytes there use r0 as an address before anything sets it
+        // (`mov.w r0,@(r0,r0)`, 0x0005, as at 18 Wheeler's 0x8C198498): data.
+        const BootFile junk = program({0xD401, 0x000B, 0x0009, 0x0009, 0x0010, 0x8C01, 0xFFFF, 0xFFFF, 0x0005, 0x000B, 0x0009});
+        Cfg jc(junk);
+        jc.run();
+        CHECK(!jc.functions().contains(B + 0x10) || jc.functions().at(B + 0x10).origin != Origin::Literal);
+        // Set first (mov #0,r0 ; mov.w r0,@(r0,r0) ; rts ; nop): code.
+        const BootFile set = program({0xD401, 0x000B, 0x0009, 0x0009, 0x0010, 0x8C01, 0xFFFF, 0xFFFF, 0xE000, 0x0005, 0x000B, 0x0009});
+        Cfg sc(set);
+        sc.run();
+        CHECK(sc.functions().contains(B + 0x10) && sc.functions().at(B + 0x10).origin == Origin::Literal);
+    }
+
     // Floating-point mode: FPSCR's PR, SZ and FR followed through the function.
     {
         using Modes = std::vector<std::pair<uint32_t, uint8_t>>;
@@ -652,6 +794,40 @@ void test_cfg() {
             const Function& caller = cx.functions().at(B);
             CHECK(caller.fp_modes == Modes({at(B + 0x04, all_known(kFpSz))}) && caller.fp_unknown.empty());
             CHECK(caller.fp_exit == kFpSz && caller.fp_exit_known == kFpAll);  // and returns in it too
+        }
+        // A chain of 24 calls (bsr next ; nop ; rts ; nop), the last returning with SZ set: each
+        // round of settling reaches one level further, and the outer callers were left thinking
+        // the chain returns in the entry mode after 16 rounds.
+        {
+            std::vector<uint16_t> words;
+            constexpr unsigned kDepth = 24;
+            for (unsigned k = 0; k < kDepth; ++k) words.insert(words.end(), {0xB002, 0x0009, 0x000B, 0x0009});
+            words.insert(words.end(), {0xF3FD, 0x000B, 0x0009, 0x0009});
+            const BootFile chain = program_of(words);
+            Cfg cc(chain);
+            cc.run();
+            for (unsigned k = 0; k <= kDepth; ++k) {
+                const auto it = cc.functions().find(B + 8 * k);
+                CHECK(it != cc.functions().end());
+                if (it != cc.functions().end()) CHECK(it->second.fp_exit == kFpSz && it->second.fp_exit_known == kFpAll);
+            }
+            // Deeper than the free rounds (80): an outer caller's SZ may end unknown, never known clear.
+            std::vector<uint16_t> deep;
+            for (unsigned k = 0; k < 80; ++k) deep.insert(deep.end(), {0xB002, 0x0009, 0x000B, 0x0009});
+            deep.insert(deep.end(), {0xF3FD, 0x000B, 0x0009, 0x0009});
+            const BootFile deep_chain = program_of(deep);
+            Cfg cd(deep_chain);
+            cd.run();
+            for (const auto& [start, fn] : cd.functions()) CHECK(!(fn.fp_exit_known & kFpSz) || (fn.fp_exit & kFpSz));
+        }
+        // A function calling itself and then flipping SZ (bsr self ; nop ; fschg ; rts ; nop): its
+        // exit would flip every round for ever; the rounds end, with SZ unknown.
+        {
+            const BootFile self = program({0xBFFE, 0x0009, 0xF3FD, 0x000B, 0x0009, 0x0009});
+            Cfg cs(self);
+            cs.run();
+            CHECK(cs.functions().contains(B));
+            if (cs.functions().contains(B)) CHECK(!(cs.functions().at(B).fp_exit_known & kFpSz));
         }
         // A function with no floating point has nothing to prove.
         const Function none = fp({0xE000, 0x000B, 0x0009});
@@ -767,6 +943,31 @@ void test_lifter() {
         CHECK(r.code.contains("case 0x8c010008u: QILIN_IN goto L_8c010008;"));
         CHECK(r.code.contains("if (u.site == &site_8c010008) { resume = 0x8c010008u; continue; }"));
         CHECK(Lifter(cfg).lift(cfg.functions().at(B)).jump_sites.empty());
+    }
+    // A call through a pool word a mova points at (code may write it): the word is loaded at run
+    // time, and the call is direct only while it still holds the function the analysis found.
+    {
+        const BootFile pool = program({
+            /* 00 */ 0x4F22,  // sts.l pr,@-r15
+            /* 02 */ 0xC703,  // mova 0x10,r0
+            /* 04 */ 0xD102,  // mov.l 0x10,r1
+            /* 06 */ 0x410B,  // jsr @r1
+            /* 08 */ 0x0009,  // nop
+            /* 0a */ 0x4F26,  // lds.l @r15+,pr
+            /* 0c */ 0x000B,  // rts
+            /* 0e */ 0x0009,  // nop
+            /* 10 */ 0x0014, 0x8C01,
+            /* 14 callee */ 0x000B, 0x0009,
+        });
+        Cfg pcfg(pool);
+        pcfg.run();
+        CHECK(pcfg.functions().contains(B));
+        if (pcfg.functions().contains(B)) {
+            const LiftResult r = Lifter(pcfg).lift(pcfg.functions().at(B));
+            CHECK(r.ok && r.code.contains("r1 = rt::ld32(mem, 0x8c010010u);"));
+            CHECK(r.code.contains("if (qilin::guest_code_address(target) == 0x8c010014u) { fn_8c010014(c); } "
+                                  "else rt::call(c, target, 0x8c010006u);"));
+        }
     }
     // A wait loop (KnownBuild::idle): its head waits for an interrupt instead of only polling; an
     // address that isn't a loop's head is refused.
@@ -1027,9 +1228,27 @@ void test_lifter() {
         rt::mac_l(c, 2, 3);
         CHECK(c.mach == 0x00007FFFu && c.macl == 0xFFFFFFFFu);
         c = {};
-        c.s = 1, c.macl = 0x7FFFFFFFu;
+        c.s = 1, c.mach = 0x12345678u, c.macl = 0x7FFFFFFFu;
         rt::mac_w(c, 2, 3);
         CHECK(c.macl == 0x7FFFFFFFu && c.mach == 1);
+        c.mach = 0xABCDEF12u, c.macl = 0x80000000u;
+        rt::mac_w(c, 0xFFFFu, 1);
+        CHECK(c.macl == 0x80000000u && c.mach == 1);
+        c.mach = 0xABCDEF12u;
+        rt::mac_w(c, 1, 1);
+        CHECK(c.macl == 0x80000001u && c.mach == 0xABCDEF12u);
+        // The values measured on the SH7091 (docs in guest.hpp): saturated, MACH becomes 1;
+        // in range, MACH is kept, and without S the sum carries into it.
+        c.mach = 0xABCDEF12u, c.macl = 0x7FFFFFFAu;
+        rt::mac_w(c, 2, 3);
+        CHECK(c.mach == 1 && c.macl == 0x7FFFFFFFu);
+        c.mach = 0x0000000Fu, c.macl = 0xFFFFFFFFu;
+        rt::mac_w(c, 0x7FFFu, 0x7FFFu);
+        CHECK(c.mach == 0x0000000Fu && c.macl == 0x3FFF0000u);
+        c.s = 0, c.mach = 0xABCDEF12u, c.macl = 0x7FFFFFFAu;
+        rt::mac_w(c, 2, 3);
+        CHECK(c.mach == 0xABCDEF12u && c.macl == 0x80000000u);
+        c.s = 1;
         c = {};
         c.macl = 0xFFFFFFFFu;
         rt::mac_w(c, 0xFFFFu, 1);  // -1 * 1 added to 0x00000000_FFFFFFFF
@@ -1291,6 +1510,15 @@ void test_lifter_floating_point() {
     CHECK(unknown.code.contains("switch (c.fpscr >> 19 & 5u) { case 0u: { c.fr[0][2] = rt::fadd(c.fr[0][2], c.fr[0][1]); } break; "));
     CHECK(unknown.code.contains("case 5u: { "));  // double precision, bank 1
     CHECK(unknown.dynamic && !unknown.keeps_mode);
+    // Defined in one precision only: the other's case stops, not the single-precision code run
+    // for PR = 1. lds r4,fpscr ; fmac fr0,fr1,fr2 ; fcnvsd fpul,dr2 ; rts ; nop
+    // mov r4,r4 ; rts ; nop: nothing, not a self-assignment (Clang's -Wself-assign under -Werror).
+    const LiftResult self_move = lift({0x6443, 0x000B, 0x0009});
+    CHECK(self_move.ok && self_move.code.contains("; /* mov of a register to itself */") && !self_move.code.contains("r4 = r4;"));
+    const LiftResult one_precision = lift({0x446A, 0xF21E, 0xF2AD, 0x000B, 0x0009});
+    CHECK(one_precision.ok && one_precision.dynamic);
+    CHECK(one_precision.code.contains("case 0u: { c.fr[0][2] = rt::fmac(c.fr[0][0], c.fr[0][1], c.fr[0][2]); } break; case 1u: { rt::fp_mode_stop("));
+    CHECK(one_precision.code.contains("case 0u: { rt::fp_mode_stop(") && one_precision.code.contains("rt::fcnvsd(c.fpul)"));
     // Returning in another mode is no longer a refusal: fschg ; rts ; nop is lifted as it is, and
     // marked for indirect callers to check.
     const LiftResult leak = lift({0xF3FD, 0x000B, 0x0009});
@@ -1349,7 +1577,8 @@ struct SyntheticDisc {
         uint8_t* pvd = at(45016);
         pvd[0] = 1;
         std::memcpy(pvd + 1, "CD001", 5);
-        pvd[128] = 0x00, pvd[129] = 0x08;  // logical block size 2048, little-endian half
+        pvd[6] = 1;
+        pvd[129] = pvd[130] = 8;   // logical block size 2048 in both byte orders
         record(pvd + 156, std::string_view("\0", 1), kRoot, 2048, true);
 
         uint8_t* root = at(kRoot);
@@ -1456,11 +1685,11 @@ void write_synthetic_chd(const std::filesystem::path& path, const SyntheticDisc&
 constexpr std::string_view kCue =
     "REM SINGLE-DENSITY AREA\r\n"
     "FILE \"disc (Track 1).bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n"
-    "FILE \"disc (Track 2).bin\" BINARY\r\n  TRACK 02 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:02:00\r\n"
+    "FILE \"disc (Track 2).bin\" BINARY\r\n  TRACK 02 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:00:02\r\n"
     "REM HIGH-DENSITY AREA\r\n"
     "FILE \"disc (Track 3).bin\" BINARY\r\n  TRACK 03 MODE1/2352\r\n    INDEX 01 00:00:00\r\n"
-    "FILE \"disc (Track 4).bin\" BINARY\r\n  TRACK 04 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:02:00\r\n"
-    "FILE \"disc (Track 5).bin\" BINARY\r\n  TRACK 05 MODE1/2352\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:03:00\r\n";
+    "FILE \"disc (Track 4).bin\" BINARY\r\n  TRACK 04 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:00:02\r\n"
+    "FILE \"disc (Track 5).bin\" BINARY\r\n  TRACK 05 MODE1/2352\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:00:03\r\n";
 
 // Minimal uncompressed CHDv5 with CHGD metadata. Its first two tracks
 // require alignment, and track 2 has a gap counted in its FRAMES field.
@@ -1573,6 +1802,22 @@ void test_gdrom() {
             CHECK(std::ranges::all_of(across, [](uint8_t byte) { return byte == 0xAB; }));
             CHECK(disc->read(45038, 2, across).has_value());
         }
+    }
+    // The same sheet saved as UTF-16 (little- and big-endian, with the byte-order mark) and with
+    // classic Mac line ends (CR alone): the same disc.
+    {
+        for (const bool little : {true, false}) {
+            std::string utf16 = little ? "\xFF\xFE" : "\xFE\xFF";
+            for (const char ch : kCue) utf16 += little ? std::string{ch, '\0'} : std::string{'\0', ch};
+            write_file(dir / "utf16.cue", utf16);
+            const auto disc = GdRom::open(dir / "utf16.cue");
+            CHECK(disc.has_value() && disc->tracks.size() == 5);
+        }
+        std::string cr(kCue);
+        std::erase(cr, '\n');
+        write_file(dir / "cr.cue", cr);
+        const auto disc = GdRom::open(dir / "cr.cue");
+        CHECK(disc.has_value() && disc->tracks.size() == 5 && disc->tracks[4].start == 45050);
     }
 
     // ---- CHD hunk boundaries, mixed raw and cooked tracks, and revisits ----
@@ -1714,7 +1959,8 @@ void test_gdrom() {
     cue = kCue;
     CHECK(refused("no-hd.cue", without("REM HIGH-DENSITY AREA\r\n")));
     CHECK(refused("missing-file.cue", "REM SINGLE-DENSITY AREA\nFILE \"nope.bin\" BINARY\n  TRACK 01 MODE1/2352\n"));
-    CHECK(refused("junk.cue", std::string(kCue) + "SONGWRITER \"x\"\n"));
+    CHECK(!refused("metadata.cue", std::string(kCue) + "SONGWRITER \"x\"\n"));
+    CHECK(refused("junk.cue", std::string(kCue) + "NOT_A_CUE_COMMAND \"x\"\n"));
     CHECK(refused("short.gdi", "3\n1 0 4 2352 \"disc (Track 1).bin\" 0\n"));
     CHECK(refused("two-tracks.gdi", "2\n1 0 4 2352 \"disc (Track 1).bin\" 0\n2 4 0 2352 \"disc (Track 2).bin\" 0\n"));
     CHECK(!GdRom::open(dir / "disc.iso").has_value());
@@ -1726,6 +1972,10 @@ void test_gdrom() {
         t1.pop_back();
         write_file(dir / "disc (Track 1).bin", t1);
         CHECK(!GdRom::open(dir / "disc.cue").has_value());
+        // An empty one (a failed copy): said so, not "isn't a whole number of sectors".
+        write_file(dir / "disc (Track 1).bin", std::vector<uint8_t>{});
+        const auto empty = GdRom::open(dir / "disc.cue");
+        CHECK(!empty.has_value() && empty.error().contains("empty (0 bytes)"));
         write_file(dir / "disc (Track 1).bin", raw_track(nullptr, 0, 4));
     }
     // A raw sector whose header says it belongs elsewhere: the layout is wrong, so stop.
@@ -1787,19 +2037,21 @@ void test_gdrom() {
             CHECK(!files.has_value() && files.error().find("loop") != std::string::npos);
         }
     }
-    // A file with an extended attribute record: its data would start after it, so it is refused.
+    // Extended attributes take an entire logical block before the file data.
     {
         SyntheticDisc xar;
         uint8_t* sub = xar.at(SyntheticDisc::kSub);
         size_t pos = SyntheticDisc::record(sub, std::string_view("\0", 1), SyntheticDisc::kSub, 2048, true);
         pos += SyntheticDisc::record(sub + pos, std::string_view("\1", 1), SyntheticDisc::kRoot, 2048, true);
         sub[pos + 1] = 1;  // DEEP.DAT's record: one block of extended attributes
+        std::memcpy(xar.at(SyntheticDisc::kDeep + 1), xar.deep.data(), xar.deep.size());
         write_file(dir / "disc (Track 3).bin", raw_track(xar.at(45000), 45000, SyntheticDisc::kTrack3Sectors));
         const auto disc = GdRom::open(dir / "disc.cue");
         CHECK(disc.has_value());
         if (disc) {
             const auto files = disc->files();
-            CHECK(!files.has_value() && files.error().contains("DATA/DEEP.DAT has an extended attribute record"));
+            CHECK(files && files->size() == 3 && (*files)[1].sector == SyntheticDisc::kDeep + 1);
+            if (files && files->size() == 3) CHECK(disc->read_file((*files)[1]) == xar.deep);
         }
     }
     // The ordinary disc still reads (the cases above left a crafted track 3 behind).
@@ -1846,20 +2098,30 @@ void test_identify() {
     const std::string sha = sha256_hex(s.boot);
     const std::string zero(64, '0');
     const SupportedDisc discs[] = {
-        {"Fixture (World)", "T-00000", "V1.002", "1ST_READ.BIN", sha},
-        {"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", zero},
+        {"Fixture (World)", "T-00000", "V1.002", "1ST_READ.BIN", sha, "", ""},
+        {"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", zero, "", ""},
     };
     const SupportedDisc other_first[] = {
-        {"Fixture (World)", "T-00000", "V1.002", "1ST_READ.BIN", zero},
-        {"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", sha},
+        {"Fixture (World)", "T-00000", "V1.002", "1ST_READ.BIN", zero, "", ""},
+        {"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", sha, "", ""},
     };
-    const SupportedDisc elsewhere[] = {{"Fixture (World)", "T-00000", "V1.002", "ALT.BIN", sha}};
+    const SupportedDisc elsewhere[] = {{"Fixture (World)", "T-00001", "V1.002", "ALT.BIN", zero, "", ""}};
+    const SupportedDisc renamed[] = {{"Fixture (World)", "T-00000", "V1.001", "ALT.BIN", sha, "", ""}};
+    const SupportedDisc launcher_only[] = {{"Fixture (World)", "T-00000", "V1.001", "ALT.BIN", zero, "", ""}};
 
     const Identity right = identify(cue, "Fixture (World)", discs);
     CHECK(right.ok && right.code == 0 && right.title == "Fixture (World)" && right.id == "T-00000" && right.version == "1.002");
     CHECK(right.message == "This is Fixture (World), T-00000 version 1.002: the right disc.");
     const Identity any = identify(cue, "", discs);
     CHECK(any.ok && any.code == 0);
+    const Identity reissue = identify(cue, "Fixture (World)", renamed);
+    CHECK(reissue.ok && reissue.checked && reissue.version == "1.002" && reissue.message.contains("under 1ST_READ.BIN"));
+    CHECK(!identify(cue, "", launcher_only).ok);
+    const GdFile alternate_files[] = {{"1st_read.bin", 0, 0}, {"msr.Bin", 0, 0}, {"sound/manatee.drv", 0, 0}};
+    CHECK(game_program(alternate_files, "MSR.BIN", "1st_READ.bin;1") == &alternate_files[1]);
+    CHECK(game_program(alternate_files, "ALT.BIN", "1st_READ.bin;1") == &alternate_files[0]);
+    CHECK(game_program(alternate_files, "ALT.BIN", "SOUND/MANATEE.DRV") == nullptr);
+    CHECK(disc_file(alternate_files, "SOUND/MANATEE.DRV") == &alternate_files[2]);
     // Another build's disc: readable, not the supported one.
     const Identity other = identify(cue, "Fixture (World)", other_first);
     CHECK(!other.ok && other.code == 3 && other.title == "Other Game (Europe)");
@@ -1867,14 +2129,49 @@ void test_identify() {
     // A version nobody knows: what the bootstrap says, and what's needed.
     const Identity unknown = identify(cue, "Other Game (Europe)", std::span(discs + 1, 1));
     CHECK(!unknown.ok && unknown.code == 3 && unknown.title == "A SYNTHETIC DISC" && unknown.id == "T-00000" && unknown.version == "1.002");
-    CHECK(unknown.message == "This disc isn't a version this download knows. Its bootstrap says it is A SYNTHETIC DISC, product T-00000, "
-                             "version 1.002. This download is for Other Game (Europe), T-99999 version 2.010.");
+    CHECK(unknown.message == "This disc isn't a version this download knows. It is a .cue image whose bootstrap says it is A SYNTHETIC "
+                             "DISC, product T-00000, version 1.002, regions Japan, USA and Europe. This download is for Other Game "
+                             "(Europe), T-99999 version 2.010.");
+    // Without --build: every disc this download is for.
+    const Identity unknown_any = identify(cue, "", std::span(discs + 1, 1));
+    CHECK(unknown_any.code == 3 && unknown_any.message.ends_with("Europe. This download is for Other Game (Europe), T-99999 version 2.010."));
     // A Dreamcast disc without the game's program.
     const Identity absent = identify(cue, "Fixture (World)", elsewhere);
     CHECK(!absent.ok && absent.code == 3 && absent.title == "A SYNTHETIC DISC");
-    CHECK(absent.message == "This disc (A SYNTHETIC DISC, product T-00000, version 1.002) has no ALT.BIN, the game's program. "
-                            "This download is for Fixture (World), T-00000 version 1.002.");
+    CHECK(absent.message == "This disc (A SYNTHETIC DISC, product T-00000, version 1.002, regions Japan, USA and Europe) has no ALT.BIN, "
+                            "the game's program. This download is for Fixture (World), T-00001 version 1.002.");
     CHECK(identify(cue, "No Such Build", discs).code == 2);
+    // Another release of a supported game: the bootstrap names the game (its title, or its product
+    // number's family) and the disc has its program, which none of the known builds is. It is built
+    // unchecked: exit 0, "checked": false, and the hashes to report.
+    const SupportedDisc by_title[] = {
+        {"Fixture (USA)", "MK-51000", "V1.000", "1ST_READ.BIN", zero, "A Synthetic  Disc", "https://example.invalid/issues"}};
+    const Identity unchecked = identify(cue, "Fixture (USA)", by_title);
+    CHECK(unchecked.ok && unchecked.code == 0 && !unchecked.checked && unchecked.title == "Fixture (Japan, USA and Europe)" &&
+          unchecked.id == "T-00000" && unchecked.version == "1.002");
+    CHECK(unchecked.message.starts_with("This is Fixture (Japan, USA and Europe), T-00000 version 1.002 (1ST_READ.BIN): a release of the "
+                                        "game this port hasn't been checked with, so it is built unchecked."));
+    CHECK(unchecked.message.ends_with("please report it at https://example.invalid/issues, with the game's message or with these: " +
+                                      unchecked.report + "."));
+    CHECK(unchecked.report.starts_with("1ST_READ.BIN SHA-256 " + sha + ", IP.BIN SHA-256 ") && unchecked.report.size() == 21 + 64 + 17 + 64);
+    CHECK(to_json(unchecked).ends_with(", \"checked\": false}\n"));
+    CHECK(identify(cue, "", by_title).code == 0);
+    const SupportedDisc by_product[] = {{"Fixture (USA)", "T-00000", "V1.000", "1ST_READ.BIN", zero, "ANOTHER GAME", ""}};
+    const Identity by_number = identify(cue, "Fixture (USA)", by_product);
+    CHECK(by_number.code == 0 && !by_number.checked && by_number.message.contains("please report it, with the game's message"));
+    // The known build's own release (product number and version) with another program: a damaged
+    // or modified dump, said so, still built unchecked.
+    const SupportedDisc same_release[] = {{"Fixture (USA)", "T-00000", "V1.002", "1ST_READ.BIN", zero, "ANOTHER GAME", ""}};
+    const Identity modified = identify(cue, "Fixture (USA)", same_release);
+    CHECK(modified.code == 0 && !modified.checked && modified.message.contains("the release this port is made for") &&
+          modified.message.contains("damaged or modified") && modified.message.contains(sha) && modified.message.contains(zero));
+    // Wanted is another game: what this one is, exit 3.
+    const SupportedDisc two_games[] = {{"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", zero, "", ""}, by_title[0]};
+    const Identity elsewise = identify(cue, "Other Game (Europe)", two_games);
+    CHECK(!elsewise.ok && elsewise.code == 3 && elsewise.title == "Fixture (Japan, USA and Europe)");
+    CHECK(elsewise.message == "This is Fixture (Japan, USA and Europe), T-00000 version 1.002, a release this port hasn't been checked "
+                              "with. This download is for Other Game (Europe), T-99999 version 2.010.");
+    // Neither the title nor the product number: not the game (above, `unknown`).
     // The real table: this synthetic disc isn't the game.
     CHECK(supported_discs().size() == 1 && supported_discs()[0].sha256.size() == 64);
     const SupportedDisc& ours = supported_discs()[0];
@@ -1886,8 +2183,12 @@ void test_identify() {
     Identity quoted = right;
     quoted.message = "a \"quote\"\\ and\na line";
     CHECK(to_json(quoted) == "{\"ok\": true, \"title\": \"Fixture (World)\", \"id\": \"T-00000\", \"version\": \"1.002\", "
-                             "\"message\": \"a \\\"quote\\\"\\\\ and\\na line\"}\n");
+                             "\"message\": \"a \\\"quote\\\"\\\\ and\\na line\", \"checked\": true}\n");
     CHECK(to_json(Identity{}).starts_with("{\"ok\": false, "));
+    // Text that isn't UTF-8 (a Latin-1 name, a truncated sequence, a surrogate) as U+FFFD; UTF-8 kept.
+    Identity latin = right;
+    latin.message = "Acc\xE8s \xC3\xA9 \xED\xA0\x80 \xE4\xBF";
+    CHECK(to_json(latin).contains("\"message\": \"Acc\xEF\xBF\xBDs \xC3\xA9 \xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD \xEF\xBF\xBD\xEF\xBF\xBD\""));
 
     // Unreadable: the program's sectors say they are elsewhere; a missing
     // track; a missing file; a folder; a file that isn't a disc image (with a
@@ -2212,6 +2513,35 @@ void test_arm_lifter_jumps() {
         if (empty_lifter.functions().contains(0x00))
             CHECK(empty_lifter.emit(empty_lifter.functions().at(0x00)).contains("rt::stop(rt::Stop::Undefined, 0x00000000u, 0xe8900000u);  // an empty register list"));
     }
+    // str r0,[r0],#4 stores r0 as it was before the write-back; ldr pc,[r1] jumps to a word address.
+    {
+        qilin::arm::Image stores;
+        for (const uint32_t w : {0xE4800004u, 0xE591F000u})
+            for (int k = 0; k < 4; ++k) stores.bytes.push_back(static_cast<uint8_t>(w >> (8 * k)));
+        qilin::arm::ArmLifter stores_lifter(stores);
+        stores_lifter.run();
+        CHECK(stores_lifter.functions().contains(0x00));
+        if (stores_lifter.functions().contains(0x00)) {
+            const std::string stored = stores_lifter.emit(stores_lifter.functions().at(0x00));
+            CHECK(stored.contains("const uint32_t v = c.r[0]; c.r[0] = base + off; rt::str(a, v);"));
+            CHECK(stored.contains("rt::ldr(a) & ~3u"));
+        }
+    }
+    // stmia with write-back and the base in the list: the ARM7 stores the old base as the lowest
+    // register (stmia r0!,{r0,r1}), the written-back one otherwise (stmia r1!,{r0,r1}).
+    {
+        qilin::arm::Image stm;
+        for (const uint32_t w : {0xE8A00003u, 0xE8A10003u, 0xE1A0F00Eu})
+            for (int k = 0; k < 4; ++k) stm.bytes.push_back(static_cast<uint8_t>(w >> (8 * k)));
+        qilin::arm::ArmLifter stm_lifter(stm);
+        stm_lifter.run();
+        CHECK(stm_lifter.functions().contains(0x00));
+        if (stm_lifter.functions().contains(0x00)) {
+            const std::string stored = stm_lifter.emit(stm_lifter.functions().at(0x00));
+            CHECK(stored.contains("rt::str(a, c.r[0]); a += 4; rt::str(a, c.r[1]); a += 4; c.r[0] = base + 8;"));
+            CHECK(stored.contains("rt::str(a, c.r[0]); a += 4; rt::str(a, base + 8); a += 4; c.r[1] = base + 8;"));
+        }
+    }
 }
 
 // The font served in place of the boot ROM's: the scaling, and the layout the game's library reads.
@@ -2248,7 +2578,9 @@ void test_romfont() {
 
 void test_folder_drive() {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "qilin_folder_drive_test";
+    // Named for the program, as the other tests' folders are: under one fixed name, 18 Wheeler's
+    // tests (the same file) run at the same time removed this one's folder under it.
+    const fs::path dir = fs::temp_directory_path() / (std::string("qilin_") + rt::app_name() + "_folder_drive_test");
     fs::remove_all(dir);
     fs::create_directories(dir / "sub");
     const auto write = [](const fs::path& p, const std::string& text) { std::ofstream(p, std::ios::binary) << text; };
@@ -2357,6 +2689,26 @@ void test_folder_drive() {
     CHECK(shinobi::Drive::of_folder(dir, why) == nullptr && why.find("too long") != std::string::npos);
     fs::remove(long_name);
 #endif
+    // IP.BIN and the layout are found in any case, as the game's files are: a copy made on a
+    // system that changes names' case is the same disc on a case-sensitive file system too.
+    fs::remove(dir / "IP.BIN");
+    fs::remove(dir / "disc.json");
+    write(dir / "ip.bin", std::string(32768, 'i'));
+    write(dir / "DISC.JSON", good_layout);
+    drive = shinobi::Drive::of_folder(dir, why);
+    CHECK(drive != nullptr);
+    CHECK(drive && drive->read(45000, s) && s[0] == 'i');
+    drive.reset();
+    fs::remove(dir / "DISC.JSON");
+    const fs::path outer = dir.parent_path() / (std::string("qilin_") + rt::app_name() + "_folder_drive_test_outer");
+    fs::remove_all(outer);
+    fs::create_directories(outer);
+    fs::rename(dir, outer / "disc");
+    write(outer / "Disc.Json", good_layout);  // beside the folder, as qilin extract --out writes it
+    drive = shinobi::Drive::of_folder(outer / "disc", why);
+    CHECK(drive != nullptr);
+    drive.reset();
+    fs::remove_all(outer);
     fs::remove_all(dir);
 }
 
@@ -2393,6 +2745,35 @@ void test_guest_threads() {
     CHECK((log == std::vector<int>{101, 1}));
     rt::end_guest_threads();
     rt::g_guest_threads = false;
+}
+
+// A stop's backtrace on a guest thread, whose stack is above the main thread's top: its return
+// addresses are shown (the walk went from r15 up to the main stack's top, so it showed none).
+void test_backtrace_task_stack() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    constexpr uint32_t kCall = threads::kTask + 0x10, kSp = 0x8C400000u;
+    rt::st16(kCall, 0x410Bu);                    // jsr @r1: the call before the return address
+    rt::st32(kSp + 8, kCall + 4);                // the return address the callee pushed
+    rt::Context c{};
+    c.r[15] = kSp;
+    const std::filesystem::path at = std::filesystem::temp_directory_path() / (std::string("qilin_") + rt::app_name() + "_backtrace.txt");
+    std::FILE* f = qilin::open_utf8(qilin::utf8_path(at), "w+");
+    CHECK(f != nullptr);
+    if (f) {
+        rt::backtrace(f, c, 0x8C00F400u);
+        std::rewind(f);
+        char text[512] = {};
+        const size_t n = std::fread(text, 1, sizeof text - 1, f);
+        std::fclose(f);
+        CHECK(std::string_view(text, n).contains("8C400008: 8C000414 (in fn_8C000400)"));
+    }
+    std::error_code ec;
+    std::filesystem::remove(at, ec);
+    rt::g_mem = saved;
 }
 
 }  // namespace
@@ -2562,6 +2943,107 @@ void test_ldtlb_hook() {
     rt::g_load_tlb = nullptr;
 }
 
+// The boot ROM's GD-ROM calls (shinobi/src/bios.cpp) on the synthetic disc: a stream through
+// calls 1, 6 and 7 with one DMA end a piece; a zero-byte piece and one past the end failing; a
+// stream ended by a new one still answered; a DMA read; the high-density area's table of
+// contents; and restart_bios forgetting every request.
+void test_gdrom_calls() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / (std::string("qilin_") + rt::app_name() + "_gdrom_calls");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    SyntheticDisc s;
+    write_file(dir / "disc (Track 1).bin", raw_track(nullptr, 0, 4));
+    write_file(dir / "disc (Track 2).bin", std::vector<uint8_t>(size_t(6) * 2352, 0x11));
+    write_file(dir / "disc (Track 3).bin", raw_track(s.at(45000), 45000, SyntheticDisc::kTrack3Sectors));
+    write_file(dir / "disc (Track 4).bin", std::vector<uint8_t>(size_t(SyntheticDisc::kTrack4Sectors) * 2352, 0x22));
+    write_file(dir / "disc (Track 5).bin", raw_track(s.at(45050), 45050, SyntheticDisc::kTrack5Sectors));
+    write_file(dir / "disc.cue", kCue);
+    auto image = GdRom::open(dir / "disc.cue");
+    CHECK(image.has_value());
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!image || !memory.ok()) return;
+    auto drive = shinobi::Drive::of_image(std::move(*image));
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    shinobi::install_bios(*drive);
+    static unsigned events = 0;
+    events = 0;
+    shinobi::set_bus_event([](rt::Context&, uint32_t event) {
+        if (event == 0xA40u) ++events;
+    });
+    constexpr uint32_t kParams = 0x8C100000u, kStatus = 0x8C100100u, kBuffer = 0x8C110000u;
+    const auto call = [](uint32_t n, uint32_t r4, uint32_t r5) {
+        rt::Context c;
+        c.r[4] = r4, c.r[5] = r5, c.r[6] = 0, c.r[7] = n;
+        rt::call_guest(c, rt::ld32(0x8C0000BCu));  // through the vector, as the game calls it
+        return c.r[0];
+    };
+    const auto stops = [&](uint32_t n, uint32_t r4, uint32_t r5) {
+        try {
+            call(n, r4, r5);
+        } catch (const rt::Stop&) {
+            return true;
+        }
+        return false;
+    };
+    constexpr uint32_t kFailed = 0xFFFFFFFFu;
+    // A stream of three sectors from 45000 (frame address + 150).
+    rt::st32(kParams, 45000 + 150), rt::st32(kParams + 4, 3);
+    const uint32_t id = call(0, 28, kParams);
+    CHECK(id != 0 && call(1, id, kStatus) == 3);  // opened, not yet asked about
+    rt::st32(kParams, kBuffer), rt::st32(kParams + 4, 4096);
+    CHECK(call(6, id, kParams) == 0 && events == 1);
+    CHECK(std::memcmp(rt::g_mem + kBuffer, s.at(45000), 4096) == 0);
+    CHECK(call(7, id, kStatus) == 0 && rt::ld32(kStatus) == 2048);
+    CHECK(call(1, id, kStatus) == 1 && rt::ld32(kStatus + 8) == 4096);  // in progress
+    rt::st32(kParams + 4, 0);
+    CHECK(call(6, id, kParams) == kFailed && events == 1);  // nothing asked for: no DMA end
+    rt::st32(kParams + 4, 4096);
+    CHECK(call(6, id, kParams) == kFailed && events == 1);  // more than is left
+    // A new stream ends this one; calls naming the old one are answered as for an ended stream.
+    rt::st32(kParams, 45003 + 150), rt::st32(kParams + 4, 1);
+    const uint32_t next = call(0, 28, kParams);
+    CHECK(next != id);
+    rt::st32(kParams, kBuffer), rt::st32(kParams + 4, 2048);
+    CHECK(call(6, id, kParams) == kFailed);
+    CHECK(call(7, id, kStatus) == 0 && rt::ld32(kStatus) == 0);
+    CHECK(call(1, id, kStatus) == 2 && rt::ld32(kStatus + 8) == 4096);
+    CHECK(call(6, next, kParams) == 0 && events == 2 && std::memcmp(rt::g_mem + kBuffer, s.at(45003), 2048) == 0);
+    CHECK(call(1, next, kStatus) == 2 && rt::ld32(kStatus + 8) == 2048);
+    // A DMA read: done as sent, its end raised, its bytes reported.
+    rt::st32(kParams, 45001 + 150), rt::st32(kParams + 4, 2), rt::st32(kParams + 8, kBuffer), rt::st32(kParams + 12, 0);
+    const uint32_t read = call(0, 17, kParams);
+    CHECK(events == 3 && std::memcmp(rt::g_mem + kBuffer, s.at(45001), 4096) == 0);
+    CHECK(call(1, read, kStatus) == 2 && rt::ld32(kStatus + 8) == 4096);
+    // The high-density area's table of contents: each track's control, adr 1 and frame address;
+    // the first and last tracks; the lead-out.
+    rt::st32(kParams, 1), rt::st32(kParams + 4, kBuffer);
+    call(0, 19, kParams);
+    using shinobi::DriveTrack;
+    const DriveTrack* first = nullptr;
+    const DriveTrack* last = nullptr;
+    const auto tracks = drive->tracks();
+    for (const DriveTrack& t : tracks) {
+        const uint32_t want = t.high_density ? (t.data ? 0x41000000u : 0x01000000u) | (t.start + 150) : 0xFFFFFFFFu;
+        CHECK(rt::ld32(kBuffer + 4 * (t.number - 1)) == want);
+        if (t.high_density && !first) first = &t;
+        if (t.high_density) last = &t;
+    }
+    CHECK(first && last && rt::ld32(kBuffer + 4 * 99) == (0x41000000u | first->number << 16));
+    CHECK(last && rt::ld32(kBuffer + 4 * 100) == (0x41000000u | last->number << 16));
+    CHECK(last && rt::ld32(kBuffer + 4 * 101) == (0x41000000u | (last->end() + 150)));
+    // A program start: no request, stream or DMA end carries over.
+    shinobi::restart_bios();
+    CHECK(stops(7, next, kStatus) && stops(1, read, kStatus));
+    shinobi::set_bus_event(nullptr);
+    rt::unmap_all();
+    rt::g_mem = saved;
+    drive.reset();
+    fs::remove_all(dir);
+}
+
 // What only this game's port has: <game>/src/game_tests.inc, which gives test_game.
 #include "game_tests.inc"
 
@@ -2581,8 +3063,10 @@ int main() {
     test_lifter_floating_point();
     test_gdrom();
     test_identify();
+    test_gdrom_calls();
     test_nonlocal_return();
     test_guest_threads();
+    test_backtrace_task_stack();
     test_folder_drive();
     test_transfer_ranges();
     test_game();

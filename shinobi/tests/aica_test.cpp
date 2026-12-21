@@ -13,6 +13,7 @@
 #include "arm_guest.hpp"
 #include "bus.hpp"
 #include "clock.hpp"
+#include "game.hpp"
 #include "disc_audio.hpp"
 #include "gdrom.hpp"
 #include "guest.hpp"
@@ -302,7 +303,14 @@ void sound_timers() {
     expect(interrupts == 0, "a masked AICA timer interrupted the main CPU");
     bus_write(mci - 4, 0x40, 1);
     expect(interrupts == 1, "enabling an already pending AICA interrupt did not deliver it");
+    expect(dreamcast::pvr_register(0x005F6904u) == 2u, "an enabled AICA pending bit asserts Holly's line");
+    bus_write(mci - 4, 0, 1);
+    expect(dreamcast::pvr_register(0x005F6904u) == 0u, "masking the AICA timer drops the line");
+    expect_read(mci, 2, 0x1C0);
+    bus_write(mci - 4, 0x40, 1);
+    expect(dreamcast::pvr_register(0x005F6904u) == 2u, "reenabling the pending timer asserts the line again");
     bus_write(mci + 4, 0x40, 1);
+    expect(dreamcast::pvr_register(0x005F6904u) == 0u, "MCIRE acknowledges the external interrupt at its source");
     expect_read(mci, 2, 0x180);
 }
 
@@ -381,8 +389,10 @@ void sound_dma() {
 void restart_sound_cpu() {
     using namespace qilin::rt;
     using namespace std::chrono_literals;
+    // 30 s bounds a hang: the sound CPU's thread may get no core for seconds while other builds load the computer
+    // (2 s wasn't always enough then).
     const auto wait_for = [](auto ready, const char* message) {
-        const auto until = std::chrono::steady_clock::now() + 2s;
+        const auto until = std::chrono::steady_clock::now() + 30s;
         while (!ready()) {
             expect(std::chrono::steady_clock::now() < until, message);
             std::this_thread::sleep_for(1ms);
@@ -461,7 +471,10 @@ uint64_t guest_ns() { return guest_time; }
 void interrupt_pending() { ++interrupts; }
 }
 
-namespace dreamcast::maple { void start() { std::abort(); } }
+namespace dreamcast::maple {
+void start() { std::abort(); }
+void clear_hardware_trigger() { std::abort(); }
+}
 namespace dreamcast::video { void render() { std::abort(); } }
 
 namespace dreamcast::game {

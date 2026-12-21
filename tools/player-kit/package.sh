@@ -29,7 +29,7 @@ root=$(cd "$here/../.." && pwd)
 . "$here/games.sh"
 build=${BUILD_DIR:-$root/build-player-kit}
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT   # however it ends: a failure part-way left hundreds of MB behind
+trap 'rm -rf "$stage"; if [ -n "${archive_stage:-}" ]; then rm -rf "$archive_stage"; fi' EXIT
 pkg="$stage/$PACKAGE"
 
 # shellcheck disable=SC2086
@@ -40,16 +40,22 @@ cmake --install "$build" --component "$game" --prefix "$pkg"
 
 "$here/trim-toolchain.sh" "$LLVM_MINGW_WINDOWS" "$pkg/kit/toolchain"
 cp "$build/qilin_launcher.exe" "$pkg/Play $TITLE.exe"
+manifest="$root/recomplauncher.json"
+if [ "$game" = toyracer ]; then manifest="$here/recomplauncher-toyracer.json"; fi
+cp "$manifest" "$pkg/recomplauncher.json"
 # What the launcher needs to know about the game (games.sh), and the
 # compiler: the bundled llvm-mingw.
 GAME_TXT_CRLF=1 write_game_txt "$pkg/kit/game.txt" "$EXE" "toolchain/bin/x86_64-w64-mingw32-clang++.exe"
-fill "$here/README.txt.in" | sed 's/$/\r/' > "$pkg/README.txt"
+# (Filled first, then given Windows line ends: in one pipeline, fill's failure on a template
+# mistake was lost behind sed's success, and a cut-off README.txt shipped.)
+fill "$here/README.txt.in" > "$stage/README.lf"
+sed 's/$/\r/' "$stage/README.lf" > "$pkg/README.txt"
 printf '%s\n' "$version" > "$pkg/kit/VERSION"
 
 # Every licence of what's included, by component (games.sh), and llvm-mingw's.
 lic="$pkg/LICENSES"
 add_licences "$lic" "$build" "$root"
-sed 's/$/\r/' "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"  # GPL-3.0, with Windows line ends
+sed 's/$/\r/' "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"  # the project's LICENSE, with Windows line ends
 mkdir -p "$lic/llvm-mingw"
 mv "$pkg/kit/toolchain/licenses/"* "$lic/llvm-mingw/"
 rmdir "$pkg/kit/toolchain/licenses"
@@ -57,9 +63,14 @@ rmdir "$pkg/kit/toolchain/licenses"
 # Every file the release holds (itself too): the launcher removes anything
 # else from kit\ and LICENSES\, which an older version unpacked over this
 # one left behind (tools/player-kit/launcher/tidy.hpp).
-(cd "$pkg" && { find . -type f | sed 's|^\./||'; echo kit/files.txt; } | LC_ALL=C sort -u | sed 's/$/\r/' > kit/files.txt)
+# Build the manifest only after a complete file scan.
+(cd "$pkg" && find . -type f) > "$stage/files.raw"
+printf '%s\n' './kit/files.txt' >> "$stage/files.raw"
+LC_ALL=C sort -u "$stage/files.raw" > "$stage/files.sorted"
+sed -e 's|^\./||' -e 's/$/\r/' "$stage/files.sorted" > "$pkg/kit/files.txt"
 
-rm -f "$out"
-(cd "$stage" && zip -q -r -9 "$out" "$PACKAGE")
-rm -rf "$stage"
+# Create beside the destination so a failed pack leaves its previous archive intact.
+archive_stage=$(mktemp -d "$(dirname "$out")/.qilin-package.XXXXXXXX")
+(cd "$stage" && zip -q -r -9 "$archive_stage/package.zip" "$PACKAGE")
+mv -fT "$archive_stage/package.zip" "$out"
 echo "Packaged $out ($(du -h "$out" | cut -f1))"

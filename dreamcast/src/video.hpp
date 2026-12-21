@@ -22,6 +22,9 @@ namespace dreamcast::video {
 // screen_<number>.ppm); QILIN_RESIZE resizes the headless screen on the way.
 // QILIN_PICTURES ends the run after presenting the requested picture.
 void start();
+// A game that can extend its own rendering distance enables the menu option before start.
+void offer_draw_distance();
+unsigned draw_distance();
 
 // STARTRENDER: draws the scene into its frame buffer.
 void render();
@@ -40,8 +43,12 @@ void vblank();
 maple::Controls controls(unsigned port);
 
 // Called at each vertical blank, before anything else (the port's progress
-// report); and the pictures shown so far.
+// report), with QILIN_PROGRESS set (and not starting with 0): off, nothing is
+// called; and the pictures shown so far.
 void on_blank(void (*hook)());
+// Gameplay work that must run on the guest thread at vertical blank.
+void on_gameplay_blank(void (*hook)());
+void notify(const std::string& message);
 uint64_t pictures_shown();
 
 // Shows a picture the port made itself, `rgba` width x height,

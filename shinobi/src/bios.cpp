@@ -10,6 +10,7 @@
 #include "transfer.hpp"
 #include "romfont.hpp"
 #include "flash.hpp"
+#include "save_history.hpp"
 #include "guest.hpp"
 #include "bus.hpp"
 #include "system.hpp"
@@ -87,11 +88,15 @@ uint32_t font_read(uint32_t a, unsigned n) {
     said = true;
     return 0;
 }
-// A write to the boot ROM: said, and stopped with the address as the value and the instruction
-// left to the bus (the stop gave the address as the instruction and the value written as its value).
+// A write to the boot ROM: dropped, as the console's ROM drops it, and the first few said. (It
+// stopped the game: a store through a null pointer, which the console ignores, ended the race, as
+// the null-pointer read below would have.)
 void font_write(uint32_t a, uint32_t v, unsigned n) {
-    rt::log("%s: the game writes the boot ROM at %08X (%u bytes, value %08X), which is read-only", rt::app_name(), a, n, v);
-    throw rt::Stop{rt::Stop::Unsupported, 0, a};
+    static unsigned said = 0;
+    if (said < 4) {
+        ++said;
+        rt::log("%s: the game writes the boot ROM at %08X (%u bytes, value %08X), which is read-only: dropped", rt::app_name(), a, n, v);
+    }
 }
 
 // The rest of the boot ROM (its code, below the font). It's Sega's: reads give 0, and the first
@@ -207,7 +212,16 @@ struct Stream {
 };
 Stream g_stream;
 
+// The stream that last ended (call 1 reported it complete, or a new stream, an abort or a reset
+// ended it), and the bytes it handed out: the loader's one extra call 6 from its DMA-end callback,
+// its call 7 and its call 1 can still name it after that. (One ended by a new stream, an abort or
+// a reset was forgotten at once: its callback's last call 6 stopped the game with "a transfer from
+// a stream that isn't open", and a call 1 for it with "the state of a request never sent".)
+uint32_t g_ended_stream = 0;
+uint64_t g_ended_sent = 0;
+
 void cancel_stream() {
+    if (g_stream.id) g_ended_stream = g_stream.id, g_ended_sent = g_stream.sent;
     g_stream.id = 0;  // a new request overwrites the cursors before using the buffer
     if (g_drive) g_drive->discard_prefetch();
 }
@@ -312,7 +326,8 @@ void gd_send_command(rt::Context& c) {
         if (!bytes) gd_stop(c, "a stream with an invalid or overflowing range", frame);
         // A stream the game leaves unfinished (the file system streams ahead, then seeks
         // elsewhere) ends when the next one starts: the drive takes one streaming read at a time,
-        // and a new command ends the one in progress. A later call naming the old one stops.
+        // and a new command ends the one in progress. A later call naming the old one is answered
+        // as for a stream that has ended (g_ended_stream).
         cancel_stream();
         g_stream.id = r.id, g_stream.sector = frame - kFrameOffset, g_stream.buffered = 0, g_stream.offset = 0, g_stream.sent = 0;
         g_stream.left = *bytes;
@@ -344,7 +359,12 @@ void gd_check_command(rt::Context& c) {
         const uint32_t sent = static_cast<uint32_t>(g_stream.sent);
         rt::st32(status, 0), rt::st32(status + 4, 0), rt::st32(status + 8, sent), rt::st32(status + 12, 1);
         c.r[0] = !g_stream.left ? 2 : g_stream.to_report ? 3 : 1;
-        if (!g_stream.left) g_stream.id = 0;
+        if (!g_stream.left) g_ended_stream = g_stream.id, g_ended_sent = g_stream.sent, g_stream.id = 0;
+        return;
+    }
+    if (id != 0 && id == g_ended_stream) {  // a stream that has ended: complete, with what it sent
+        rt::st32(status, 0), rt::st32(status + 4, 0), rt::st32(status + 8, static_cast<uint32_t>(g_ended_sent)), rt::st32(status + 12, 1);
+        c.r[0] = 2;
         return;
     }
     if (id == 0) {  // no request: nothing active (the stream server asks once its stream has ended)
@@ -360,13 +380,19 @@ void gd_check_command(rt::Context& c) {
 // Call 6: the next `bytes` of stream r4 to the buffer, {buffer, bytes} at r5, by DMA (ending
 // with event 0xA40). Returns 0, started (here: done).
 void gd_dma_transfer(rt::Context& c) {
+    if (c.r[4] != 0 && c.r[4] == g_ended_stream) {  // the stream that has ended: nothing more (as below)
+        c.r[0] = static_cast<uint32_t>(-1);
+        return;
+    }
     if (c.r[4] == 0 || c.r[4] != g_stream.id) gd_stop(c, "a transfer from a stream that isn't open", c.r[4]);
     uint32_t to = (rt::ld32(c.r[5]) & 0x1FFFFFFFu) | 0x80000000u;  // DMA addresses are physical
     uint32_t bytes = rt::ld32(c.r[5] + 4);
     if ((bytes & 3u) || (to & 3u)) gd_stop(c, "a stream transfer of an odd size or to an odd address", bytes);
     if (!transfer::address_range(to, bytes))
         gd_stop(c, "a stream transfer that wraps the guest address space", to);
-    if (bytes > g_stream.left) {
+    // Nothing asked for (bytes 0) fails as asking past the end does: answered with a DMA end, the
+    // loader's callback asks again at once, and the game never comes out of it.
+    if (bytes == 0 || bytes > g_stream.left) {
         // The game's loader asks for the next piece from its DMA-end callback without looking at
         // what is left (0x8C02E114 -> 0x8C120D50), so after the stream's last piece it asks once
         // more. The request fails (-1; the library makes that -24) and the loader sees the end
@@ -399,6 +425,12 @@ void gd_dma_transfer(rt::Context& c) {
 // Call 7: the bytes of stream r4 not yet transferred, to the word at r5 (each piece moves at
 // once, so none of it is in flight).
 void gd_dma_check(rt::Context& c) {
+    if (c.r[4] != 0 && c.r[4] == g_ended_stream) {  // the stream that has ended: none of it left
+        deliver_pending(c);
+        rt::st32(c.r[5], 0);
+        c.r[0] = 0;
+        return;
+    }
     if (c.r[4] == 0 || c.r[4] != g_stream.id) gd_stop(c, "the progress of a stream that isn't open", c.r[4]);
     deliver_pending(c);
     rt::st32(c.r[5], static_cast<uint32_t>(g_stream.left));
@@ -499,6 +531,9 @@ void gdrom_call(rt::Context& c) {
 // leaves through it (the soft reset, A + B + X + Y + Start, or its exit): the program ends.
 void system(rt::Context& c) {
     rt::log("%s: the game hands back to the console (SYSTEM, r4 = %d): exiting", rt::app_name(), static_cast<int>(c.r[4]));
+    // The saves still being written (the memory card's, flash memory's: a save just made, then
+    // the soft reset) are finished first, as closing the window does; they were lost.
+    if (!dreamcast::finish_saves()) rt::log("saves: exiting with unwritten save data");
     // rt::end, not std::exit: the sound and interrupt threads are still running, and static
     // destructors would destroy what they use under them.
     rt::end(0);
@@ -522,6 +557,7 @@ void restart_bios() {
     g_dma_end_unreported = false;
     g_last = Request{};
     cancel_stream();
+    g_ended_stream = 0;
     g_dma_end_pending = false;
 }
 

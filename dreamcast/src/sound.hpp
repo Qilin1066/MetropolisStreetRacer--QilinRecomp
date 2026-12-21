@@ -60,6 +60,7 @@ void cd_resume();
 struct CdState {
     bool playing = false;
     uint32_t at = 0;  // the frame playing, or where play stopped; 0 before any play
+    bool completed = false;  // the last requested repeat reached its end
 };
 CdState cd_state();
 

@@ -44,8 +44,9 @@ public:
     // port n + 1 unless they name another. All valid, or nothing changes.
     std::string load_ports(const std::array<std::string_view, 4>& texts);
     // A port with events is connected, pad or not; its events are added to
-    // the live controls (buttons combined, analog values replaced).
-    void apply(unsigned port, uint64_t picture, maple::Controls& controls) const;
+    // the live controls (buttons combined, analog values replaced) when
+    // gameplay accepts input. A virtual device stays connected during pauses.
+    void apply(unsigned port, uint64_t picture, maple::Controls& controls, bool accepts_input = true) const;
 
 private:
     enum class Analog { none, lt, rt, x, y };
@@ -59,7 +60,7 @@ private:
 };
 
 // QILIN_SHOT=<folder>[,<every>[,<first>-<last>]] or <folder>,@<picture>[,...];
-// QILIN_DUMP=<folder>,<picture>[,...].
+// QILIN_DUMP=<folder>,<picture>[,...]. The first captured picture is 1.
 struct Captures {
     std::string folder;
     uint64_t every = 60, first = 0, last = UINT64_MAX;

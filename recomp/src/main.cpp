@@ -2,13 +2,14 @@
 //
 //   qilin disc    <image.cue|.gdi|.chd> [--json out.json]
 //                                                       tracks, IP.BIN's fields and the file list (JSON)
-//   qilin extract <image.cue|.gdi|.chd> --out <dir> [--file PATH]...
+//   qilin extract <image.cue|.gdi|.chd> --out <dir> [--program NAME] [--file PATH]...
 //                                                       IP.BIN and every file of the disc, into <dir>; with
 //                                                       --file, only the files named (the player kit's steps)
 //   qilin identify <image.cue|.gdi|.chd> --json [--build <title>]
 //                                                       what the disc is, for the players' launcher: one JSON
 //                                                       object on stdout (identify.hpp); exit 0 the supported
-//                                                       build, 3 another (or an unknown version), 2 unreadable
+//                                                       build or another release of the game (built unchecked),
+//                                                       3 another disc, 2 unreadable
 //   qilin info    <1ST_READ.BIN> [--ip IP.BIN] [--json out.json]
 //                                                       SHA-256, supported build, load address (JSON)
 //   qilin insns   <1ST_READ.BIN> [-o out.txt]           every word of the boot file, decoded
@@ -21,7 +22,8 @@
 //                                                       padding / unknown (exit 3 if any unknown)
 //   qilin suspects <1ST_READ.BIN>                       functions with problems, for review
 //   qilin armdis  <file> [--base addr]                  ARM (the sound CPU's) words, decoded: the decoder check
-//   qilin armlift <driver|program> --out <dir>         the sound CPU's driver to C++: a driver file, or
+//   qilin armlift <driver|program> --out <dir> [--unchecked]
+//                                                       the sound CPU's driver to C++: a driver file, or
 //                                                       the one a known program embeds (KnownBuild::sound_driver_*)
 //   qilin hardware <1ST_READ.BIN> [--list]               the hardware the code names: literal-pool
 //                                                       addresses in each device, by function
@@ -29,7 +31,7 @@
 //                                                       unproven (exit 3 if anything is)
 //   qilin lift    <program> --out <dir> --test-program  the same for a program that isn't the game (the
 //                                                       lifter's own tests: recomp/tests/lift_programs.hpp)
-//   qilin lift    <program> --out <dir>                 lifts every function it can to C++ (for the
+//   qilin lift    <program> --out <dir> [--unchecked]   lifts every function it can to C++ (for the
 //                                                       differential test and, later, the game build)
 //   qilin trial   <1ST_READ.BIN> --base addr            what exploring addr as a function finds, and
 //                                                       whether weak evidence would be enough for it
@@ -81,12 +83,12 @@ struct Failure {
     std::string message;
 };
 
-int usage() {
-    std::print(stderr,
+int usage(std::FILE* to = stderr) {
+    std::print(to,
                "qilin " QILIN_VERSION "\n"
                "usage:\n"
                "  qilin disc    <image.cue|.gdi|.chd> [--json out.json]\n"
-               "  qilin extract <image.cue|.gdi|.chd> --out <dir> [--file PATH]...\n"
+               "  qilin extract <image.cue|.gdi|.chd> --out <dir> [--program NAME] [--file PATH]...\n"
                "  qilin identify <image.cue|.gdi|.chd> --json [--build <title>]\n"
                "  qilin info    <1ST_READ.BIN> [--ip IP.BIN] [--json out.json]\n"
                "  qilin insns   <1ST_READ.BIN> [-o out.txt]\n"
@@ -97,21 +99,22 @@ int usage() {
                "  qilin suspects <1ST_READ.BIN>\n"
                "  qilin trial   <1ST_READ.BIN> --base addr\n"
                "  qilin armdis  <file> [--base addr]\n"
-               "  qilin armlift <driver|program> --out <dir>\n"
+               "  qilin armlift <driver|program> --out <dir> [--unchecked]\n"
                "  qilin hardware <1ST_READ.BIN> [--list]\n"
                "  qilin fpmode  <1ST_READ.BIN> [--list]\n"
-               "  qilin lift    <program> --out <dir> [--test-program]\n"
-               "  qilin --version\n");
-    return 2;
+               "  qilin lift    <program> --out <dir> [--test-program | --unchecked]\n"
+               "  qilin --version | --help\n");
+    return to == stderr ? 2 : 0;
 }
 
 struct Args {
     std::string command, input;
-    std::optional<std::string> out, json, out_dir, ip;
+    std::optional<std::string> out, json, out_dir, ip, program;
     std::vector<std::string> files;  // extract --file: the disc's paths, '/' between folders
     uint32_t base = 0;
     bool list = false;
     bool test_program = false;  // lift: a program that isn't the game (no known-build facts)
+    bool unchecked = false;     // lift, armlift: another build of the game (automatic control flow only)
     std::set<std::string, std::less<>> options;  // the options given, to check against the command's
 };
 
@@ -119,16 +122,17 @@ struct Args {
 // command that has none would otherwise print nothing more and say nothing).
 const std::map<std::string_view, std::set<std::string_view>>& command_options() {
     static const std::map<std::string_view, std::set<std::string_view>> kOptions = {
-        {"disc", {"--json"}},           {"extract", {"--out", "--file"}}, {"info", {"--ip", "--json"}},
+        {"disc", {"--json"}},           {"extract", {"--out", "--file", "--program"}}, {"info", {"--ip", "--json"}},
         {"insns", {"-o"}},              {"disasm", {"--base", "-o"}},     {"profile", {}},
         {"cfg", {"--json"}},            {"coverage", {"--list"}},         {"suspects", {}},
-        {"trial", {"--base"}},          {"armdis", {"--base"}},           {"armlift", {"--out"}},
-        {"hardware", {"--list"}},       {"fpmode", {"--list"}},           {"lift", {"--out", "--test-program"}},
+        {"trial", {"--base"}},          {"armdis", {"--base"}},           {"armlift", {"--out", "--unchecked"}},
+        {"hardware", {"--list"}},       {"fpmode", {"--list"}},           {"lift", {"--out", "--test-program", "--unchecked"}},
     };
     return kOptions;
 }
 
-uint32_t parse_u32(std::string_view s) {
+uint32_t parse_u32(std::string_view text) {
+    std::string_view s = text;
     int radix = 10;
     if (s.starts_with("0x") || s.starts_with("0X")) {
         s.remove_prefix(2);
@@ -136,7 +140,8 @@ uint32_t parse_u32(std::string_view s) {
     }
     uint32_t v = 0;
     const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v, radix);
-    if (ec != std::errc{} || end != s.data() + s.size()) throw Failure{std::format("not a number: {}", s)};
+    // (The text as given: "0x" alone said "not a number: " with nothing after it.)
+    if (s.empty() || ec != std::errc{} || end != s.data() + s.size()) throw Failure{std::format("not a number: {}", text)};
     return v;
 }
 
@@ -147,6 +152,11 @@ Args parse_args(std::span<char*> argv) {
         const std::string_view arg = argv[i];
         auto value = [&]() -> std::string {
             if (i + 1 >= argv.size()) throw Failure{std::format("{} needs a value", arg)};
+            // Another option where the value should be (`--out --unchecked`) is a forgotten value,
+            // not a folder or file of that name: lifting into ./--unchecked said nothing of it.
+            const std::string_view next = argv[i + 1];
+            for (const auto& [command, options] : command_options())
+                if (options.contains(next)) throw Failure{std::format("{} needs a value (found the option {})", arg, next)};
             return argv[++i];
         };
         // Given twice, an option's first value would be dropped without a word (--file repeats).
@@ -158,8 +168,10 @@ Args parse_args(std::span<char*> argv) {
         else if (arg == "--out") a.out_dir = value();
         else if (arg == "--ip") a.ip = value();
         else if (arg == "--file") a.files.push_back(value());
+        else if (arg == "--program") a.program = value();
         else if (arg == "--list") a.list = true;
         else if (arg == "--test-program") a.test_program = true;
+        else if (arg == "--unchecked") a.unchecked = true;
         else if (arg.starts_with("-")) throw Failure{std::format("unknown option {}", arg)};
         else if (a.input.empty()) a.input = arg;
         else throw Failure{std::format("unexpected argument {}", arg)};
@@ -178,12 +190,29 @@ T must(std::expected<T, std::string> result, const std::string& context = {}) {
     return std::move(*result);
 }
 
+// The whole of a regular file. (Read through a stream iterator, a read error ended the bytes as the
+// end of the file would, and a folder opened on macOS read as an empty file: both were taken.)
 std::vector<uint8_t> read_file(const std::string& path) {
-    std::ifstream f(native_path(path), std::ios::binary);
+    const std::filesystem::path p = native_path(path);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(p, ec)) {
+        if (std::filesystem::is_directory(p, ec)) throw Failure{std::format("{} is a folder, not a file", path)};
+        throw Failure{std::format("cannot open {}", path)};
+    }
+    const uintmax_t size = std::filesystem::file_size(p, ec);
+    if (ec) throw Failure{std::format("cannot read {}: {}", path, ec.message())};
+    std::ifstream f(p, std::ios::binary);
     if (!f) throw Failure{std::format("cannot open {}", path)};
-    std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
-    if (f.bad()) throw Failure{std::format("cannot read {}", path)};
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    if (size && !f.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)))
+        throw Failure{std::format("cannot read {}: it ended after {} of its {} bytes", path, f.gcount(), size)};
     return bytes;
+}
+
+// What was printed on stdout, all of it, or a Failure (a full disk, a closed pipe): the JSON a
+// script redirected was cut short with exit 0.
+void finish_stdout() {
+    if (std::fflush(stdout) != 0 || std::ferror(stdout) != 0) throw Failure{"cannot write the output"};
 }
 
 void write_text(const std::string& path, const std::string& text) {
@@ -280,7 +309,10 @@ int cmd_disc(const Args& a) {
     const OpenDisc d = open_disc(a.input);
     const std::string json = to_json(d.disc, d.ip, d.files);
     if (a.json) write_text(*a.json, json);
-    else std::print("{}", json);
+    else {
+        std::print("{}", json);
+        finish_stdout();
+    }
     return 0;
 }
 
@@ -296,18 +328,55 @@ int cmd_extract(const Args& a) {
         std::ofstream f(p, std::ios::binary);
         if (!f) throw Failure{std::format("cannot write {}", utf8_path(p))};
         fill(f);
-        if (!f.flush()) throw Failure{std::format("cannot write {}", utf8_path(p))};
+        // Closed and checked: a network share or a quota can refuse the last of it at the close.
+        f.close();
+        if (!f) throw Failure{std::format("cannot write {}", utf8_path(p))};
     };
-    // --file: only the files named (each must be on the disc), and not IP.BIN.
+    const bool selected = a.program.has_value() || !a.files.empty();
     std::vector<GdFile> chosen;
-    for (const std::string& want : a.files) {
-        const auto it = std::ranges::find(d.files, want, &GdFile::path);
-        if (it == d.files.end()) throw Failure{std::format("{} isn't on this disc", want)};
-        if (std::ranges::contains(chosen, want, &GdFile::path)) throw Failure{std::format("--file {} is given twice", want)};
-        chosen.push_back(*it);
+    if (a.program) {
+        const auto builds = supported_discs();
+        if (!std::ranges::contains(builds, *a.program, &SupportedDisc::program))
+            throw Failure{std::format("{} isn't a known game program name", *a.program)};
+        const GdFile* program = game_program(d.files, *a.program, d.ip.boot_file);
+        if (!program) throw Failure{std::format("No {} or usable bootstrap program on this disc", *a.program)};
+        if (!iso9660::same_path(program->path, *a.program)) {
+            const auto bytes = must(d.disc.read_file(*program), program->path);
+            const std::string hash = sha256_hex(bytes);
+            const bool known = std::ranges::any_of(builds, [&](const SupportedDisc& build) {
+                return build.program == *a.program && build.sha256 == hash;
+            });
+            if (!known)
+                throw Failure{std::format("{} is missing and {} doesn't match a known game program", *a.program, program->path)};
+        }
+        chosen.push_back(*program);
+        chosen.back().path = *a.program;
     }
-    const std::vector<GdFile>& files = a.files.empty() ? d.files : chosen;
-    if (a.files.empty()) {
+    for (const std::string& want : a.files) {
+        const GdFile* file = disc_file(d.files, want);
+        if (!file) throw Failure{std::format("{} isn't on this disc", want)};
+        if (disc_file(chosen, want)) throw Failure{std::format("--file {} is given twice", want)};
+        chosen.push_back(*file);
+        chosen.back().path = want;
+    }
+    const std::vector<GdFile>& files = selected ? chosen : d.files;
+    // The boot file IP.BIN names, looked for before anything is written: found missing at the end,
+    // the whole disc had been written already, without the disc.json that marks it done.
+    const auto* bootstrap_file = disc_file(d.files, iso9660::boot_name(d.ip.boot_file));
+    if (!selected && !bootstrap_file)
+        throw Failure{std::format("IP.BIN names the boot file {}, which isn't in the disc's root", d.ip.boot_file)};
+    // The room the files need, checked first: a full disk otherwise failed after most of a
+    // gigabyte, as "cannot write <file>", which didn't say why. (Files already there, from an
+    // earlier extraction, are replaced: their room counts.)
+    uint64_t needed = 0;
+    for (const GdFile& file : files) {
+        const uint64_t there = std::filesystem::file_size(dir / native_path(file.path), ec);
+        needed += ec || there >= file.size ? (ec ? file.size : 0) : file.size - there;
+    }
+    if (const auto room = std::filesystem::space(dir, ec); !ec && room.available < needed)
+        throw Failure{std::format("{} needs {} MB free for the disc's files and has {} MB", utf8_path(dir), (needed >> 20) + 1,
+                                  room.available >> 20)};
+    if (!selected) {
         for (const GdFile& file : files) {
             std::string name = file.path;
             for (char& c : name)
@@ -320,14 +389,12 @@ int cmd_extract(const Args& a) {
         });
     }
 
-    bool boot_file_seen = !a.files.empty();
     uint64_t bytes = 0;
     constexpr uint32_t kChunk = 512;  // sectors a read: 1 MiB
     std::vector<uint8_t> buffer(size_t(kChunk) * kSectorData);
     for (const GdFile& file : files) {
         // "IP.BIN" is what the system area is written as; a disc file of that name would be lost.
-        if (file.path == "IP.BIN") throw Failure{"the disc has a file named IP.BIN in its root"};
-        if (file.path == d.ip.boot_file) boot_file_seen = true;
+        if (iso9660::same_path(file.path, "IP.BIN")) throw Failure{"the disc has a file named IP.BIN in its root"};
         const std::filesystem::path target = dir / native_path(file.path);
         std::filesystem::create_directories(target.parent_path(), ec);
         if (ec) throw Failure{std::format("cannot create {}", utf8_path(target.parent_path()))};
@@ -346,15 +413,13 @@ int cmd_extract(const Args& a) {
         });
         bytes += file.size;
     }
-    if (!boot_file_seen)
-        throw Failure{std::format("IP.BIN names the boot file {}, which isn't in the disc's root", d.ip.boot_file)};
-    if (!a.files.empty()) {
+    if (selected) {
         std::println("{} files, {} bytes, written to {}", files.size(), bytes, utf8_path(dir));
         return 0;
     }
     write_text(utf8_path(dir / "disc.json"), to_json(d.disc, d.ip, d.files));
     std::println("{} files, {} bytes, IP.BIN and disc.json written to {}", d.files.size(), bytes, utf8_path(dir));
-    std::println("boot file: {}", utf8_path(dir / d.ip.boot_file));
+    std::println("boot file: {}", utf8_path(dir / native_path(bootstrap_file->path)));
     return 0;
 }
 
@@ -364,7 +429,10 @@ int cmd_info(const Args& a) {
     if (a.ip) ip = must(IpBin::parse(read_file(*a.ip)), *a.ip);
     const std::string json = to_json(boot, ip ? &*ip : nullptr);
     if (a.json) write_text(*a.json, json);
-    else std::print("{}", json);
+    else {
+        std::print("{}", json);
+        finish_stdout();
+    }
     return 0;
 }
 
@@ -466,7 +534,24 @@ int cmd_lift(const Args& a) {
     // facts a known build of the game has (no setjmp, wait loops, replaced or wrapped functions).
     static constexpr KnownBuild kTestProgram{};
     const KnownBuild* build = a.test_program ? &kTestProgram : known_build(boot.sha256);
-    if (!build) throw Failure{std::format("{}: not a supported program (SHA-256 {})", a.input, boot.sha256)};
+    // --unchecked: another build of the game (another region's or version's disc), which none of
+    // the known builds' facts fit. It is lifted with the control flow the analysis finds on its
+    // own: no jump or callback tables, entries, natives or wait loops. The game made from it stops
+    // at the first indirect jump or call to code that wasn't found (or anything else the port
+    // doesn't do for it), with the disc and its hashes to report (dreamcast/src/program.hpp).
+    static constexpr KnownBuild kUnchecked{};
+    if (!build && a.unchecked) {
+        build = &kUnchecked;
+        std::println("{}: unchecked: SHA-256 {} is none of the builds this port knows, so it is lifted with the control "
+                     "flow the recompiler finds on its own, without any build's tables, entries or native parts. The game "
+                     "stops at the first indirect jump or call to code it didn't find: please report that message, with this "
+                     "hash and the disc's.",
+                     a.input, boot.sha256);
+    }
+    if (!build)
+        throw Failure{std::format("{}: not a supported program (SHA-256 {}). If it is the game from another region's or version's "
+                                  "disc, `qilin lift --unchecked` lifts it with the control flow found on its own",
+                                  a.input, boot.sha256)};
     Cfg cfg(boot);
     cfg.run();
     const Lifter lifter(cfg, build->setjmp, build->idle, build->frame_steps, build->variable_fp_bank);
@@ -695,13 +780,30 @@ int cmd_armlift(const Args& a) {
     const auto file = read_file(a.input);
     std::span<const uint8_t> driver = file;
     std::span<const arm::DispatchTable> dispatch;
-    if (const auto* build = known_build(sha256_hex(file)); build && build->sound_driver_size) {
+    const auto* const known = known_build(sha256_hex(file));
+    // A known SH-4 program that carries no driver (this game's MSR.BIN: its driver is a file of the
+    // disc) was lifted whole as ARM code, over gen's driver, with exit 0.
+    if (known && !known->sound_driver_size)
+        throw Failure{std::format("{} is a known program ({}) that carries no sound driver: lift the disc's driver file instead "
+                                  "(SOUND/MANATEE.DRV on Metropolis Street Racer's disc)",
+                                  a.input, known->title)};
+    if (const auto* build = known; build && build->sound_driver_size) {
         const uint32_t offset = build->sound_driver_offset;
         const uint32_t bytes = build->sound_driver_size;
         if (offset > file.size() || bytes > file.size() - offset)
             throw Failure{"embedded sound driver extends beyond the boot file"};
         driver = driver.subspan(offset, bytes);
         dispatch = build->sound_dispatch_tables;
+    } else if (a.unchecked) {
+        // Another build of the game: a known build's driver, the same bytes elsewhere in it.
+        const auto found = find_sound_driver(file);
+        if (!found)
+            throw Failure{std::format("{}: unchecked: SHA-256 {} carries none of the known builds' sound drivers byte for byte",
+                                      a.input, sha256_hex(file))};
+        std::println("{}: unchecked: the sound driver of {} at offset {:#x} ({} bytes)", a.input, found->build->title, found->offset,
+                     found->size);
+        driver = driver.subspan(found->offset, found->size);
+        dispatch = found->build->sound_dispatch_tables;
     }
     arm::ArmLifter lifter(arm::Image::of_driver(driver));
     lifter.run(dispatch);
@@ -785,13 +887,23 @@ int cmd_identify(int argc, char** argv) {
     std::string problem;
     for (int i = 2; i < argc; ++i) {
         const std::string_view a = argv[i];
+        // The first problem is the one reported (a later one replaced it), and --build's value
+        // must be there and not another option (`--build --json` took "--json" as the build).
+        const auto note = [&](std::string why) {
+            if (problem.empty()) problem = std::move(why);
+        };
         if (a == "--json") json = true;
-        else if (a == "--build" && i + 1 < argc) build = argv[++i];
-        else if (!a.starts_with("-") && !path) path = std::string(a);
-        else problem = std::format("identify: unexpected argument {}", a);
+        else if (a == "--build") {
+            if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with("--")) note("identify: --build needs a build's title");
+            else if (build) {
+                note("identify: --build is given twice");
+                ++i;
+            } else build = argv[++i];
+        } else if (!a.starts_with("-") && !path) path = std::string(a);
+        else note(std::format("identify: unexpected argument {}", a));
     }
-    if (!path) problem = "identify takes one disc image";
-    if (!json) problem = "identify needs --json";
+    if (!path && problem.empty()) problem = "identify takes one disc image";
+    if (!json && problem.empty()) problem = "identify needs --json";
     Identity id;
     if (!problem.empty()) {
         id.message = problem;
@@ -803,8 +915,13 @@ int cmd_identify(int argc, char** argv) {
             id.message = std::format("The recompiler failed: {}.", e.what());
         }
     }
-    std::print("{}", to_json(id));
-    std::fflush(stdout);
+    // An unchecked release: its program's and IP.BIN's hashes, to report (kept in the launcher's
+    // work/logs/identify-errors.txt too).
+    if (!id.report.empty()) std::println(stderr, "qilin identify: unchecked release {} ({} {}): {}", id.title, id.id, id.version, id.report);
+    // The answer, all of it: a write that fails (a full disk under the launcher's identify.json)
+    // left a cut-off object behind exit 0. (Exit 2: it can't be relied on.)
+    std::fputs(to_json(id).c_str(), stdout);
+    if (std::fflush(stdout) != 0 || std::ferror(stdout) != 0) return 2;
     return id.code;
 }
 
@@ -812,10 +929,25 @@ int cmd_identify(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     // Windows: the arguments as UTF-8, from the UTF-16 command line (paths may be any text).
-    const qilin::CommandLine command_line(argc, argv);
-    argc = command_line.count();
-    argv = command_line.values();
+    // A command line that can't be made UTF-8 (an unpaired surrogate, legal in an NTFS name) threw
+    // past main: the abort's exit 3 was identify's "another disc", with no JSON at all.
+    std::optional<qilin::CommandLine> command_line;
+    try {
+        command_line.emplace(argc, argv);
+    } catch (const std::exception& e) {
+        if (argc >= 2 && std::string_view(argv[1]) == "identify") {
+            Identity id;
+            id.message = std::format("The disc's path can't be read: {}. Rename its folder or file with ordinary letters.", e.what());
+            std::fputs(to_json(id).c_str(), stdout);
+            return 2;
+        }
+        std::println(stderr, "qilin: {}", e.what());
+        return 1;
+    }
+    argc = command_line->count();
+    argv = command_line->values();
     if (argc >= 2 && std::string_view(argv[1]) == "identify") return cmd_identify(argc, argv);
+    if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h")) return usage(stdout);
     if (argc == 2 && std::string_view(argv[1]) == "--version") {
         std::println("qilin " QILIN_VERSION);
         return 0;

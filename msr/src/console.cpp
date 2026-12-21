@@ -4,6 +4,7 @@
 #include <array>
 
 #include "game.hpp"
+#include "game_places.hpp"
 #include "guest.hpp"
 #include "system.hpp"
 
@@ -19,15 +20,15 @@ uint32_t g_sound = 0;     // 0 stereo, 1 mono
 void (*g_save_sound_mode)(bool) = nullptr;
 
 // Shinobi's settings library (1.68) in MSR.BIN. Its start (0x8C1303EC) keeps the work area the
-// game gives it at 0x8C151E08 and its end (0x8C1303FE) clears it; both stay lifted, and the
+// game gives it at 0x8C151E08 (GamePlaces::settings_work_area: the build's) and its end (0x8C1303FE) clears it; both stay lifted, and the
 // queries fail (-1) without one. On the console each query first copies the settings block from
 // flash memory (block 5 of partition 2, through 0x8C1411D4) to the boot ROM's copy at
 // 0x8C000078: the language is its byte 5 (0x8C00007D), the sound mode its byte 6 (0x8C00007E).
 // The natives leave that copy as the queries would.
-constexpr uint32_t kWorkArea = 0x8C151E08u;
+uint32_t g_work_area = 0;  // the build's (install_console_settings)
 constexpr uint32_t kLanguageCopy = 0x8C00007Du, kSoundCopy = 0x8C00007Eu;
 
-bool has_work_area() { return rt::ld32(kWorkArea) != 0; }
+bool has_work_area() { return rt::ld32(g_work_area) != 0; }
 
 // A query: the value through r4, r0 0; -1 for a null r4 or no work area (r4's word is 0 then,
 // as the lifted code leaves it, unless r4 is null).
@@ -66,15 +67,17 @@ void set_sound_mode(rt::Context& c) {
     c.r[0] = 0;
 }
 
-constexpr std::array<rt::Provided, 3> kNatives{{
-    {0x8C1304BCu, "Shinobi: the console's language", get_language},
-    {0x8C13043Eu, "Shinobi: the console's sound mode", get_sound_mode},
-    {0x8C130408u, "Shinobi: set the console's sound mode", set_sound_mode},
-}};
-
 }  // namespace
 
-void install_console_settings() { rt::provide(kNatives); }
+void install_console_settings(const GamePlaces& places) {
+    g_work_area = places.settings_work_area;
+    const std::array<rt::Provided, 3> natives{{
+        {places.get_language, "Shinobi: the console's language", get_language},
+        {places.get_sound_mode, "Shinobi: the console's sound mode", get_sound_mode},
+        {places.set_sound_mode, "Shinobi: set the console's sound mode", set_sound_mode},
+    }};
+    rt::provide(natives);
+}
 
 }  // namespace msr
 

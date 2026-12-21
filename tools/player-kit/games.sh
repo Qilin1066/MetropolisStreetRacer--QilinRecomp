@@ -46,12 +46,15 @@ fill() {
         awk '
         function stop(text) { printf "fill: %s:%d: %s\n", FILENAME, FNR, text > "/dev/stderr"; failed = 1; exit 1 }
         function known(name) { if (!(("FILL_" name) in ENVIRON)) stop("no value for @" name "@") }
-        function holds(test,   name, want, negate) {
+        function holds(test,   name, want, negate, equals) {
             negate = sub(/^!/, "", test)
-            name = test; want = ""
-            if (index(test, "=")) { name = substr(test, 1, index(test, "=") - 1); want = substr(test, index(test, "=") + 1) }
+            equals = index(test, "=")
+            name = equals ? substr(test, 1, equals - 1) : test
             known(name)
-            if (want != "") return (ENVIRON["FILL_" name] == want) != negate
+            if (equals) {
+                want = substr(test, equals + 1)
+                return (ENVIRON["FILL_" name] == want) != negate
+            }
             return (ENVIRON["FILL_" name] != "" && ENVIRON["FILL_" name] != "0") != negate
         }
         function subst(line,   out, i, rest, j, name) {
@@ -72,8 +75,12 @@ fill() {
             }
             return out line
         }
-        /^@IF [^@]*@$/ { if (open) stop("@IF@ inside @IF@"); open = 1; keep = holds(substr($0, 5, length($0) - 5)); next }
-        /^@ELSE@$/     { if (!open) stop("@ELSE@ without @IF@"); keep = !keep; next }
+        /^@IF [^@]*@$/ { if (open) stop("@IF@ inside @IF@"); open = 1; seen_else = 0; keep = holds(substr($0, 5, length($0) - 5)); next }
+        /^@ELSE@$/     {
+            if (!open) stop("@ELSE@ without @IF@")
+            if (seen_else) stop("duplicate @ELSE@")
+            seen_else = 1; keep = !keep; next
+        }
         /^@END@$/      { if (!open) stop("@END@ without @IF@"); open = 0; next }
         !open || keep  { print subst($0) }
         END { if (!failed && open) { printf "fill: %s: @IF@ without @END@\n", FILENAME > "/dev/stderr"; exit 1 } }
@@ -84,7 +91,7 @@ fill() {
 # The licences of what every download holds, by component, into <lic>
 # (LICENSES/, or the app's Contents/Resources/LICENSES):
 #   add_licences <lic> <build dir> <source root>
-# The project's own (GPL-3.0); SDL3, Dear ImGui, Vulkan-Headers and volk (the
+# The project's own (its LICENSE: all rights reserved); SDL3, Dear ImGui, Vulkan-Headers and volk (the
 # launcher's and the game's); AMD FidelityFX FSR 1 and SMAA (the picture; MIT,
 # as CMake fetched them); libchdr (the .chd reader) with what it bundles:
 # LZMA, miniz, dr_flac (their licence texts are in their sources) and zstd's
@@ -96,7 +103,7 @@ add_licences() {
     lic=$1; build=$2; src=$3
     mkdir -p "$lic/$PACKAGE" "$lic/SDL3" "$lic/Dear ImGui" "$lic/Vulkan-Headers" "$lic/volk" \
              "$lic/AMD FidelityFX FSR 1" "$lic/SMAA" "$lic/libchdr"
-    cp "$src/LICENSE" "$lic/$PACKAGE/LICENSE.txt"  # GPL-3.0
+    cp "$src/LICENSE" "$lic/$PACKAGE/LICENSE.txt"  # the project's LICENSE
     cp "$build/_deps/sdl3-src/LICENSE.txt" "$lic/SDL3/"
     imgui=$(sed -n 's/^FETCHCONTENT_SOURCE_DIR_IMGUI:PATH=//p' "$build/CMakeCache.txt")
     [ -n "$imgui" ] || imgui="$build/_deps/imgui-src"

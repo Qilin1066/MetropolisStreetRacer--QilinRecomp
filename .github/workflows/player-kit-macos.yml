@@ -42,12 +42,11 @@ env:
   CEREAL_LICENSE_SHA256: 58604a126af6a671ea390ee3d5b3e42228aa59b2858fb7af1d5b20b31739ccbb
   ZSTD_LICENSE_SHA256: 7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8   # zstd v1.5.7 LICENSE (BSD), for libchdr's bundled decompressor
 
-# A newer push to a branch replaces the run before it. A tag's run (a release) and main's are
-# never cancelled or dropped: each has a group of its own (in a shared group a waiting run is
-# dropped when a newer one arrives, even without cancel-in-progress).
+# A newer run replaces older work for the same branch or pull request.
+# Release tags and manually dispatched runs each keep their own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && github.run_id || 'latest' }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && github.run_id || 'latest' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
 
 jobs:
   # Which games this run builds: a tag, its own game's; otherwise every game.
@@ -72,7 +71,7 @@ jobs:
       matrix:
         game: ${{ fromJSON(needs.games.outputs.games) }}
     name: ${{ matrix.game }} ios-kit
-    runs-on: macos-15   # Apple silicon, Xcode 16 with the iOS SDK and Simulator
+    runs-on: ${{ startsWith(github.ref, 'refs/tags/') && 'macos-26' || 'macos-15' }} # Apple silicon
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -122,7 +121,7 @@ jobs:
       matrix:
         game: ${{ fromJSON(needs.games.outputs.games) }}
     name: ${{ matrix.game }} package
-    runs-on: macos-15   # Apple silicon, Xcode 16
+    runs-on: ${{ startsWith(github.ref, 'refs/tags/') && 'macos-26' || 'macos-15' }} # Apple silicon
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -172,7 +171,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PACKAGE }}-${{ env.VERSION }}-macos
-          path: ${{ env.PACKAGE }}-${{ env.VERSION }}-macos.dmg
+          path: |
+            ${{ env.PACKAGE }}-${{ env.VERSION }}-macos.dmg
+            ${{ env.PACKAGE }}-${{ env.VERSION }}-macos-universal.zip
           retention-days: 14
           if-no-files-found: error   # a missing download fails the run, not a warning
 
@@ -241,12 +242,22 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           dmg="$PACKAGE-$VERSION-macos.dmg"
+          zip="$PACKAGE-$VERSION-macos-universal.zip"
+          test -f "$zip" || exit 1
+          notes=$(printf '%s\n\n%s\n%s\n%s\n%s\n\n%s\n\n%s' \
+            "You need your own disc, $DISC, as a .cue with its .bin tracks, a .gdi or a .chd (not a .cdi, an .iso or a .zip/.7z). Another region's or version's disc of the game (the European one, or Japan's) is taken unchecked: the port hasn't been checked with it, and it plays only as far as the recompiler's own analysis reaches, without widescreen, the frame-rate choices and the port's other additions." \
+            "- Windows: $PACKAGE-$VERSION-windows-x64.zip. Unzip it, open the folder and double-click Play $TITLE.exe." \
+            "- Linux x86-64: $PACKAGE-$VERSION-linux-x86_64.tar.gz. Unpack it and double-click Play $TITLE." \
+            "- Linux ARM64: $PACKAGE-$VERSION-linux-arm64.tar.gz, the same for a Raspberry Pi 4 or 5 on the 64-bit Raspberry Pi OS." \
+            "- Android: $PACKAGE-$VERSION-android.apk, for a 64-bit ARM phone or tablet with Android 13 or later and a Vulkan 1.3 driver. It builds the game on the device itself, no PC needed: choose a .chd, or a folder holding the .gdi or .cue and its track files, then Build game and Play, with a game controller. Uninstall an earlier preview APK first." \
+            "On Windows and Linux, choose your disc (or drag it onto the window); the first start builds the game from it in a few minutes." \
+            "Changes: https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/$CHANGELOG")
           mac="On a Mac (macOS 14.5 or newer, Apple silicon or Intel): download $dmg, open it and drag $TITLE.app onto Applications, then open it. The app isn't signed by an Apple developer account, so the first time macOS stops it: open System Settings, Privacy & Security, click Open Anyway beside \"$TITLE was blocked\" and confirm; macOS asks only once. The game is compiled with Apple's own compiler: if the Mac doesn't have Apple's command line tools yet, the app offers Apple's installer."
           attach() {
             # The Windows and Linux workflows attach theirs to the same release:
             # whichever comes first creates it.
             if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-              gh release upload "$GITHUB_REF_NAME" "$dmg" --clobber || return 1
+              gh release upload "$GITHUB_REF_NAME" "$dmg" "$zip" --clobber || return 1
               # Another workflow wrote the notes: add the Mac's steps once.
               body=$(gh release view "$GITHUB_REF_NAME" --json body --jq .body) || return 1
               case "$body" in
@@ -254,8 +265,11 @@ jobs:
                 *) gh release edit "$GITHUB_REF_NAME" --notes "$body"$'\n\n'"$mac" || return 1 ;;
               esac
             else
-              gh release create "$GITHUB_REF_NAME" "$dmg" --title "$TITLE QilinRecomp $VERSION" \
-                --notes "$mac You need your own disc, $DISC, as a .cue with its .bin tracks, a .gdi or a .chd: choose it in the app (or drag it onto the window), and the first start builds the game from it in a few minutes. Changes: $CHANGELOG."
+              # The full notes, as the Windows and Linux workflows write them, then the Mac's
+              # steps: created here first, the release said nothing of the other downloads
+              # (they only upload to a release that's there).
+              gh release create "$GITHUB_REF_NAME" "$dmg" "$zip" --title "$TITLE QilinRecomp $VERSION" \
+                --notes "$notes"$'\n\n'"$mac"
             fi
           }
           # One retry: another workflow may have created the release meanwhile.

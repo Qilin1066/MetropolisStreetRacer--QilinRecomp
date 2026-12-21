@@ -27,7 +27,7 @@ struct StartGame {
 };
 
 // Registers start-a-program's native code (once).
-void install_launcher();
+void install_launcher(uint32_t start_program_at);
 
 // What the launcher passes the game on the way back: `-DEMO=-1`, then the
 // arguments of the command line the game sent (its first word, the program,

@@ -1,16 +1,32 @@
 // Metropolis Street Racer's own tests, included by recomp/tests/tests.cpp (whose CHECK they use)
 // before its main, which calls test_game: what only this port has, the native launcher, the intro
 // movie's ADX sound, Shinobi's settings queries (console.cpp) and the frame rate (frame_rate.cpp,
-// with QILIN_TEST_FRAME_RATE: the build gives that test the Dreamcast layer's clock).
+// with QILIN_TEST_FRAME_RATE: the build gives that test the Dreamcast layer's clock), and that
+// the known build's replaced and wrapped functions all have the port's code.
 #include "adx.hpp"
 #include "console.hpp"
 #include "frame_rate.hpp"
+#include "game_places.hpp"
 #include "launcher.hpp"
+#ifdef QILIN_TEST_WIDESCREEN
+#include <cmath>
+#include "game.hpp"
+#endif
+
+// The North American disc's places (msr/recomp/known_builds.cpp), which the tests' addresses are.
+const msr::GamePlaces& usa_places() {
+    const msr::GamePlaces* places = msr::game_places(qilin::known_sha256("MSR.BIN", "MK-51012"));
+    if (!places) std::abort();  // the known build always has its row
+    return *places;
+}
 #ifdef QILIN_TEST_FRAME_RATE
 #include "clock.hpp"
 #include "game.hpp"
+#include "settings.hpp"
 
+#ifndef QILIN_TEST_WIDESCREEN  // (linked with the Dreamcast layer, its own, which only notes the rate)
 namespace dreamcast { void set_blank_rate(double) {} }  // no interrupt hardware in the restart fixture
+#endif
 #endif
 
 namespace dreamcast::game {  // dreamcast/src/game.hpp's, which console.cpp gives
@@ -76,14 +92,14 @@ bool car_placed(float v) {
         if (rt::ld32(kMovedCar + 4 * i) != rt::b32(v)) return false;
     return true;
 }
-void test_frame_rate_moved_car() {
+void test_frame_rate_moved_car(unsigned frame_rate) {
     rt::GuestMemory memory;
     CHECK(memory.ok());
     if (!memory.ok()) return;
     uint8_t* const saved = rt::g_mem;
     rt::g_mem = memory.base();
     msr::restart_frame_rate();
-    dreamcast::game::set_frame_rate(144, 0);
+    dreamcast::game::set_frame_rate(frame_rate, 0);
     rt::st32(0x8C1BB960u, rt::b32(60.0f));
     rt::Context c;
     rt::native_at(0x8C02D0E6u)->fn(c);
@@ -101,10 +117,43 @@ void test_frame_rate_moved_car() {
     rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
     place_car(7.0f);
     rt::native_at(0x8C02D0E6u)->fn(c);
-    CHECK(rt::g_frame_share < 1.0);
+    CHECK(rt::g_frame_share == 30.0f / static_cast<float>(frame_rate));
     rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
     rt::wrapped(c, 0x8C02CBBCu, moved_tasks_body);
     CHECK(car_placed(7.0f));
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
+// The race's setup run mid-race (a restart) settles the cars on their true values: a velocity the
+// physics left at 8 a picture is 8 to it, not the 2 shown at 120 a second, and shown again after.
+constexpr uint32_t kSetupCar = 0x8C200000u, kSetupVelocity = kSetupCar + 0x40u;
+uint32_t g_setup_saw = 0;
+void setup_car_body(rt::Context& c) { rt::st32(c.r[4] + 0x40u, rt::b32(8.0f)); }
+void setup_world_body(rt::Context& c) {
+    c.r[4] = kSetupCar;
+    rt::wrapped(c, 0x8C03C14Eu, setup_car_body);
+}
+void setup_tasks_body(rt::Context& c) { rt::wrapped(c, 0x8C03BAD4u, setup_world_body); }
+void setup_body(rt::Context&) { g_setup_saw = rt::ld32(kSetupVelocity); }
+void test_frame_rate_race_setup() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::game::set_frame_rate(120, 0);
+    rt::st32(0x8C1BB960u, rt::b32(60.0f));
+    rt::Context c;
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    dreamcast::pause_guest_time(true);
+    rt::wrapped(c, 0x8C02CBBCu, setup_tasks_body);  // a world step, the car then shown in the port's units
+    CHECK(rt::ld32(kSetupVelocity) == rt::b32(2.0f));
+    rt::wrapped(c, 0x8C03B3E2u, setup_body);
+    CHECK(g_setup_saw == rt::b32(8.0f));
+    CHECK(rt::ld32(kSetupVelocity) == rt::b32(2.0f));
     dreamcast::pause_guest_time(false);
     msr::restart_frame_rate();
     rt::g_mem = saved;
@@ -202,6 +251,192 @@ void test_scenery_interpolation() {
     msr::restart_frame_rate();
     rt::g_mem = saved;
 }
+
+// The player's frame_rate against the game's two setters: what a race and the menus are drawn at
+// (the blanks a picture, the pictures a second the game's timing reads, and the share of one of
+// the game's pictures each of the port's is).
+void test_frame_rate_choices() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    rt::st32(0x8C1BB960u, rt::b32(60.0f));  // the display's refresh, as the game has it
+    rt::Context c;
+    const auto drawn = [&](uint32_t setter, uint32_t blanks, float pictures, double share) {
+        rt::native_at(setter)->fn(c);
+        return rt::ld32(0x8C1AC2B4u) == blanks && rt::ld32(0x8C1BB95Cu) == rt::b32(pictures) && rt::g_frame_share == share;
+    };
+    constexpr uint32_t kRace = 0x8C02D0E6u, kMenus = 0x8C02D0D0u;
+    dreamcast::game::set_frame_rate(dreamcast::kFrameRateOriginal, 0);
+    CHECK(drawn(kRace, 2, 30.0f, 1.0));
+    dreamcast::game::set_frame_rate(dreamcast::kFrameRateDisplay, 144);
+    CHECK(drawn(kRace, 1, 144.0f, 30.0f / 144.0f));
+    CHECK(drawn(kMenus, 1, 60.0f, 1.0));  // the menus keep the game's own rate
+    // A display refresh unknown or below the game's own: 60.
+    dreamcast::game::set_frame_rate(dreamcast::kFrameRateDisplay, 24);
+    CHECK(drawn(kRace, 1, 60.0f, 0.5));
+    dreamcast::game::set_frame_rate(dreamcast::kFrameRateDisplay, 0);
+    CHECK(drawn(kRace, 1, 60.0f, 0.5));
+    // Unlimited starts at 60, then follows the pictures measured (the task runner).
+    dreamcast::game::set_frame_rate(dreamcast::kFrameRateUnlimited, 0);
+    CHECK(drawn(kRace, 1, 60.0f, 0.5));
+    // A number no faster than the game's own leaves its rate.
+    dreamcast::game::set_frame_rate(30, 0);
+    CHECK(drawn(kRace, 2, 30.0f, 1.0));
+    dreamcast::game::set_frame_rate(120, 0);
+    CHECK(drawn(kRace, 1, 120.0f, 0.25));
+    dreamcast::game::set_frame_rate(dreamcast::kFrameRateOriginal, 0);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
+// The camera's drawing eases a scale 0.8 of the way left a picture, and in the menus turns an
+// angle a picture: drawn at twice the game's rate, two pictures come to one of the game's.
+constexpr uint32_t kEasedScale = 0x8C10A014u, kSwayAngle = 0x8C10A03Cu;
+void camera_body(rt::Context&) {  // as the game's: the scale eased, the angle turned 4 degrees
+    const float scale = rt::f32(rt::ld32(kEasedScale)), target = rt::f32(rt::ld32(0x8C1146FCu));
+    rt::st32(kEasedScale, rt::b32(0.8f * scale + 0.2f * target));
+    float angle = rt::f32(rt::ld32(kSwayAngle)) + 4.0f;
+    if (angle >= 360.0f) angle -= 360.0f;
+    rt::st32(kSwayAngle, rt::b32(angle));
+}
+void test_camera_easing() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    rt::Context c;
+    rt::st32(0x8C1146F4u, 0);                 // the target chosen: the first
+    rt::st32(0x8C1146FCu, rt::b32(2.0f));     // which is 2
+    rt::st32(kEasedScale, rt::b32(1.0f));
+    rt::st32(0x8C1AC394u, 1);                 // turning (not in a race)
+    rt::st32(kSwayAngle, rt::b32(10.0f));
+    rt::g_frame_share = 0.5;
+    rt::wrapped(c, 0x8C01CC20u, camera_body);
+    CHECK(rt::ld32(kSwayAngle) == rt::b32(12.0f));
+    rt::wrapped(c, 0x8C01CC20u, camera_body);
+    const float scale = rt::f32(rt::ld32(kEasedScale));
+    CHECK(scale > 1.19999f && scale < 1.20001f);  // 2 - 0.8: one of the game's pictures
+    CHECK(rt::ld32(kSwayAngle) == rt::b32(14.0f));
+    rt::st32(kSwayAngle, rt::b32(359.0f));     // across the wrap: half of 4 degrees on
+    rt::wrapped(c, 0x8C01CC20u, camera_body);
+    CHECK(rt::ld32(kSwayAngle) == rt::b32(1.0f));
+    rt::st32(0x8C53B380u, 1);                  // paused: the game's turn left alone
+    rt::st32(kSwayAngle, rt::b32(10.0f));
+    rt::wrapped(c, 0x8C01CC20u, camera_body);
+    CHECK(rt::ld32(kSwayAngle) == rt::b32(14.0f));
+    rt::g_frame_share = 1.0;                   // the game's own rate: its own step
+    rt::st32(kEasedScale, rt::b32(1.0f));
+    rt::wrapped(c, 0x8C01CC20u, camera_body);
+    CHECK(rt::ld32(kEasedScale) == rt::b32(0.8f + 0.4f));
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
+constexpr uint32_t kCameraCar = 0x8C200000u;
+constexpr uint32_t kCameraVx = kCameraCar + 0x40u, kCameraVz = kCameraCar + 0x48u;
+
+void turn_car_body(rt::Context&) {
+    CHECK(rt::ld32(kCameraVx) == rt::b32(8.0f));
+    rt::st32(kCameraVx, rt::b32(0.0f));
+    rt::st32(kCameraVz, rt::b32(16.0f));
+    rt::st32(kCameraCar + 0x30u, rt::b32(20.0f));
+}
+
+void turn_world_body(rt::Context& c) {
+    c.r[4] = kCameraCar;
+    rt::wrapped(c, 0x8C03C14Eu, turn_car_body);
+}
+
+void turn_tasks_body(rt::Context& c) { rt::wrapped(c, 0x8C03BAD4u, turn_world_body); }
+
+void turn_camera_body(rt::Context&) {
+    CHECK(rt::ld32(kCameraCar + 0x30u) == rt::b32(5.0f));
+    CHECK(rt::ld32(kCameraVx) == rt::b32(1.5f));
+    CHECK(rt::ld32(kCameraVz) == rt::b32(1.0f));
+}
+
+void test_camera_velocity_between_steps() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::game::set_frame_rate(120, 0);
+    rt::st32(0x8C1BB960u, rt::b32(60.0f));
+    rt::st32(kCameraVx, rt::b32(8.0f));
+    rt::Context c;
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    dreamcast::pause_guest_time(true);
+    rt::wrapped(c, 0x8C02CBBCu, turn_tasks_body);
+    // This picture is one quarter into the turn. Only the camera should see the
+    // same fraction of the change in direction as it sees of the pose.
+    CHECK(rt::ld32(kCameraVx) == rt::b32(0.0f));
+    CHECK(rt::ld32(kCameraVz) == rt::b32(4.0f));
+    rt::wrapped(c, 0x8C01CC20u, turn_camera_body);
+    CHECK(rt::ld32(kCameraVx) == rt::b32(0.0f));
+    CHECK(rt::ld32(kCameraVz) == rt::b32(4.0f));
+
+    // A camera callback can reset a velocity. Preserve its write while
+    // restoring the components the drawing only read.
+    rt::wrapped(c, 0x8C01CC20u, [](rt::Context& context) {
+        turn_camera_body(context);
+        rt::st32(kCameraVx, rt::b32(2.0f));
+    });
+    CHECK(rt::ld32(kCameraVx) == rt::b32(2.0f));
+    CHECK(rt::ld32(kCameraVz) == rt::b32(4.0f));
+    rt::wrapped(c, 0x8C01CC20u, [](rt::Context&) {
+        CHECK(rt::ld32(kCameraVx) == rt::b32(2.0f));
+        CHECK(rt::ld32(kCameraVz) == rt::b32(4.0f));
+    });
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
+// Every function MSR.BIN's known build says the port replaces has a native, and every one it
+// says the port wraps has a wrapper (a mismatch otherwise shows only in the game build, as a
+// stop the first time the game gets there). After the tests above have installed theirs.
+unsigned g_bodies_run = 0;
+void counted_body(rt::Context&) { ++g_bodies_run; }
+void test_port_tables() {
+    msr::install_launcher(usa_places().start_program);
+    const qilin::KnownBuild* game = nullptr;
+    for (const qilin::KnownBuild& b : qilin::known_builds())
+        if (b.file == "MSR.BIN") game = &b;
+    CHECK(game != nullptr);
+    if (!game) return;
+    for (const uint32_t a : game->replaced) {
+        const bool native = rt::native_at(a) != nullptr;
+        if (!native) std::fprintf(stderr, "  %08X is replaced in known_builds.cpp but has no native\n", a);
+        CHECK(native);
+    }
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();  // the game's own rate: each wrapper runs its body once
+    rt::Context c;
+    for (const uint32_t a : game->wrapped) {
+        g_bodies_run = 0;
+        bool wrapper = true;
+        try {
+            rt::wrapped(c, a, counted_body);
+        } catch (const rt::Stop&) {
+            wrapper = false;
+            std::fprintf(stderr, "  %08X is wrapped in known_builds.cpp but has no wrapper\n", a);
+        }
+        CHECK(wrapper && g_bodies_run == 1);
+    }
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
 #endif
 
 void test_launcher() {
@@ -218,6 +453,18 @@ void test_launcher() {
     CHECK(std::all_of(block.begin() + 50, block.end(), [](uint8_t b) { return b == 0; }));
     CHECK(!msr::write_argument_block(block, {"x"}));                        // too short for the game's count
     CHECK(!msr::write_argument_block(block, {std::string(600, 'a')}));      // doesn't fit
+    CHECK(!msr::write_argument_block(block, {std::string("-A\0B", 4)}));   // a NUL would end it early
+    // The name alone (14 bytes with its NUL) needs the empty string's NUL and the byte the count
+    // reads after it: 16 bytes.
+    std::vector<uint8_t> small(16);
+    CHECK(msr::write_argument_block(small, {}));
+    small.resize(15);
+    CHECK(!msr::write_argument_block(small, {}));
+    // Separators: any run of spaces, and a leading slash either way.
+    args = msr::launcher_arguments("  /1st_read.bin   -ZONE=1  ", program);
+    CHECK(program == "1ST_READ.BIN" && (args == std::vector<std::string>{"-DEMO=-1", "-ZONE=1"}));
+    args = msr::launcher_arguments("", program);
+    CHECK(program.empty() && (args == std::vector<std::string>{"-DEMO=-1"}));
 }
 
 // ADX decoding: one mono frame of 32 samples, each error 1 at scale 100.
@@ -236,12 +483,18 @@ void test_adx() {
     const auto saved = pcm.left_right;
     adx[4] = 4;                                                    // the exponential-scale encoding
     CHECK(!msr::decode_adx(adx, pcm, why));
-    adx[4] = 3, adx[15] = 64;                                      // more samples than the data holds
-    CHECK(!msr::decode_adx(adx, pcm, why));
+    // More samples than the data holds: the whole frames there are played, not nothing.
+    adx[4] = 3, adx[15] = 64;
+    pcm = {};
+    CHECK(msr::decode_adx(adx, pcm, why));
     CHECK(pcm.rate == 44100 && pcm.left_right == saved);
     adx[12] = adx[13] = adx[14] = adx[15] = 255;
-    CHECK(!msr::decode_adx(adx, pcm, why));
+    CHECK(msr::decode_adx(adx, pcm, why));
     CHECK(pcm.left_right == saved);
+    // Encrypted (flags 0x08 and 0x09): refused, not played as noise.
+    adx[0x13] = 0x08;
+    CHECK(!msr::decode_adx(adx, pcm, why) && why.contains("encrypted"));
+    adx[0x13] = 0;
     adx[12] = adx[13] = adx[14] = 0; adx[15] = 32;
     adx[2] = adx[3] = 0;
     CHECK(!msr::decode_adx(adx, pcm, why));
@@ -271,6 +524,42 @@ void test_adx() {
         CHECK(stream->read(std::span(chunked).subspan(68)) == 30);
         CHECK(stream->remaining() == 0 && chunked == pcm.left_right);
     }
+
+    // A clipped sample: the prediction goes on from the 16-bit value output, not the overshoot.
+    // Scale 0x7FFF: the first error (7) far above 32767, the second (-8) far below. From the
+    // clipped 32767 the second is below -32768 (clipped there); from the unclipped 229,369 the
+    // prediction (about 1.79 times it) would have kept it above 32767.
+    std::vector<uint8_t> loud(adx.begin(), adx.begin() + 0x14);
+    loud[12] = loud[13] = loud[14] = 0, loud[15] = 32;
+    loud.push_back(0x7F), loud.push_back(0xFF), loud.push_back(0x78);
+    loud.resize(0x14 + 18, 0);
+    CHECK(msr::decode_adx(loud, pcm, why));
+    CHECK(pcm.left_right.size() == 64 && pcm.left_right[0] == 32767 && pcm.left_right[2] == -32768);
+
+    // Stereo: a frame is a block for each channel, left first. Errors of 1 at scales 100 and 30;
+    // the second sample adds the prediction, 1.7906 times the first at a 500 Hz high-pass and
+    // 44,100 a second (CRI's own fixed-point coefficient: 7334 / 4096 = 1.7905).
+    std::vector<uint8_t> stereo(adx.begin(), adx.begin() + 0x14);
+    stereo[7] = 2, stereo[12] = stereo[13] = stereo[14] = 0, stereo[15] = 32;
+    for (const uint8_t scale : {uint8_t{100}, uint8_t{30}}) {
+        stereo.push_back(0), stereo.push_back(scale);
+        for (int i = 0; i < 16; ++i) stereo.push_back(0x11);
+    }
+    CHECK(msr::decode_adx(stereo, pcm, why));
+    CHECK(pcm.left_right.size() == 64 && pcm.left_right[0] == 100 && pcm.left_right[1] == 30);
+    CHECK(pcm.left_right[2] == 279 && pcm.left_right[3] == 84);
+    stereo.pop_back();  // the right channel's block one byte short: no whole frame
+    CHECK(!msr::decode_adx(stereo, pcm, why));
+
+    // CRI's end-of-stream frame (scale 0x8001) ends the sound there, short of the header's count,
+    // instead of being decoded as a full-scale burst.
+    std::vector<uint8_t> marked(adx.begin(), adx.begin() + 0x14);
+    marked[12] = marked[13] = marked[14] = 0, marked[15] = 64;
+    marked.insert(marked.end(), adx.begin() + 0x14, adx.begin() + 0x14 + 18);
+    marked.push_back(0x80), marked.push_back(0x01);
+    marked.resize(marked.size() + 16, 0x77);
+    CHECK(msr::decode_adx(marked, pcm, why));
+    CHECK(pcm.left_right.size() == 64 && pcm.left_right[0] == 100);
 }
 
 int g_saved_mode = -1;  // what the settings were told: 1 stereo, 0 mono
@@ -282,7 +571,7 @@ void test_console() {
     if (!memory.ok()) return;
     uint8_t* const saved = rt::g_mem;
     rt::g_mem = memory.base();
-    msr::install_console_settings();
+    msr::install_console_settings(usa_places());
     dreamcast::game::set_console(3, false);  // French, mono
     dreamcast::game::on_sound_mode([](bool stereo) { g_saved_mode = stereo ? 1 : 0; });
     constexpr uint32_t kGetLanguage = 0x8C1304BCu, kGetSound = 0x8C13043Eu, kSetSound = 0x8C130408u;
@@ -309,15 +598,142 @@ void test_console() {
     rt::g_mem = saved;
 }
 
+// The frame-rate places by shape (msr/recomp/game_places.cpp): the two setters as the North
+// American disc has them, written out as instructions, and the race clock's step; then, with
+// QILIN_MSR_BIN naming a copy of that disc's MSR.BIN, the real program against its row and its
+// KnownBuild::frame_steps.
+void test_game_places() {
+    // Little-endian halfwords from 0x8C02D0D0, literals at 0x8C02D120 (blanks), 0x8C02D124 (base),
+    // 0x8C02D128 (the refresh's offset from it).
+    const uint16_t setters[] = {
+        0xD414, 0xE201, 0xD014, 0xF39D, 0xD111, 0x2122, 0xF246, 0x70FC, 0xF233, 0x000B, 0xF427,  // every blank
+        0xF39D, 0xF330, 0xD00F, 0xE302, 0xD40D, 0xD20B, 0x2232, 0xF246, 0x70FC, 0xF233, 0x000B, 0xF427,  // every second
+        0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+        0x0000, 0x0000, 0x0000, 0x0000,
+        0xC2B4, 0x8C1A, 0xDC5C, 0x8C1A, 0xDD04, 0x0000};
+    std::vector<uint8_t> image;
+    for (const uint16_t h : setters) image.push_back(static_cast<uint8_t>(h)), image.push_back(static_cast<uint8_t>(h >> 8));
+    const auto found = msr::find_frame_rate(image, 0x8C02D0D0u);
+    CHECK(found && *found == usa_places().frame_rate);
+    // A setter dividing by another number than the blanks it stores isn't one.
+    std::vector<uint8_t> wrong = image;
+    wrong[2] = 0x02;  // mov #2,r2 in the every-blank setter
+    CHECK(!msr::find_frame_rate(wrong, 0x8C02D0D0u));
+    // The step: mov.l #pictures_per_second,r1; fmov.s @r1,fr2; float fpul,fr3; fdiv fr3,fr2;
+    // fdiv fr2,fr15; ftrc fr15,fpul; rts; nop; the literal.
+    const uint16_t step[] = {0xD103, 0xF218, 0xF32D, 0xF233, 0xFF23, 0xFF3D, 0x000B, 0x0009, 0xB95C, 0x8C1B};
+    std::vector<uint8_t> clock;
+    for (const uint16_t h : step) clock.push_back(static_cast<uint8_t>(h)), clock.push_back(static_cast<uint8_t>(h >> 8));
+    CHECK(msr::find_frame_steps(clock, 0x8C07E000u, 0x8C1BB95Cu) == std::vector<uint32_t>{0x8C07E00Au});
+    CHECK(msr::find_frame_steps(clock, 0x8C07E000u, 0x8C1BB960u).empty());
+
+    const char* path = std::getenv("QILIN_MSR_BIN");
+    if (!path || !*path) return;
+    std::FILE* f = std::fopen(path, "rb");
+    CHECK(f != nullptr);
+    if (!f) return;
+    std::vector<uint8_t> program;
+    for (int ch; (ch = std::fgetc(f)) != EOF;) program.push_back(static_cast<uint8_t>(ch));
+    std::fclose(f);
+    const auto real = msr::find_frame_rate(program, 0x8C010000u);
+    CHECK(real && *real == usa_places().frame_rate);
+    const qilin::KnownBuild* game = qilin::known_build(qilin::known_sha256("MSR.BIN", "MK-51012"));
+    const auto steps = msr::find_frame_steps(program, 0x8C010000u, usa_places().frame_rate.pictures_per_second);
+    CHECK(game && std::ranges::equal(steps, game->frame_steps));
+    std::fprintf(stderr, "game places: the real MSR.BIN's setters %08X %08X, %zu steps, by shape\n", real ? real->every_blank : 0,
+                 real ? real->every_second_blank : 0, steps.size());
+}
+
+#ifdef QILIN_TEST_WIDESCREEN
+// Widescreen (game.cpp): the camera's view widened from the game's own values each picture, never
+// from the ones written before (widened twice over), and a value the game sets again widened anew.
+unsigned g_projection_copies = 0, g_multiplies = 0;
+void copy_projection_native(rt::Context&) { ++g_projection_copies; }
+void multiply_native(rt::Context&) { ++g_multiplies; }
+void test_widescreen() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    const msr::GamePlaces& usa = usa_places();
+    const std::array<rt::Provided, 2> natives{{{usa.copy_projection, "test: copy the projection", copy_projection_native},
+                                               {usa.multiply, "test: the projection times the camera", multiply_native}}};
+    rt::provide(natives);
+    msr::use_game_places(&usa);
+    msr::restart_widescreen();
+    const uint32_t scale_at = usa.view + 0x1DCu, d_at = usa.view + 0x2Cu, x_at = usa.view + 0x34u;
+    const float d = 960.0f / std::sqrt(960.0f * 960.0f + 320.0f * 320.0f), x = 320.0f / std::sqrt(960.0f * 960.0f + 320.0f * 320.0f);
+    rt::st32(scale_at, rt::b32(2.0f)), rt::st32(d_at, rt::b32(d)), rt::st32(x_at, rt::b32(x));
+    rt::Context c;
+    c.fpscr = 0x00040000u;
+    // 4:3: nothing changes.
+    dreamcast::game::widen_to(1.0f);
+    msr::widen_view(c);
+    CHECK(rt::ld32(scale_at) == rt::b32(2.0f) && rt::ld32(d_at) == rt::b32(d) && g_multiplies == 0);
+    CHECK(dreamcast::game::widening() == 1.0f);
+    // 16:9 (4/3 wider): the x scale divided, the sides' plane opened out, the product made again.
+    dreamcast::game::widen_to(4.0f / 3.0f);
+    msr::widen_view(c);
+    const uint32_t scale = rt::ld32(scale_at), plane_d = rt::ld32(d_at), plane_x = rt::ld32(x_at);
+    CHECK(scale == rt::b32(2.0f / (4.0f / 3.0f)) && g_projection_copies == 1 && g_multiplies == 1);
+    CHECK(std::fabs(rt::f32(plane_x) / rt::f32(plane_d) - (1.0f / 3.0f) * (4.0f / 3.0f)) < 1e-6f);
+    CHECK(dreamcast::game::widening() == 4.0f / 3.0f);
+    // The next picture, the game's values untouched: the same, not widened again.
+    msr::widen_view(c);
+    CHECK(rt::ld32(scale_at) == scale && rt::ld32(d_at) == plane_d && rt::ld32(x_at) == plane_x && g_multiplies == 1);
+    // The game sets its projection again (every picture): widened from the new value.
+    rt::st32(scale_at, rt::b32(3.0f));
+    msr::widen_view(c);
+    CHECK(rt::ld32(scale_at) == rt::b32(3.0f / (4.0f / 3.0f)) && g_multiplies == 2);
+    // Back to 4:3: the game's own values again.
+    dreamcast::game::widen_to(1.0f);
+    msr::widen_view(c);
+    CHECK(rt::ld32(scale_at) == rt::b32(3.0f) && rt::ld32(d_at) == rt::b32(d) && rt::ld32(x_at) == rt::b32(x));
+    // The far limit and its screen-size thresholds track the current camera.
+    const uint32_t far_at = usa.view + 0x4Cu, pass_at = usa.view + 0x50u, size_at = usa.view + 0x44u;
+    rt::st32(far_at, rt::b32(18000.0f));
+    rt::st32(pass_at, rt::b32(9000.0f));
+    rt::st32(size_at, rt::b32(0.125f));
+    msr::extend_draw_distance(16);
+    msr::extend_draw_distance(16);
+    CHECK(rt::f32(rt::ld32(far_at)) == 288000.0f && rt::f32(rt::ld32(pass_at)) == 144000.0f);
+    CHECK(rt::f32(rt::ld32(size_at)) == 0.125f / 16.0f);
+    msr::extend_draw_distance(1);
+    CHECK(rt::f32(rt::ld32(far_at)) == 18000.0f && rt::f32(rt::ld32(pass_at)) == 9000.0f);
+    CHECK(rt::f32(rt::ld32(size_at)) == 0.125f);
+    // No camera for a few renders (a menu): drawn at 4:3.
+    dreamcast::game::widen_to(4.0f / 3.0f);
+    msr::widen_view(c);
+    for (int i = 0; i < 4; ++i) dreamcast::game::widening();
+    CHECK(dreamcast::game::widening() == 1.0f);
+    msr::restart_widescreen();
+    msr::use_game_places(nullptr);
+    rt::g_mem = saved;
+}
+#endif
+
 void test_game() {
+#ifdef QILIN_TEST_WIDESCREEN
+    test_widescreen();
+#endif
 #ifdef QILIN_TEST_FRAME_RATE
-    msr::install_frame_rate();
+    msr::install_frame_rate(usa_places());
     test_frame_rate_restart();
-    test_frame_rate_moved_car();
+    test_frame_rate_moved_car(120);
+    test_frame_rate_moved_car(144);
+    test_frame_rate_race_setup();
     test_frame_rate_split_screen_fade();
     test_scenery_interpolation();
+    test_frame_rate_choices();
+    test_camera_easing();
+    test_camera_velocity_between_steps();
 #endif
+    test_game_places();
     test_launcher();
     test_adx();
     test_console();
+#ifdef QILIN_TEST_FRAME_RATE
+    test_port_tables();  // after test_console and install_frame_rate: every native installed
+#endif
 }

@@ -23,10 +23,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <future>
 #include <initializer_list>
 #include <memory>
-#include <optional>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -146,14 +147,17 @@ void advance(Channel& c, uint32_t lsa, uint32_t lea, bool loop) {
     c.before = c.now;
     if (c.index + 1 >= lea) {
         c.looped = true;
-        if (!loop) {
+        // A loop whose start isn't before its end (the game's loop points, or LSA changed while
+        // the channel plays) ends the sound as a sound without a loop: PCM stuck on one sample
+        // (a DC offset) and ADPCM, with no decoded loop start to go back to, ended the game.
+        const bool adpcm = (Format == kDynamicFormat ? c.format : Format) == 2;
+        if (!loop || lsa >= lea || (adpcm && !c.saved)) {
             c.ended = true;
             c.now = 0;
             return;
         }
         c.index = lsa;
-        if ((Format == kDynamicFormat ? c.format : Format) == 2) {
-            if (!c.saved) rt::fatal("sound: an ADPCM loop back to a start never played");
+        if (adpcm) {
             c.signal = c.saved_signal, c.step = c.saved_step, c.now = c.saved_sample;
         } else {
             c.now = decode_next<Format>(c, lsa);
@@ -225,34 +229,90 @@ struct Cd {
     // reader keeps the track's file open; only that task or, when none is
     // running, the lock's holder uses it.
     std::unique_ptr<CdAudioReader> reader;
-    std::future<std::expected<void, std::string>> reading;
     std::vector<int16_t> ahead;
+    std::vector<int16_t> recovery; // Reused while retrying smaller reads on demand.
     uint32_t ahead_from = 0, ahead_count = 0;
+    bool read_error_reported = false;
+    bool read_ahead_unavailable = false;
+    // Destroy the future first so the task finishes before its reader and output go away.
+    std::future<bool> reading;
 } g_cd;
 constexpr uint32_t kFrameOffset = 150, kFramesPerSector = 588, kReadAhead = 16;
+constexpr size_t kSamplesPerSector = 2 * kFramesPerSector;
 
-// Fills the buffer with the sectors from `sector` (a disc sector): what was
-// read ahead if it's those, else read now.
-void cd_fill(uint32_t sector) {
-    const uint32_t count = std::min(kReadAhead, g_cd.end - kFrameOffset - sector);
-    std::optional<std::expected<void, std::string>> done;
-    if (g_cd.reading.valid()) done = g_cd.reading.get();
-    if (done && g_cd.ahead_from == sector && g_cd.ahead_count == count) {
-        if (!*done) rt::fatal("sound: CD audio: %s", done->error().c_str());
-        g_cd.buffer.swap(g_cd.ahead);
-    } else {
+std::expected<void, std::string> read_cd_samples(uint32_t sector, uint32_t count, std::vector<int16_t>& samples) {
+    try {
         if (!g_cd.reader) g_cd.reader = g_disc->reader();
-        if (auto r = g_cd.reader->read(sector, count, g_cd.buffer); !r) rt::fatal("sound: CD audio: %s", r.error().c_str());
+        if (auto read = g_cd.reader->read(sector, count, samples); !read) return read;
+        if (samples.size() != count * kSamplesPerSector)
+            return std::unexpected("the disc reader returned an incomplete PCM buffer");
+        return {};
+    } catch (const std::exception& e) {
+        return std::unexpected(e.what());
     }
-    g_cd.buffered = sector;
+}
+
+// A read can cross a data track, a gap, or a damaged sector. Retry smaller
+// ranges to retain the audio on either side. A failed leaf remains silent.
+void recover_cd_range(uint32_t sector, uint32_t count, int16_t* output, bool split = false) {
+    if (!split) {
+        const auto read = read_cd_samples(sector, count, g_cd.recovery);
+        if (read) {
+            std::copy(g_cd.recovery.begin(), g_cd.recovery.end(), output);
+            return;
+        }
+        if (count == 1) {
+            if (!g_cd.read_error_reported) {
+                rt::log("sound: CD audio at sector %u: %s; playing silence for unreadable sectors", sector, read.error().c_str());
+                g_cd.read_error_reported = true;
+            }
+            return;
+        }
+    }
+    const uint32_t half = count / 2;
+    recover_cd_range(sector, half, output);
+    recover_cd_range(sector + half, count - half, output + half * kSamplesPerSector);
+}
+
+// Use completed read-ahead even if playback advanced into the middle of it.
+void cd_fill(uint32_t sector) {
+    const uint32_t end = g_cd.end - kFrameOffset;
+    const bool prefetched = g_cd.reading.valid() && g_cd.reading.get();
+    uint32_t next;
+    if (prefetched && sector >= g_cd.ahead_from && sector - g_cd.ahead_from < g_cd.ahead_count) {
+        g_cd.buffered = g_cd.ahead_from;
+        next = std::min(end, g_cd.ahead_from + g_cd.ahead_count);
+        g_cd.buffer.swap(g_cd.ahead);
+        g_cd.buffer.resize((next - g_cd.buffered) * kSamplesPerSector);
+    } else {
+        const uint32_t count = std::min(kReadAhead, end - sector);
+        g_cd.buffered = sector;
+        next = sector + count;
+        if (auto read = read_cd_samples(sector, count, g_cd.buffer); !read) {
+            g_cd.buffer.assign(count * kSamplesPerSector, 0);
+            if (count > 1) {
+                recover_cd_range(sector, count, g_cd.buffer.data(), true);
+            } else if (!g_cd.read_error_reported) {
+                rt::log("sound: CD audio at sector %u: %s; playing silence for unreadable sectors", sector, read.error().c_str());
+                g_cd.read_error_reported = true;
+            }
+        }
+    }
+    if (g_cd.read_ahead_unavailable || !g_cd.reader) return;
     // What plays next, as far as the play is known now.
-    uint32_t next = sector + count;
-    if (next >= g_cd.end - kFrameOffset) {
+    if (next >= end) {
         if (g_cd.repeats == 0) return;
         next = g_cd.start - kFrameOffset;
     }
-    g_cd.ahead_from = next, g_cd.ahead_count = std::min(kReadAhead, g_cd.end - kFrameOffset - next);
-    g_cd.reading = std::async(std::launch::async, [from = next, n = g_cd.ahead_count] { return g_cd.reader->read(from, n, g_cd.ahead); });
+    g_cd.ahead_from = next, g_cd.ahead_count = std::min(kReadAhead, end - next);
+    try {
+        g_cd.reading = std::async(std::launch::async, [from = next, n = g_cd.ahead_count] {
+            return read_cd_samples(from, n, g_cd.ahead).has_value();
+        });
+    } catch (const std::exception& e) {
+        g_cd.read_ahead_unavailable = true;
+        rt::log("sound: CD audio read-ahead unavailable (%s); reading on demand", e.what());
+    }
 }
 
 void skip_cd(uint64_t frames) {
@@ -297,7 +357,7 @@ struct Stereo {
 void mix_cd(Stereo* out, size_t frames, const float (&left)[2], const float (&right)[2]) {
     while (frames && g_cd.playing) {
         const uint32_t sector = g_cd.at - kFrameOffset;
-        const size_t buffered_sectors = g_cd.buffer.size() / (2 * kFramesPerSector);
+        const size_t buffered_sectors = g_cd.buffer.size() / kSamplesPerSector;
         if (sector < g_cd.buffered || sector - g_cd.buffered >= buffered_sectors) cd_fill(sector);
 
         const size_t first = size_t{sector - g_cd.buffered} * kFramesPerSector + g_cd.frame;
@@ -381,11 +441,22 @@ void render(size_t samples, uint64_t skipped) {
     g_out.resize(at + samples * 2);
     if (!count && !g_cd.playing) return;
 
-    float cd_l[2], cd_r[2];
-    for (unsigned k = 0; k < 2; ++k) {
-        const uint32_t v = reg(0x2040u + 4 * k);
-        pan(v & 0x1Fu, cd_l[k], cd_r[k]);
-        cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
+    float cd_l[2]{}, cd_r[2]{};
+    bool mix_disc = false;
+    if (g_cd.playing) {
+        const uint32_t cd_levels[] = {reg(0x2040u), reg(0x2044u)};
+        mix_disc = ((cd_levels[0] | cd_levels[1]) & 0xF00u) != 0;
+        if (mix_disc) {
+            for (unsigned k = 0; k < 2; ++k) {
+                const uint32_t v = cd_levels[k];
+                pan(v & 0x1Fu, cd_l[k], cd_r[k]);
+                cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
+            }
+        } else {
+            // Keep drive position and repeats current without reading muted PCM.
+            skip_cd(samples);
+            if (!count) return;
+        }
     }
     const uint32_t output = reg(0x2800);
     // DAC18B (bit 8) leaves two extra bits of mixer headroom: the sum is
@@ -408,7 +479,7 @@ void render(size_t samples, uint64_t skipped) {
             default: rt::fatal("sound: channel format %u (long ADPCM) isn't supported", voice.channel->format);
             }
         }
-        if (g_cd.playing) mix_cd(mix, frames, cd_l, cd_r);
+        if (mix_disc && g_cd.playing) mix_cd(mix, frames, cd_l, cd_r);
         int16_t* out = g_out.data() + at + first * 2;
         for (size_t i = 0; i < frames; ++i) {
             float left = mix[i].left * master, right = mix[i].right * master;
@@ -435,9 +506,9 @@ void wav_header() {
         rt::fatal("QILIN_WAV: cannot write the WAV header");
 }
 
+// The caller holds g_wav_mutex from before taking this block.
 void write_wav(const std::vector<int16_t>& block) {
-    const std::lock_guard guard(g_wav_mutex);
-    if (!g_wav) return;
+    if (!g_wav || block.empty()) return;
     constexpr uint32_t max_data_bytes = UINT32_MAX - 36;
     if (block.size() > (max_data_bytes - g_wav_bytes) / sizeof(int16_t))
         rt::fatal("QILIN_WAV: exceeded the RIFF size limit");
@@ -466,6 +537,10 @@ std::unique_lock<std::mutex> lock() {
 bool lock_wanted() { return g_lock_waiters.load(std::memory_order_relaxed) != 0; }
 
 void attach(const uint8_t* registers, const uint8_t* ram, const CdAudio* disc) {
+    if (disc != g_disc) {
+        if (g_cd.reading.valid()) g_cd.reading.wait();
+        g_cd = Cd{};
+    }
     g_regs = registers, g_ram = ram, g_disc = disc;
 }
 
@@ -489,7 +564,9 @@ void sync() {
 void key_execute() {
     for (unsigned n = 0; n < 64; ++n) {
         const bool kyonb = reg(n * 0x80u) & 0x4000u;
-        if (kyonb && !g_ch[n].on) key_on(n);
+        // A channel that played to its end is off for the chip (released), so a key on starts it
+        // again; before, only a key off first let it play once more.
+        if (kyonb && (!g_ch[n].on || g_ch[n].ended)) key_on(n);
         else if (!kyonb && g_ch[n].on) g_ch[n] = Channel{};
     }
 }
@@ -533,13 +610,21 @@ void cd_play(unsigned first, unsigned last, uint32_t repeats) {
         if (t.number == first) from = &t;
         if (t.number == last) to = &t;
     }
-    if (!from || !to || !from->audio || !to->audio || last < first || from->start >= to->end || repeats > 15)
+    // A track the image hasn't, or has as data: the dump, not the game (a .cue missing its
+    // audio tracks, or a converter that wrote them as data). Said so, with what to do.
+    for (const auto& [number, track] : {std::pair{first, from}, std::pair{last, to}})
+        if (!track || !track->audio)
+            rt::fatal("sound: the game plays CD audio track %u, which the disc image %s: make the image again from the whole disc "
+                      "(a .cue or .gdi with all its tracks beside it, or a .chd made from one)",
+                      number, track ? "has as a data track" : "hasn't");
+    if (last < first || from->start >= to->end || repeats > 15)
         rt::fatal("sound: CD play of tracks %u to %u, %u repeats", first, last, repeats);
     static const bool trace = std::getenv("QILIN_TRACE_SOUND") != nullptr;
     if (trace) std::fprintf(stderr, "sound: CD play of tracks %u to %u, %u repeats\n", first, last, repeats);
     g_cd.playing = true, g_cd.repeats = repeats, g_cd.frame = 0;
     g_cd.start = from->start + kFrameOffset, g_cd.end = to->end + kFrameOffset, g_cd.at = g_cd.start;
     g_cd.buffer.clear();
+    g_cd.read_error_reported = false;
 }
 void cd_pause() {
     sync();
@@ -547,12 +632,18 @@ void cd_pause() {
 }
 void cd_resume() {
     sync();
-    if (g_cd.at == 0) rt::fatal("sound: CD audio resumed before any play");
+    // Resumed before any play (as a pause menu's close can at start): nothing to resume, as the
+    // drive does nothing then too. It stopped the game.
+    if (g_cd.at == 0) {
+        static bool said = false;
+        if (!std::exchange(said, true)) rt::log("sound: CD audio resumed before any play: nothing to resume");
+        return;
+    }
     if (g_cd.at < g_cd.end) g_cd.playing = true;
 }
 CdState cd_state() {
     sync();
-    return {g_cd.playing, g_cd.at};
+    return {g_cd.playing, g_cd.at, g_cd.at != 0 && g_cd.at == g_cd.end};
 }
 
 void set_volume(unsigned percent, bool muted) {
@@ -569,6 +660,13 @@ void set_device(std::string name) { g_device_name = std::move(name); }
 void finish_capture() {
     const std::lock_guard guard(g_wav_mutex);
     if (!g_wav) return;
+    std::vector<int16_t> tail;
+    {
+        auto held = lock();
+        sync();
+        take_samples(tail);
+    }
+    write_wav(tail);
     const int result = std::fclose(g_wav);
     g_wav = nullptr;
     if (result != 0) rt::fatal("QILIN_WAV: cannot close the capture");
@@ -598,6 +696,10 @@ void start() {
         uint64_t discarded = 0;
         for (;;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            // Keep ownership of the capture until this block is written, so
+            // shutdown cannot close the stream between mixing and writing.
+            std::unique_lock capture_lock(g_wav_mutex, std::defer_lock);
+            if (capture) capture_lock.lock();
             {
                 auto held = lock();
                 // The driver's work (the tick) can stop, as on the game's
@@ -616,6 +718,10 @@ void start() {
                 }
                 take_samples(block);
                 discarded += std::exchange(g_discarded, uint64_t{0});
+            }
+            if (capture) {
+                write_wav(block);
+                capture_lock.unlock();
             }
             // A sound device that stopped asking for sound (unplugged): the system's default instead.
             if (g_device)
@@ -639,7 +745,6 @@ void start() {
             }
             if (block.empty()) continue;
             if (g_device) g_device->push(block.data(), block.size() / 2, kRate);
-            if (capture) write_wav(block);
         }
     }).detach();
 }

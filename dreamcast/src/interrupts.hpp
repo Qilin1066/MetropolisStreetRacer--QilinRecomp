@@ -15,5 +15,7 @@ void interrupt_pending();
 // console's). A rate of zero selects the 1 ms period used by unlimited
 // mode. Any thread.
 void set_blank_rate(double hz);
+// That rate, in blanks a second (1000 for the 1 ms period). Any thread.
+double blank_rate();
 
 }  // namespace dreamcast

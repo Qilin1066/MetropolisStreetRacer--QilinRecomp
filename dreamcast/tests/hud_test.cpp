@@ -99,6 +99,25 @@ int main() {
     check(!hud::adjustment_frame(scene, full.safe[0]), "three edges cannot identify the adjustment page");
     quad(scene, 4, 474.5f, 631, 1, 0.9f, false);
     check(hud::adjustment_frame(scene, full.safe[0]), "four native edges identify the preview, including its pulsing selected edge");
+    // The renderer may still be consuming this frame after the game updated the insets.
+    const auto submitted = hud::adjustment_frame_bounds(scene, {0, 0, 639, 479}, 50, full.minimum_depth);
+    check(submitted && *submitted == full.safe[0], "the preview uses the submitted edges while guest input advances");
+    check(!hud::adjustment_frame(scene, {9, 4, 626, 471}), "new guest insets cannot identify the previous preview frame");
+
+    ta::Scene zero_edges;
+    quad(zero_edges, 0, -0.5f, 640, 1, 0.9f, false);
+    quad(zero_edges, 0, 479.5f, 640, 1, 0.9f, false);
+    quad(zero_edges, -0.5f, 0, 1, 480, 0.9f, false);
+    quad(zero_edges, 639.5f, 0, 1, 480, 0.9f, false);
+    auto zero_preview = full;
+    zero_preview.safe[0] = {0, 0, 640, 480};
+    check(hud::adjustment_frame_bounds(zero_edges, {0, 0, 640, 480}, 50, full.minimum_depth) == zero_preview.safe[0],
+          "a zero-border frame spans the submitted viewport");
+    check(hud::adjustment_frame_bounds(zero_edges, {0, 0, 639, 479}, 50, full.minimum_depth) == zero_preview.safe[0],
+          "a zero-border frame a pixel past the game's 639x479 limits is still found");
+    for (const auto& edge : hud::place(zero_edges, zero_preview, 640, 480, 2))
+        check(edge.frame, "full-width preview borders are placed as frame edges");
+
     const auto p = hud::place(scene, full, 640, 480, 2);
     check(p[0] == p[1] && p[0].player == 0, "gauge and needle move as one group");
     for (unsigned k : {2u, 4u, 5u}) check(p[k].player == -1, "menu controls, fades and world stay unchanged");
@@ -188,9 +207,27 @@ int main() {
         check(near(hud::frame_coordinate(36, 4, 635, 32, wide, ui) - 4 * wide, 32 * ui), "rounded corners keep their proportions");
         check(near(hud::frame_coordinate(475, 4, 475, 32, 1, ui), 475), "portrait preview reaches native bottom border");
     }
+    panel.vertices[3].x = std::numeric_limits<float>::quiet_NaN();
+    check(!hud::adjustment_frame(panel, racer.safe[0], 32) &&
+          !hud::place(panel, racer, 640, 480, 1.0f)[0].frame,
+          "a panel with a nonfinite corner cannot identify or stretch a preview frame");
     panel.strips(ta::kTranslucent).erase(panel.strips(ta::kTranslucent).begin());
     check(!hud::adjustment_frame(panel, racer.safe[0], 32), "incomplete textured panel cannot identify a border preview");
-    std::printf("Native HUD/aspect geometry: %d failures\n", failures);
+    {
+        ta::Scene malformed;
+        quad(malformed, 0, 0, 640, 480, 0.9f, false);
+        auto& strip = malformed.strips(ta::kTranslucent).front();
+        malformed.vertices[3].x = std::numeric_limits<float>::quiet_NaN();
+        check(!hud::screen_fill(640, strip, malformed.vertices.data()) &&
+              !hud::player_fill(full, strip, malformed.vertices.data()),
+              "nonfinite vertices cannot match screen or player fills");
+        malformed.vertices[3].x = 640;
+        malformed.vertices[3].z = std::numeric_limits<float>::infinity();
+        strip.sprite = true;
+        strip.textured = true;
+        check(!hud::overlay(640, strip, malformed.vertices.data()),
+              "sprites with nonfinite depth cannot match overlays");
+    }
     // A piece in a centred rectangle (a mirror between two corner panels) stays as drawn and joins
     // nothing: the panels on either side of it still reach their corners.
     {
@@ -210,5 +247,6 @@ int main() {
         check(apart.size() == 3 && near(apart[0].x, -reach) && near(apart[2].x, reach) && apart[1].player < 0,
               "a centred mirror stays as drawn, and the panels beside it reach their corners");
     }
+    std::printf("Native HUD/aspect geometry: %d failures\n", failures);
     return failures ? 1 : 0;
 }

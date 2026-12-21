@@ -6,6 +6,8 @@
 #include <map>
 #include <set>
 
+#include "guest_address.hpp"
+
 namespace qilin {
 
 namespace {
@@ -238,6 +240,14 @@ private:
     }
 
     // A function this one calls or jumps to must exist.
+    // A function's address that a pool word code may write holds (lifted as a load: literal()), so
+    // a call the analysis found through such a word may go elsewhere at run time.
+    bool writable_target(uint32_t target) const {
+        for (const uint32_t a : mova_words_)
+            if (cfg_.boot().mapped(a, 4) && guest_code_address(cfg_.boot().u32(a)) == target) return true;
+        return false;
+    }
+
     std::string callee(uint32_t pc, uint32_t target) const {
         if (!cfg_.functions().contains(target)) throw Fail{pc, std::format("internal: {:08x} isn't a function", target)};
         return fn_name(target);
@@ -252,6 +262,13 @@ private:
         std::map<uint8_t, std::string> cases;
         for (uint8_t m = 0; m <= kFpAll; ++m) {
             if (m & ~need) continue;
+            // An instruction the SH-4 defines in one precision only (fmac, fipr, ftrv, fsca, fsrra,
+            // fldi0/1 single; fcnvsd/fcnvds double) has no meaning in the other: it stops there,
+            // rather than running the single-precision code for PR = 1 without a word.
+            if (const int pr = fp_required_pr(in.op); pr >= 0 && (need & kFpPr) && ((m & kFpPr) != 0) != (pr == 1)) {
+                cases[m] = std::format("rt::fp_mode_stop({}, c.fpscr);", hex(pc));
+                continue;
+            }
             forced_ = m;
             try {
                 cases[m] = statement(in, pc);
@@ -304,7 +321,8 @@ private:
         case Op::nop: return ";";
         case Op::ldtlb: return std::format("rt::ldtlb(c, {});", hex(pc));
         // ---- moves ----
-        case Op::mov: return std::format("{} = {};", rn, rm);
+        // (mov rN,rN, data decoded as code mostly, does nothing: `r4 = r4;` is Clang's -Wself-assign.)
+        case Op::mov: return rn == rm ? std::string("; /* mov of a register to itself */") : std::format("{} = {};", rn, rm);
         case Op::mov_imm: return std::format("{} = {};", rn, simm);
         case Op::mov_w_pc: case Op::mov_l_pc: {
             const std::string value = literal(in.op == Op::mov_w_pc ? 2 : 4);
@@ -601,18 +619,25 @@ private:
             const auto direct = f_.calls.find(pc);
             const std::string ret = hex(pc + 4);
             body += "    { ";
-            if (direct == f_.calls.end()) {
+            // A target code may have written over (a pool word a mova points at holds it): the call
+            // goes where the register says, directly only while that is still the constant.
+            const bool guarded = in.op == Op::jsr && direct != f_.calls.end() && writable_target(direct->second);
+            if (direct == f_.calls.end() || guarded) {
                 // The target is read before the slot runs.
                 body += in.op == Op::jsr ? std::format("const uint32_t target = {}; ", rn)
                                          : std::format("const uint32_t target = {} + {}; ", hex(pc + 4), rn);
             }
             // An indirect call checks the callee's needs itself (rt::call_any_mode).
             body += std::format("c.pr = {}; {}{}", ret, slot,
-                                direct != f_.calls.end() ? mode_check_out(pc, direct->second) : std::string{});
+                                direct != f_.calls.end() && !guarded ? mode_check_out(pc, direct->second) : std::string{});
             if (direct != f_.calls.end() && setjmp_ && direct->second == setjmp_)
                 body += std::format("site_{:08x}.arm(r15); ", pc + 4);  // the stack pointer setjmp saves
             body += sync_out();
-            if (direct != f_.calls.end()) body += std::format("{}(c); ", callee(pc, direct->second));
+            if (guarded)
+                body += std::format("if (qilin::guest_code_address(target) == {}) {{ {}{}(c); }} else rt::call{}(c, target, {}); ",
+                                    hex(direct->second), mode_check_out(pc, direct->second), callee(pc, direct->second),
+                                    dynamic_ ? "_any_mode" : "", hex(pc));
+            else if (direct != f_.calls.end()) body += std::format("{}(c); ", callee(pc, direct->second));
             else body += std::format("rt::call{}(c, target, {}); ", dynamic_ ? "_any_mode" : "", hex(pc));
             body += std::format("rt::returned_to(c, {}, {}); {}}}\n", ret, hex(pc), sync_in());
             return next;
@@ -623,6 +648,11 @@ private:
                     body += std::format("    {}{}{}{}(c); rt::returned_to(c, {}, {}); {}goto {};\n", slot,
                                         mode_check_out(pc, tail->second), sync_out(), callee(pc, tail->second),
                                         hex(resume->second), hex(pc), sync_in(), label(resume->second));
+                } else if (in.op == Op::jmp && writable_target(tail->second)) {
+                    // As a call's: a target code may have written over leaves where the register says.
+                    body += std::format("    {{ const uint32_t target = {}; {}if (qilin::guest_code_address(target) == {}) {{ {} }} "
+                                        "{}rt::call{}(c, target, {}); return; }}\n",
+                                        rn, slot, hex(tail->second), leave(tail->second), sync_out(), dynamic_ ? "_any_mode" : "", hex(pc));
                 } else {
                     body += std::format("    {}{}\n", slot, leave(tail->second));
                 }
