@@ -11,6 +11,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-21
+
+- Expand Dreamcast disc detection and graphics controls.
+- Match race camera velocity to the interpolated car pose.
+- Redact local profile paths in crash reports and GPU captures.
+
 ## [0.14.3] - 2026-12-18
 
 - Fix the GCC 14 build by trimming the intro's decoded audio buffer at the ADX end marker.
