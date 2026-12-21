@@ -337,6 +337,68 @@ void test_camera_easing() {
     rt::g_mem = saved;
 }
 
+constexpr uint32_t kCameraCar = 0x8C200000u;
+constexpr uint32_t kCameraVx = kCameraCar + 0x40u, kCameraVz = kCameraCar + 0x48u;
+
+void turn_car_body(rt::Context&) {
+    CHECK(rt::ld32(kCameraVx) == rt::b32(8.0f));
+    rt::st32(kCameraVx, rt::b32(0.0f));
+    rt::st32(kCameraVz, rt::b32(16.0f));
+    rt::st32(kCameraCar + 0x30u, rt::b32(20.0f));
+}
+
+void turn_world_body(rt::Context& c) {
+    c.r[4] = kCameraCar;
+    rt::wrapped(c, 0x8C03C14Eu, turn_car_body);
+}
+
+void turn_tasks_body(rt::Context& c) { rt::wrapped(c, 0x8C03BAD4u, turn_world_body); }
+
+void turn_camera_body(rt::Context&) {
+    CHECK(rt::ld32(kCameraCar + 0x30u) == rt::b32(5.0f));
+    CHECK(rt::ld32(kCameraVx) == rt::b32(1.5f));
+    CHECK(rt::ld32(kCameraVz) == rt::b32(1.0f));
+}
+
+void test_camera_velocity_between_steps() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    dreamcast::game::set_frame_rate(120, 0);
+    rt::st32(0x8C1BB960u, rt::b32(60.0f));
+    rt::st32(kCameraVx, rt::b32(8.0f));
+    rt::Context c;
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    dreamcast::pause_guest_time(true);
+    rt::wrapped(c, 0x8C02CBBCu, turn_tasks_body);
+    // This picture is one quarter into the turn. Only the camera should see the
+    // same fraction of the change in direction as it sees of the pose.
+    CHECK(rt::ld32(kCameraVx) == rt::b32(0.0f));
+    CHECK(rt::ld32(kCameraVz) == rt::b32(4.0f));
+    rt::wrapped(c, 0x8C01CC20u, turn_camera_body);
+    CHECK(rt::ld32(kCameraVx) == rt::b32(0.0f));
+    CHECK(rt::ld32(kCameraVz) == rt::b32(4.0f));
+
+    // A camera callback can reset a velocity. Preserve its write while
+    // restoring the components the drawing only read.
+    rt::wrapped(c, 0x8C01CC20u, [](rt::Context& context) {
+        turn_camera_body(context);
+        rt::st32(kCameraVx, rt::b32(2.0f));
+    });
+    CHECK(rt::ld32(kCameraVx) == rt::b32(2.0f));
+    CHECK(rt::ld32(kCameraVz) == rt::b32(4.0f));
+    rt::wrapped(c, 0x8C01CC20u, [](rt::Context&) {
+        CHECK(rt::ld32(kCameraVx) == rt::b32(2.0f));
+        CHECK(rt::ld32(kCameraVz) == rt::b32(4.0f));
+    });
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
 // Every function MSR.BIN's known build says the port replaces has a native, and every one it
 // says the port wraps has a wrapper (a mismatch otherwise shows only in the game build, as a
 // stop the first time the game gets there). After the tests above have installed theirs.
@@ -665,6 +727,7 @@ void test_game() {
     test_scenery_interpolation();
     test_frame_rate_choices();
     test_camera_easing();
+    test_camera_velocity_between_steps();
 #endif
     test_game_places();
     test_launcher();

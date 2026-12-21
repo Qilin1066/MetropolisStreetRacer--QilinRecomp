@@ -199,6 +199,7 @@ constexpr uint32_t kPoseFloats = 16;
 constexpr uint32_t kPerPicture[] = {0x040, 0x044, 0x048, 0x04C, 0x050, 0x054, 0x080, 0x0EC, 0x158, 0x1C4,
                                     0x2F4, 0x2F8, 0x2FC, 0x300, 0x3A0, 0x3A4, 0x3A8};
 constexpr size_t kPerPictureCount = std::size(kPerPicture);
+constexpr size_t kVelocityComponents = 3;  // the first three entries of kPerPicture
 // Each wheel's angle (+20 of each), turned by its spin, between -10 pi and 10 pi.
 constexpr uint32_t kWheelAngles[] = {0x07C, 0x0E8, 0x154, 0x1C0};
 constexpr float kWheelTurn = 62.831853f;
@@ -213,6 +214,8 @@ struct Car {
     uint32_t wheels_written[4] = {};          // likewise its wheels' angles
     uint32_t per_picture[kPerPictureCount] = {};  // as the physics left them (the game's units)
     uint32_t written[kPerPictureCount] = {};      // as last written in the port's
+    float velocity_before[kVelocityComponents] = {};
+    bool blend_velocity = false;
 };
 std::array<Car, 16> g_cars{};
 size_t g_car_count = 0;
@@ -272,7 +275,10 @@ void note_stepped(Car& car) {
 void taken_as_moved(Car& car) {
     for (uint32_t i = 0; i < kPoseFloats; ++i) {
         const uint32_t now = rt::ld32(car.at + 4 * i);
-        if (now != car.pose_written[i]) car.before[i] = car.after[i] = car.pose_written[i] = now;
+        if (now != car.pose_written[i]) {
+            car.before[i] = car.after[i] = car.pose_written[i] = now;
+            car.blend_velocity = false;
+        }
     }
     for (size_t w = 0; w < 4; ++w) {
         const uint32_t now = rt::ld32(car.at + kWheelAngles[w]);
@@ -289,7 +295,10 @@ void per_picture_in(Car& car, double units, bool ours_only = false) {
     for (size_t i = 0; i < kPerPictureCount; ++i) {
         const uint32_t at = car.at + kPerPicture[i], now = rt::ld32(at);
         if (ours_only && now != car.written[i]) continue;  // not the port's any more: left as it is
-        if (now != car.written[i]) car.per_picture[i] = rt::b32(static_cast<float>(rt::f32(now) / g_units));
+        if (now != car.written[i]) {
+            car.per_picture[i] = rt::b32(static_cast<float>(rt::f32(now) / g_units));
+            if (i < kVelocityComponents) car.blend_velocity = false;
+        }
         const uint32_t v = units == 1.0 ? car.per_picture[i] : rt::b32(static_cast<float>(rt::f32(car.per_picture[i]) * units));
         rt::st32(at, v);
         car.written[i] = v;
@@ -817,9 +826,49 @@ void birds_draw(rt::Context& c, rt::Body body) {
 constexpr uint32_t kCameraScale = 0x8C10A014u, kScaleTargets = 0x8C1146FCu, kScaleChoice = 0x8C1146F4u;
 constexpr uint32_t kSwayOn = 0x8C1AC394u, kSwayAngle = 0x8C10A03Cu;
 void (*g_after_camera)(rt::Context& c) = nullptr;
+
+// The race camera uses the velocity vector at car +40..+48 to frame the car.
+// Match it to the pose's position in the same physics step. Only the camera
+// should see that sample, and writes made by the camera itself still take effect.
+struct CameraVelocity {
+    std::array<Shown, std::tuple_size_v<decltype(g_cars)> * kVelocityComponents> samples;
+    size_t count = 0;
+
+    CameraVelocity() {
+        const float fraction = static_cast<float>(shown());
+        if (!g_stepped || fraction >= 1.0f) return;
+        for (size_t n = 0; n < g_car_count; ++n) {
+            const Car& car = g_cars[n];
+            if (!car.blend_velocity) continue;
+            bool current = true;
+            for (size_t i = 0; i < kVelocityComponents; ++i) {
+                current &= rt::ld32(car.at + kPerPicture[i]) == car.written[i] &&
+                           std::isfinite(car.velocity_before[i]) && std::isfinite(rt::f32(car.per_picture[i]));
+            }
+            if (!current) continue;
+            for (size_t i = 0; i < kVelocityComponents; ++i) {
+                const auto at = car.at + kPerPicture[i];
+                const float velocity = std::lerp(car.velocity_before[i], rt::f32(car.per_picture[i]), fraction);
+                const auto sample = rt::b32(static_cast<float>(velocity * g_units));
+                if (sample == car.written[i]) continue;
+                samples[count++] = {at, car.written[i], sample};
+                rt::st32(at, sample);
+            }
+        }
+    }
+
+    ~CameraVelocity() {
+        for (size_t i = 0; i < count; ++i) {
+            const auto [at, truth, written] = samples[i];
+            if (rt::ld32(at) == written) rt::st32(at, truth);
+        }
+    }
+};
+
 void camera_draw_body(rt::Context& c, rt::Body body) {
     const double share = rt::g_frame_share;
     if (share >= 1.0) return body(c);
+    const CameraVelocity velocity;
     const float sway = fl(kSwayAngle);
     const bool swaying = rt::ld32(kSwayOn) != 0 && rt::ld32(kPaused) == 0;
     // The drawing sets the scale to 0.8 of it plus 0.2 of the target, and uses it: given x such
@@ -955,6 +1004,9 @@ void car_step(rt::Context& c, rt::Body body) {
         Car& car = g_cars[g_car_count++];
         car.at = at;
         pose(at, car.before);
+        for (size_t i = 0; i < kVelocityComponents; ++i)
+            car.velocity_before[i] = rt::f32(rt::ld32(at + kPerPicture[i]));
+        car.blend_velocity = true;
         for (size_t w = 0; w < 4; ++w) car.wheels_before[w] = rt::f32(rt::ld32(at + kWheelAngles[w]));
     }
     body(c);
