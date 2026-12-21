@@ -161,7 +161,7 @@ jobs:
           # The build runs qilin (the lifters' test programs): its memory errors stop the build, but a
           # tool that ends without freeing everything is not what this job is for.
           ASAN_OPTIONS: detect_leaks=0
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 1
       - name: Test
         env:
           # Whole stacks through code built without frame pointers (the driver's), symbolised by LLVM's.
