@@ -8,6 +8,8 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 
 ## Your disc
 
+**Expanded disc inputs.** Multiple CUE tracks can share a single BIN file. The USA release in the table is pinned. European and Japanese editions can be identified and lifted in unchecked mode for development.
+
 **Supported release:** Metropolis Street Racer (USA), the North American disc, product `MK-51012`, version 1.010 (the recompiler's known build, `msr/recomp/known_builds.cpp`).
 
 **RetroAchievements on Windows:** Press F1 and open the RetroAchievements tab to sign in. This enables Casual mode for the USA Rev A disc and shows progress and unlocks from the [existing Dreamcast set](https://retroachievements.org/game/343). Sign-in lasts for the current game session. Your password and session token stay out of the settings file. Playing without signing in keeps the game offline.
