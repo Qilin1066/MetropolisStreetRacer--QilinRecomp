@@ -1758,6 +1758,13 @@ int main(int argc, char** argv) {
         put(first.input / "files" / "a.bin", "abc");
         put(first.input / "files" / "d" / "b.bin", "bbbbb");
         CHECK(check_unpacked(first.input).has_value());
+        // A file manager's own files in it (opening the folder leaves them) aren't the disc's: still whole.
+        put(first.input / "files" / ".DS_Store", "finder");
+        put(first.input / "files" / "d" / "._b.bin", "apple double");
+        put(first.input / "files" / "Thumbs.db", "explorer");
+        put(first.input / "files" / "d" / "desktop.ini", "explorer");
+        CHECK(check_unpacked(first.input).has_value());
+        for (const auto* junk : {".DS_Store", "Thumbs.db", "d/._b.bin", "d/desktop.ini"}) fs::remove(first.input / "files" / junk, ec);
         CHECK(!fs::exists(ik.discs() / ".unpacking", ec));
         // The same image again: its folder as it is, not unpacked again.
         put(first.input / "kept.txt", "kept");

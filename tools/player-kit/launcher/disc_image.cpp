@@ -632,6 +632,11 @@ std::expected<void, std::string> check_unpacked(const fs::path& folder) {
                 if (ec) break;
                 continue;
             }
+            // The file managers' own files (Finder's .DS_Store and ._ copies, Explorer's
+            // Thumbs.db and desktop.ini), left in it by opening the folder, are no disc's
+            // files: they made a whole unpacked disc count as damaged, unpacked again.
+            const std::string name = lower(show(it->path().filename()));
+            if (name == ".ds_store" || name.starts_with("._") || name == "thumbs.db" || name == "desktop.ini") continue;
             const auto size = it->file_size(ec);
             if (ec) break;
             ++files;

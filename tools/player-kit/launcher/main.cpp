@@ -259,16 +259,32 @@ int recomplauncher_main(bool prepare, int argc, char** argv) {
     // The Dolphin the player picked in RecompLauncher (for a disc image):
     // checked here, since RecompLauncher passes it unchecked, and remembered
     // like one dropped onto the launcher's window.
+    // A wrong pick stops the setup only when a chosen disc needs Dolphin (an image
+    // the kit's own recompiler doesn't read): an extracted folder, or an .rvz or
+    // .wia, never uses it, and every game's setup failed over the optional row.
     std::optional<DolphinTool> dolphin;
     if (!dolphin_option.empty() && !kits.front().disc_images.empty()) {
         dolphin = dolphin_at(plain_path(from_utf8(dolphin_option)));
         if (!dolphin) {
-            std::printf("wrong-input dolphin That isn't Dolphin: pick Dolphin itself (Dolphin.exe, Dolphin.app or dolphin-emu) or the folder "
-                        "holding it and DolphinTool, from %s.\n",
-                        std::string(kDolphinDownload).c_str());
-            return 1;
+            const bool needed = std::any_of(picks.begin(), picks.end(), [&](const auto& pick) {
+                if (pick.second.empty()) return false;
+                // (the kit of that input: each game's kit says which images it reads itself)
+                const auto owner = std::find_if(kits.begin(), kits.end(), [&](const Kit& k) { return !several || k.game == pick.first; });
+                if (owner == kits.end()) return false;
+                const fs::path disc = plain_path(from_utf8(pick.second));
+                return is_disc_image(*owner, disc) && !is_native_image(*owner, disc);
+            });
+            if (needed) {
+                std::printf("wrong-input dolphin That isn't Dolphin: pick Dolphin itself (Dolphin.exe, Dolphin.app or dolphin-emu) or the folder "
+                            "holding it and DolphinTool, from %s.\n",
+                            std::string(kDolphinDownload).c_str());
+                return 1;
+            }
+            std::fprintf(stderr, "Ignoring the Dolphin row (%s isn't Dolphin): no chosen disc needs it.\n",
+                         std::string(dolphin_option).c_str());
+        } else {
+            (void)remember_dolphin_tool(kits.front(), *dolphin);
         }
-        (void)remember_dolphin_tool(kits.front(), *dolphin);
     }
 
     if (!claim_folder(kits.front())) return fail("This folder's launcher is already open.");

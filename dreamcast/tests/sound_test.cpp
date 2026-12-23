@@ -4,9 +4,11 @@
 // decoder's state at its start, long-stream ADPCM carrying on through it, the
 // MONO bit, pan and levels, and the monitor's loop flag; the amplitude
 // envelope (attack, decays, release, key-rate scaling, LPSLNK, the monitor's
-// stage and level), the LFO's level and the effects DSP (sends, coefficients, TEMP's ring,
+// stage and level), the filter and its envelope, the LFO's level and the effects DSP (sends, coefficients, TEMP's ring,
 // the memory ring's float words, the effect mixer's level and pan).
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +16,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "qilin/host/audio.hpp"
@@ -60,6 +63,9 @@ struct Voice {
     unsigned disdl = 15, dipan = 0, tl = 0;
     uint32_t envelope = 0x1F, release = 0x1F;  // words 4 and 5: AR 31 (at once), RR 31
     uint32_t sends = 0;                        // word 8: IMXL, ISEL
+    uint32_t filter = 0x20;                    // word 10's low byte: LPOFF (the filter off), Q
+    std::array<uint32_t, 5> flv{};             // words 11-15: the filter's values
+    uint32_t filter_rates[2]{};                // words 16 and 17: FAR, FD1R; FD2R, FRR
 };
 void set_up(unsigned channel, const Voice& v) {
     for (unsigned w = 0; w < 32; ++w) channel_word(channel, w, 0);
@@ -72,7 +78,10 @@ void set_up(unsigned channel, const Voice& v) {
     channel_word(channel, 6, (v.octave & 15u) << 11 | (v.fns & 0x3FFu));
     channel_word(channel, 8, v.sends);
     channel_word(channel, 9, v.disdl << 8 | v.dipan);
-    channel_word(channel, 10, v.tl << 8);
+    channel_word(channel, 10, v.tl << 8 | v.filter);
+    for (unsigned k = 0; k < 5; ++k) channel_word(channel, 11 + k, v.flv[k]);
+    channel_word(channel, 16, v.filter_rates[0]);
+    channel_word(channel, 17, v.filter_rates[1]);
 }
 void key(unsigned channel, bool on);
 // Key off and let the release (RR 31: under 4 ms) end, so the next test hears only its own channel.
@@ -139,6 +148,8 @@ void AudioOut::set_volume(unsigned, bool) {}
 void AudioOut::set_paused(bool) {}
 std::string AudioOut::keep_playing() { return {}; }
 AudioOut::Stats AudioOut::take_stats() { return {}; }
+bool set_audio_thread_priority(AudioThread) { return true; }
+void sleep_precisely_until(std::chrono::steady_clock::time_point when) { std::this_thread::sleep_until(when); }
 }  // namespace qilin::host
 
 int main() {
@@ -386,6 +397,84 @@ int main() {
                          "the LFO's square takes the level 24 dB down half its cycle");
     }
     stop(4);
+
+    // ---- the filter (LPOFF clear), on the steady sample and on a square of +-8000 four samples a cycle (11 kHz).
+    constexpr uint32_t kAlternating = 0x9000;
+    for (unsigned k = 0; k < 16; ++k) {
+        const int16_t s = (k & 2) ? -8000 : 8000;
+        std::memcpy(g_ram + kAlternating + 2 * k, &s, 2);
+    }
+    const auto filtered = [&](uint32_t address, unsigned q, std::array<uint32_t, 5> flv, uint32_t rates0 = 0, uint32_t rates1 = 0) {
+        Voice v = steady(0x1F, 15u << 10);  // (RR 0: a key off leaves the level as it is)
+        v.address = address, v.filter = q, v.flv = flv, v.filter_rates[0] = rates0, v.filter_rates[1] = rates1;
+        return v;
+    };
+    const auto peak = [](const std::vector<int16_t>& out, size_t from, size_t to) {
+        int most = 0;
+        for (size_t k = from; k < to; ++k) most = std::max(most, std::abs(int{out[2 * k]}));
+        return most;
+    };
+    const auto off = [&](unsigned channel) {  // (RR 0 never ends: back to RR 31 to stop)
+        channel_word(channel, 5, 15u << 10 | 0x1F);
+        stop(channel);
+    };
+    constexpr uint32_t kOpen = 0x1FF8;
+    set_up(4, filtered(kAlternating, 4, {kOpen, kOpen, kOpen, kOpen, kOpen}));
+    key(4, true);
+    {
+        const auto out = play(64);
+        bool same = true;
+        for (unsigned k = 1; k < 64; ++k) same = same && out[2 * k] == ((k - 1) & 2 ? -8000 : 8000);
+        passed &= expect(same, "an open filter (FLV 0x1FF8) passes the samples unchanged");
+    }
+    off(4);
+    set_up(4, filtered(kSteady, 4, {}));
+    key(4, true);
+    {
+        const auto out = play(400);
+        passed &= expect(peak(out, 0, 400) == 0, "a closed filter (FLV 0) lets nothing through");
+    }
+    off(4);
+    // A cutoff at an eighth of the Nyquist rate (FLV 0x7F, 1/64 of open) stops the square and passes the steady sample.
+    set_up(4, filtered(kAlternating, 4, {0x7F, 0x7F, 0x7F, 0x7F, 0x7F}));
+    key(4, true);
+    {
+        const auto out = play(400);
+        passed &= expect(peak(out, 200, 400) < 1000, "a low cutoff stops what is above it");
+    }
+    off(4);
+    set_up(4, filtered(kSteady, 4, {0x7F, 0x7F, 0x7F, 0x7F, 0x7F}));
+    key(4, true);
+    {
+        const auto out = play(400);
+        passed &= expect(std::abs(out[2 * 390] - 8000) < 40, "a low cutoff passes what is below it at its level");
+    }
+    off(4);
+    // Q: the resonance. Its step response overshoots far more at Q 31 (20.25 dB) than at Q 0 (-3 dB).
+    int overshoot[2] = {};
+    for (unsigned k = 0; k < 2; ++k) {
+        set_up(4, filtered(kSteady, k ? 31 : 0, {0x80, 0x80, 0x80, 0x80, 0x80}));
+        key(4, true);
+        overshoot[k] = peak(play(2000), 0, 2000);
+        off(4);
+    }
+    passed &= expect(overshoot[0] < 8600 && overshoot[1] > 12000, "Q raises the filter's resonance");
+    // The envelope: FLV0 closed, FAR 24 (rate 48: about 1800 samples) up to open, held at FLV3; a
+    // key off goes down to FLV4 (closed) at FRR 24 while the level holds (RR 0).
+    set_up(4, filtered(kAlternating, 4, {0, kOpen, kOpen, kOpen, 0}, 24u << 8, 24u));
+    key(4, true);
+    {
+        const auto out = play(2400);
+        passed &= expect(peak(out, 0, 16) == 0, "the filter envelope starts at FLV0 (closed)");
+        passed &= expect(peak(out, 1000, 1100) > peak(out, 300, 400) && peak(out, 2300, 2400) == 8000,
+                         "the filter envelope's attack opens it at FAR to FLV1");
+    }
+    key(4, false);
+    {
+        const auto out = play(2400);
+        passed &= expect(peak(out, 0, 100) > 7000 && peak(out, 2300, 2400) == 0, "a key off moves the filter to FLV4 at FRR");
+    }
+    off(4);
 
     // ---- the effects DSP: channel 6 sends only to MIXS 0 (IMXL 15, DISDL 0); EFSDL 15 hears EFREG 0.
     const auto dsp_step = [](unsigned step, uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3) {

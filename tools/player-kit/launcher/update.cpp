@@ -347,6 +347,11 @@ std::expected<fs::path, std::string> install_update(const Kit& kit, const Releas
     // Both versions of the kit stay on the same filesystem. Keep the old one
     // in this update's private directory until the launcher swap commits.
     const fs::path kit_old = staging / "previous-kit";
+    // Marked as kept until the swap is done: a launcher ended between these moves (power
+    // lost, Task Manager) left the only copy of the old kit here, and the next start
+    // removed it as a stale download.
+    keep_staging(staging, "An update was stopped part-way: the previous kit is in previous-kit. "
+                          "Put previous-kit back as the kit folder beside the launcher, or unpack a new download.");
     if (const auto moved = move(kit.kit, kit_old); !moved)
         return give_up("Can't move the kit folder aside (" + moved.error() + "; is a file in it open?).");
     if (const auto moved = move(root / "kit", kit.kit); !moved) {
@@ -380,14 +385,23 @@ std::expected<fs::path, std::string> install_update(const Kit& kit, const Releas
         return give_up("Can't move the new launcher into place (" + moved.error() + ").");
     }
 
+    // The swap is done: nothing here is needed to put the installation back now.
+    std::error_code unmark;
+    fs::remove(long_path(staging / from_utf8(kKeptFile)), unmark);
+
     // Documentation is optional. Replace the README through a temporary file
     // so an existing hard link keeps its other name and contents.
-    const fs::path readme = kit.top / "README.txt";
-    const auto readme_status = fs::symlink_status(long_path(readme), ec);
-    if (plain_file(root / "README.txt") &&
-        (readme_status.type() == fs::file_type::not_found || (!ec && fs::is_regular_file(readme_status)))) {
-        if (const auto contents = read_file(root / "README.txt", 2 << 20); contents)
-            (void)write_file(readme, *contents);
+    // recomplauncher.json goes with them: it says what RecompLauncher asks for, and
+    // newer releases ask for more (another game's disc), which an updated folder's
+    // old copy never offered.
+    for (const char* name : {"README.txt", "recomplauncher.json"}) {
+        const fs::path doc = kit.top / name;
+        const auto doc_status = fs::symlink_status(long_path(doc), ec);
+        if (plain_file(root / name) &&
+            (doc_status.type() == fs::file_type::not_found || (!ec && fs::is_regular_file(doc_status)))) {
+            if (const auto contents = read_file(root / name, 2 << 20); contents)
+                (void)write_file(doc, *contents);
+        }
     }
     if (plain_directory(root / "LICENSES")) {
         const fs::path licences = kit.top / "LICENSES";

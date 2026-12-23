@@ -26,6 +26,19 @@
 // decibels. LPSLNK holds the decay until the sample reaches its loop start.
 // The monitor reads the stage (SGC) and the attenuation (EG, 13 bits).
 //
+// The filter: a two-pole resonant low-pass on each channel before its levels
+// and sends, off with LPOFF (word 10 bit 5); Q (word 10, 4-0) its resonance,
+// -3 dB to 20.25 dB in 0.75 dB steps. Its cutoff is a 13-bit value (0x1FF8
+// open, 0 closed) moved by the filter envelope: from FLV0 (word 11) at key on
+// towards FLV1 (12) at FAR (word 16, 12-8), FLV2 (13) at FD1R (16, 4-0), FLV3
+// (14) at FD2R (word 17, 12-8), and at key off towards FLV4 (15) at FRR (17,
+// 4-0); its rates are the amplitude envelope's decay rates with the same
+// key-rate scaling, a whole sweep of the 13 bits taking a whole decay's time.
+// How the chip maps the value to a frequency isn't in Yamaha's documents: here
+// it is the square root of the value's share of 0x1FF8, of the Nyquist rate
+// (the chip's coefficient grows with the value as a two-pole one does with
+// the square of its frequency), and the filter the usual biquad.
+//
 // The effects DSP (0x3000-0x45C7): COEF (128 13-bit coefficients), MADRS (64
 // addresses), MPRO (128 steps of 64 bits), run once a sample over its inputs:
 // MIXS, the channels' sends (word 8: IMXL 7-4, a level as DISDL; ISEL 3-0,
@@ -44,6 +57,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <numbers>
 #include <future>
 #include <initializer_list>
 #include <memory>
@@ -136,11 +150,15 @@ struct Envelope {
     uint32_t level = 0;  // where the first decay ends (DL)
     bool link = false;   // LPSLNK
 };
-Envelope envelope(uint32_t w4, uint32_t w5, uint32_t pitch) {
+// The key-rate scaling a channel's rates get (word 5's KRS, the pitch's octave and FNS's top bit).
+int key_scale(uint32_t w5, uint32_t pitch) {
     int oct = static_cast<int>((pitch >> 11) & 15u);
     if (oct >= 8) oct -= 16;
     const unsigned krs = (w5 >> 10) & 15u;
-    const int scale = krs == 15 ? 0 : oct + 2 * static_cast<int>(krs) + static_cast<int>((pitch >> 9) & 1u);
+    return krs == 15 ? 0 : oct + 2 * static_cast<int>(krs) + static_cast<int>((pitch >> 9) & 1u);
+}
+Envelope envelope(uint32_t w4, uint32_t w5, uint32_t pitch) {
+    const int scale = key_scale(w5, pitch);
     const auto rate = [&](unsigned r, bool attack) {
         return r == 0 ? 0u : envelope_step(static_cast<unsigned>(std::clamp(2 * static_cast<int>(r) + scale, 0, 63)), attack);
     };
@@ -152,6 +170,49 @@ Envelope envelope(uint32_t w4, uint32_t w5, uint32_t pitch) {
     e.level = ((w5 >> 5) & 31u) << (5 + kEnvShift);
     e.link = (w5 & 0x4000u) != 0;
     return e;
+}
+
+// The filter's registers (words 10-17) and its envelope's rates, per sample, in 65536ths of the 13-bit value.
+constexpr uint32_t kFilterOpen = 0x1FF8u;
+struct FilterEnvelope {
+    bool on = false;  // LPOFF clear
+    float q = 0;      // the resonance, as a biquad's Q
+    uint32_t level[5]{};
+    uint32_t attack = 0, decay1 = 0, decay2 = 0, release = 0;
+};
+FilterEnvelope filter_envelope(uint32_t channel_base, uint32_t w5, uint32_t pitch) {
+    FilterEnvelope f;
+    const uint32_t w10 = reg(channel_base + 0x28);
+    f.on = (w10 & 0x20u) == 0;
+    f.q = static_cast<float>(std::pow(10.0, (0.75 * double(w10 & 31u) - 3.0) / 20.0));
+    for (unsigned k = 0; k < 5; ++k) f.level[k] = (reg(channel_base + 0x2C + 4 * k) & 0x1FFFu) << kEnvShift;
+    const int scale = key_scale(w5, pitch);
+    // A decay rate's step on the 10-bit attenuation, times 8 for the 13-bit value.
+    const auto rate = [&](unsigned r) {
+        return r == 0 ? 0u : 8u * envelope_step(static_cast<unsigned>(std::clamp(2 * static_cast<int>(r) + scale, 0, 63)), false);
+    };
+    const uint32_t w16 = reg(channel_base + 0x40), w17 = reg(channel_base + 0x44);
+    f.attack = rate((w16 >> 8) & 31u), f.decay1 = rate(w16 & 31u);
+    f.decay2 = rate((w17 >> 8) & 31u), f.release = rate(w17 & 31u);
+    return f;
+}
+
+// The low-pass's coefficients (normalised: a0 = 1) for a cutoff value and resonance.
+struct Biquad {
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+};
+Biquad low_pass(uint32_t value, float q) {
+    if ((value >> kEnvShift) == 0) return {0, 0, 0, 0, 0};  // closed: nothing passes
+    const double open = std::min(1.0, double(value >> kEnvShift) / double(kFilterOpen));
+    if (open >= 0.999) return {};  // at the Nyquist rate: passes everything
+    const double w = std::numbers::pi * std::max(std::sqrt(open), 1e-4);
+    const double cw = std::cos(w), alpha = std::sin(w) / (2.0 * double(q)), a0 = 1.0 + alpha;
+    Biquad b;
+    b.b0 = b.b2 = static_cast<float>((1.0 - cw) / 2.0 / a0);
+    b.b1 = static_cast<float>((1.0 - cw) / a0);
+    b.a1 = static_cast<float>(-2.0 * cw / a0);
+    b.a2 = static_cast<float>((1.0 - alpha) / a0);
+    return b;
 }
 
 // The gain of an attenuation: 96 dB over the 10 bits, the last silent.
@@ -183,6 +244,10 @@ struct Channel {
     // The LFO: where it is in its cycle (0-1), and its noise.
     float lfo = 0, noise = 0;
     uint32_t noise_state = 1;
+    // The filter: its envelope's stage and value (13 bits, in 65536ths), and its last inputs and outputs.
+    Stage filter_stage = kAttack;
+    uint32_t cutoff = 0;
+    float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
 };
 Channel g_ch[64];
 
@@ -275,6 +340,7 @@ void key_on(unsigned n) {
     c.format = (w0 >> 7) & 3u;
     c.start = ((w0 & 0x7Fu) << 16 | reg(n * 0x80u + 4)) & kRamMask;
     c.now = c.before = decode_next(c, 0);
+    c.cutoff = (reg(n * 0x80u + 0x2C) & 0x1FFFu) << kEnvShift;  // FLV0
     if (reg(n * 0x80u + 8) == 0) c.saved = true, c.saved_signal = c.signal, c.saved_step = c.step, c.saved_sample = c.now;
     // An attack at once (AR 31 for most pitches) is at full level from the first sample.
     if (envelope(reg(n * 0x80u + 0x10), reg(n * 0x80u + 0x14), reg(n * 0x80u + 0x18)).attack >= kSilent) c.attenuation = 0;
@@ -318,6 +384,44 @@ bool advance_envelope(Channel& c, const Envelope& e, uint64_t frames, bool past_
         }
     }
     return c.stage == kRelease && c.attenuation >= kSilent;
+}
+
+// The filter's envelope over `frames` samples: each stage moves the value towards its level.
+void advance_filter(Channel& c, const FilterEnvelope& f, uint64_t frames) {
+    const auto approach = [&frames, &c](uint32_t step, uint32_t target) {
+        const bool up = target >= c.cutoff;
+        const uint32_t distance = up ? target - c.cutoff : c.cutoff - target;
+        if (distance == 0) return true;
+        if (step == 0) return false;
+        const uint64_t need = (uint64_t{distance} + step - 1) / step;
+        if (need > frames) {
+            const auto moved = static_cast<uint32_t>(frames * step);
+            c.cutoff = up ? c.cutoff + moved : c.cutoff - moved;
+            frames = 0;
+            return false;
+        }
+        c.cutoff = target;
+        frames -= need;
+        return true;
+    };
+    while (frames) {
+        switch (c.filter_stage) {
+        case kAttack:
+            if (!approach(f.attack, f.level[1])) return;
+            c.filter_stage = kDecay1;
+            break;
+        case kDecay1:
+            if (!approach(f.decay1, f.level[2])) return;
+            c.filter_stage = kDecay2;
+            break;
+        case kDecay2:
+            approach(f.decay2, f.level[3]);
+            return;  // (it stays at FLV3 until the key off)
+        case kRelease:
+            approach(f.release, f.level[4]);
+            return;
+        }
+    }
 }
 
 // LEA is the first sample outside the loop. Step back to LSA or end the
@@ -418,7 +522,9 @@ struct Cd {
     // Destroy the future first so the task finishes before its reader and output go away.
     std::future<bool> reading;
 } g_cd;
-constexpr uint32_t kFrameOffset = 150, kFramesPerSector = 588, kReadAhead = 16;
+// The read-ahead: 64 sectors, 853 ms of play to read the next in. (16, 213 ms, was too little for a busy
+// disk: the mixer then waited for the read under the sound lock and its sound was thrown away as stale.)
+constexpr uint32_t kFrameOffset = 150, kFramesPerSector = 588, kReadAhead = 64, kFirstRead = 16;
 constexpr size_t kSamplesPerSector = 2 * kFramesPerSector;
 
 std::expected<void, std::string> read_cd_samples(uint32_t sector, uint32_t count, std::vector<int16_t>& samples) {
@@ -466,7 +572,7 @@ void cd_fill(uint32_t sector) {
         g_cd.buffer.swap(g_cd.ahead);
         g_cd.buffer.resize((next - g_cd.buffered) * kSamplesPerSector);
     } else {
-        const uint32_t count = std::min(kReadAhead, end - sector);
+        const uint32_t count = std::min(kFirstRead, end - sector);  // (read while the mixer waits: a short one)
         g_cd.buffered = sector;
         next = sector + count;
         if (auto read = read_cd_samples(sector, count, g_cd.buffer); !read) {
@@ -534,6 +640,8 @@ struct Voice {
     unsigned bus;       // its MIXS (ISEL)
     Envelope envelope;
     Lfo lfo;
+    FilterEnvelope filter;
+    Biquad lp;  // the filter's coefficients for the samples being mixed
 };
 struct Stereo {
     float left, right;
@@ -563,17 +671,23 @@ void mix_cd(Stereo* out, size_t frames, const float (&left)[2], const float (&ri
 }
 
 // One voice over a block, its envelope's gain going from `from` to `to`
-// across it; with `Send`, also into its effects bus.
-template <unsigned Format, bool Send>
+// across it; with `Send`, also into its effects bus; with `Filtered`, through its low-pass first.
+template <unsigned Format, bool Send, bool Filtered>
 void mix_voice_as(const Voice& v, Stereo* out, float* bus, size_t frames, float from, float to) {
     Channel& c = *v.channel;
     const auto lsa = v.lsa, lea = v.lea, step = v.step;
     const bool loop = v.loop;
     const float gain_l = v.left, gain_r = v.right, gain_send = v.send;
     const float slope = (to - from) / static_cast<float>(frames);
+    const Biquad lp = v.lp;
     for (size_t i = 0; i < frames; ++i) {
-        const float x = (c.before + (c.now - c.before) * (static_cast<float>(c.phase) / kPhaseUnits)) *
-                        (from + slope * static_cast<float>(i));
+        float sample = c.before + (c.now - c.before) * (static_cast<float>(c.phase) / kPhaseUnits);
+        if constexpr (Filtered) {
+            const float y = lp.b0 * sample + lp.b1 * c.x1 + lp.b2 * c.x2 - lp.a1 * c.y1 - lp.a2 * c.y2;
+            c.x2 = c.x1, c.x1 = sample, c.y2 = c.y1, c.y1 = y;
+            sample = y;
+        }
+        const float x = sample * (from + slope * static_cast<float>(i));
         out[i].left += x * gain_l;
         out[i].right += x * gain_r;
         if constexpr (Send) bus[i] += x * gain_send;
@@ -588,8 +702,13 @@ void mix_voice_as(const Voice& v, Stereo* out, float* bus, size_t frames, float 
 
 template <unsigned Format>
 void mix_voice(const Voice& v, Stereo* out, float* bus, size_t frames, float from, float to) {
-    if (v.send != 0.0f) mix_voice_as<Format, true>(v, out, bus, frames, from, to);
-    else mix_voice_as<Format, false>(v, out, bus, frames, from, to);
+    if (v.filter.on) {
+        if (v.send != 0.0f) mix_voice_as<Format, true, true>(v, out, bus, frames, from, to);
+        else mix_voice_as<Format, false, true>(v, out, bus, frames, from, to);
+    } else {
+        if (v.send != 0.0f) mix_voice_as<Format, true, false>(v, out, bus, frames, from, to);
+        else mix_voice_as<Format, false, false>(v, out, bus, frames, from, to);
+    }
 }
 
 // ---- the effects DSP
@@ -747,6 +866,7 @@ bool inaudible(const Voice& v) {
 // The envelope over `frames`, and the channel off if a release ended.
 void run_envelope(const Voice& v, uint64_t frames) {
     Channel& c = *v.channel;
+    advance_filter(c, v.filter, frames);
     if (advance_envelope(c, v.envelope, frames, c.index >= v.lsa || c.looped)) c.ended = true, c.now = c.before = 0;
 }
 
@@ -770,7 +890,8 @@ void render(size_t samples, uint64_t skipped) {
         const Voice voice{&c, reg(base + 8), reg(base + 12), (reg(base) & 0x200u) != 0,
                           (1024u + (pitch & 0x3FFu)) << (oct + 8), l * g, r * g,
                           dsp ? send_level((sends >> 4) & 15u) * tl : 0.0f, sends & 15u,
-                          envelope(reg(base + 0x10), reg(base + 0x14), pitch), lfo(reg(base + 0x1C))};
+                          envelope(reg(base + 0x10), reg(base + 0x14), pitch), lfo(reg(base + 0x1C)),
+                          filter_envelope(base, reg(base + 0x14), pitch), Biquad{}};
         // A silent voice (ADPCM too: its skip decodes as the mix would, whole loop turns left out) isn't mixed.
         if (inaudible(voice)) {
             skip_channel(c, voice.lsa, voice.lea, voice.loop, voice.step, skipped + samples);
@@ -842,8 +963,15 @@ void render(size_t samples, uint64_t skipped) {
                 float from = envelope_gain(c.attenuation);
                 const bool released = advance_envelope(c, voice.envelope, n, c.index >= voice.lsa || c.looped);
                 float to = released ? 0.0f : envelope_gain(c.attenuation);
+                // The filter at its envelope's value for these samples (the value moves on after them).
+                Biquad lp;
+                if (voice.filter.on) {
+                    lp = low_pass(c.cutoff, voice.filter.q);
+                    advance_filter(c, voice.filter, n);
+                }
                 // The LFO, for these samples: the pitch bent and the level lowered by where it is.
                 Voice bent = voice;
+                bent.lp = lp;
                 if (voice.lfo.active()) {
                     const Lfo& l = voice.lfo;
                     if (l.pitch_cents != 0.0f) {
@@ -865,6 +993,8 @@ void render(size_t samples, uint64_t skipped) {
                 default: mix_voice<3>(bent, into, bus, n, from, to); break;
                 }
                 if (released) c.ended = true, c.now = c.before = 0;
+                // (A decaying output left in the filter mustn't become denormal floats, slow to compute.)
+                if (std::abs(c.y1) < 1e-20f && std::abs(c.y2) < 1e-20f) c.y1 = c.y2 = 0;
                 done += n;
             }
         }
@@ -897,6 +1027,9 @@ std::unique_ptr<qilin::host::AudioOut> g_device;
 std::mutex g_wav_mutex;
 std::FILE* g_wav = nullptr;
 uint32_t g_wav_bytes = 0;
+std::chrono::steady_clock::time_point g_wav_header_due{};  // the next time the header is brought up to date
+// A capture is on (QILIN_WAV): every sample goes into it, none dropped as stale (sync()).
+std::atomic<bool> g_capturing{false};
 
 void wav_header() {
     auto le32 = [](uint8_t* p, uint32_t v) { for (int k = 0; k < 4; ++k) p[k] = static_cast<uint8_t>(v >> (8 * k)); };
@@ -916,11 +1049,17 @@ void write_wav(const std::vector<int16_t>& block) {
     if (std::fwrite(block.data(), sizeof(int16_t), block.size(), g_wav) != block.size())
         rt::fatal("QILIN_WAV: cannot write the PCM samples");
     g_wav_bytes += static_cast<uint32_t>(block.size() * sizeof(int16_t));
-    std::fpos_t end;
-    if (std::fgetpos(g_wav, &end) != 0) rt::fatal("QILIN_WAV: cannot record the stream position");
-    wav_header();
-    if (std::fsetpos(g_wav, &end) != 0 || std::fflush(g_wav) != 0)
-        rt::fatal("QILIN_WAV: cannot flush the capture");
+    // The header's sizes once a second (and at the end): a file cut short by a crash still plays up to
+    // about then. Rewriting and flushing it for every 5 ms block was 200 seeks and flushes a second on
+    // the mixer's thread, which a busy disk held long enough for the sound to be thrown away as stale.
+    if (const auto now = std::chrono::steady_clock::now(); now >= g_wav_header_due) {
+        g_wav_header_due = now + std::chrono::seconds(1);
+        std::fpos_t end;
+        if (std::fgetpos(g_wav, &end) != 0) rt::fatal("QILIN_WAV: cannot record the stream position");
+        wav_header();
+        if (std::fsetpos(g_wav, &end) != 0 || std::fflush(g_wav) != 0)
+            rt::fatal("QILIN_WAV: cannot flush the capture");
+    }
 }
 
 }  // namespace
@@ -952,9 +1091,12 @@ void sync() {
     const uint64_t target = samples_at(guest_ns(), kRate);
     if (target <= g_rendered) return;
     const uint64_t elapsed = target - g_rendered;
-    const auto frames = static_cast<size_t>(std::min<uint64_t>(elapsed, kMaxPendingFrames));
+    // A capture keeps everything: it is the record of what the chip played, and a mixer held up (by a busy
+    // disk, say) left gaps in it.
+    const bool keep_all = g_capturing.load(std::memory_order_relaxed);
+    const auto frames = static_cast<size_t>(keep_all ? elapsed : std::min<uint64_t>(elapsed, kMaxPendingFrames));
     const size_t queued = g_out.size() / 2;
-    const size_t discard = queued > kMaxPendingFrames - frames ? queued - (kMaxPendingFrames - frames) : 0;
+    const size_t discard = keep_all || queued <= kMaxPendingFrames - frames ? 0 : queued - (kMaxPendingFrames - frames);
     if (discard) g_out.erase(g_out.begin(), g_out.begin() + static_cast<std::ptrdiff_t>(discard * 2));
     const uint64_t skipped = elapsed - frames;
     g_discarded += discard + skipped;
@@ -971,7 +1113,7 @@ void key_execute() {
         if (kyonb && (!c.on || c.ended || c.stage == kRelease)) key_on(n);
         else if (!kyonb && c.on) {
             if (c.ended) c = Channel{};
-            else c.stage = kRelease;
+            else c.stage = c.filter_stage = kRelease;
         }
     }
 }
@@ -1072,8 +1214,10 @@ void finish_capture() {
         take_samples(tail);
     }
     write_wav(tail);
+    wav_header();  // (its sizes as they end)
     const int result = std::fclose(g_wav);
     g_wav = nullptr;
+    g_capturing.store(false, std::memory_order_relaxed);
     if (result != 0) rt::fatal("QILIN_WAV: cannot close the capture");
 }
 
@@ -1092,16 +1236,28 @@ void start() {
         if (!g_wav) rt::fatal("QILIN_WAV: cannot write %s", path.c_str());
         wav_header();
         if (std::fflush(g_wav) != 0) rt::fatal("QILIN_WAV: cannot flush the WAV header");
+        g_wav_header_due = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        g_capturing.store(true, std::memory_order_relaxed);
     }
     std::thread([capture = g_wav != nullptr] {
         qilin::host::keep_crash_stack();  // (a crash here is reported, a used-up stack too)
+        // The mixer wakes every 5 ms and does little: above the game's threads (on Windows the "Pro Audio"
+        // class), so a busy machine doesn't keep it waiting past the 150 ms the chip's output may queue (its
+        // sound was thrown away as stale: a gap), and woken by a precise timer, as Windows 11's 15.6 ms
+        // sleeps (its timer resolution isn't raised for a minimised or hidden window) made each wake late.
+        (void)qilin::host::set_audio_thread_priority(qilin::host::AudioThread::mixer);  // (refused: it runs on as it was)
         std::vector<int16_t> block;
         const char* stats_env = std::getenv("QILIN_SOUND_STATS");
         const bool stats_always = stats_env && *stats_env && *stats_env != '0';
         auto next_stats = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         uint64_t discarded = 0;
+        constexpr auto kPeriod = std::chrono::milliseconds(5);
+        auto wake = std::chrono::steady_clock::now();
         for (;;) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            wake += kPeriod;
+            // Far behind (the machine asleep, the process stopped): on from now, not a burst of catching up.
+            if (const auto now = std::chrono::steady_clock::now(); now - wake > 10 * kPeriod) wake = now;
+            qilin::host::sleep_precisely_until(wake);
             // Keep ownership of the capture until this block is written, so
             // shutdown cannot close the stream between mixing and writing.
             std::unique_lock capture_lock(g_wav_mutex, std::defer_lock);
