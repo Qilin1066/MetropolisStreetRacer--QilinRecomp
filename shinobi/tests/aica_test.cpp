@@ -174,7 +174,7 @@ void mixer_blocks() {
         bus_write(channel + 12, 29, 2);
         bus_write(channel + 0x18, voice == 2 ? 0x7A00 : voice == 1 ? 0x800 : 0, 2);
         bus_write(channel + 0x24, 0xF00 | voice * 3, 2);
-        bus_write(channel + 0x28, 0x1000, 2);
+        bus_write(channel + 0x28, 0x1020, 2);  // TL 16, LPOFF: unfiltered
     }
 
     std::vector<int16_t> result;
@@ -347,7 +347,7 @@ void sound_dma() {
     bus_write(kSlot + 12, bytes / 2, 2);
     bus_write(kSlot + 0x18, 0, 2);
     bus_write(kSlot + 0x24, 0xF00, 2);
-    bus_write(kSlot + 0x28, 0, 2);
+    bus_write(kSlot + 0x28, 0x20, 2);  // TL 0, LPOFF: unfiltered
 
     const auto transfer = [&](bool from_aica) {
         bus_write(g2, chip, 4);
@@ -530,9 +530,11 @@ int main() {
     const shinobi::sound_cpu::Session sound_cpu(0);  // no driver bytes (the empty one's hash): the stand-in below runs
     // Channels 1-3's envelope: AR 31 (full level at once), D1R/D2R 0 and DL 0 (it holds in the second decay), RR 31.
     // Words 4 and 5 left 0 would be an attack that never rises: silent.
+    // Word 10 sets LPOFF (bit 5): with it clear and FLV0 0 the filter is closed, silent too.
     for (uint32_t voice = 0; voice < 3; ++voice) {
         bus_write(kSlot + voice * 0x80 + 0x10, 0x1F, 4);
         bus_write(kSlot + voice * 0x80 + 0x14, 0x1F, 4);
+        bus_write(kSlot + voice * 0x80 + 0x28, 0x20, 4);
     }
     bus_write(kSlot + 8, 2, 4);      // LSA
     bus_write(kSlot + 12, 0x104, 4); // LEA (exclusive)
