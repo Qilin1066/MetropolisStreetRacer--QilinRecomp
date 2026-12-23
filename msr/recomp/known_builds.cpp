@@ -44,13 +44,15 @@ constexpr uint32_t kMsrFrameSteps[] = {0x8C07E0D2u, 0x8C07E108u};
 // (0x8C04D834), from the seconds; the intro camera's callback (0x8C074532); the raindrops' drawing
 // (0x8C04C5A8), whose camera latch moves a step at a time; the birds' drawing (0x8C03EC14), their
 // wings between frames; the camera's drawing (0x8C01CC20), whose easing is a picture's; the cars'
-// lights' fade (0x8C036310), which the cars' drawing calls every picture.
+// lights' fade (0x8C036310), which the cars' drawing calls every picture. And Time Zone Select's
+// set-up (0x8C05AC5C), which opens the list at the zone the game keeps (0x8C1A4110, which its
+// start-up sets to -8, Pacific time): msr/src/console.cpp starts it at the computer's zone.
 constexpr uint32_t kMsrWrapped[] = {
     0x8C02CBBCu, 0x8C03B3E2u, 0x8C03BAD4u, 0x8C03C14Eu, 0x8C03DCBCu, 0x8C03E6F8u, 0x8C03ECDCu,
     0x8C03F818u, 0x8C03FF9Cu, 0x8C041A90u, 0x8C04334Au, 0x8C04597Eu, 0x8C04AAF2u, 0x8C04B660u,
     0x8C04C7BCu, 0x8C04DA68u, 0x8C04E8F4u, 0x8C04EBFEu, 0x8C050D18u, 0x8C0511E6u, 0x8C0516CCu,
     0x8C074204u, 0x8C07660Cu, 0x8C0AB7B8u,
-    0x8C04D834u, 0x8C074532u, 0x8C04C5A8u, 0x8C03EC14u, 0x8C01CC20u, 0x8C036310u};
+    0x8C04D834u, 0x8C074532u, 0x8C04C5A8u, 0x8C03EC14u, 0x8C01CC20u, 0x8C036310u, 0x8C05AC5Cu};
 
 // Code the game reaches only through a pointer kept in a literal pool, which the CFG's trials
 // used to reject or fold into a neighbouring function (each would stop the game with "a jump or
@@ -92,16 +94,32 @@ constexpr std::array<KnownBuild, 2> kKnownBuilds{{
 constexpr msr::GamePlaces kGamePlaces[] = {
     {.sha256 = "7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888",
      .settings_work_area = 0x8C151E08u, .get_language = 0x8C1304BCu, .get_sound_mode = 0x8C13043Eu, .set_sound_mode = 0x8C130408u,
-     .start_program = 0x8C02F68Au, .unhandled_exception = 0x8C122F1Cu,
+     .start_program = 0x8C02F68Au, .argument_block = 0x8C1101F0u, .unhandled_exception = 0x8C122F1Cu,
      .frame_rate = {.every_blank = 0x8C02D0D0u, .every_second_blank = 0x8C02D0E6u, .blanks_per_picture = 0x8C1AC2B4u,
                     .pictures_per_second = 0x8C1BB95Cu, .refresh = 0x8C1BB960u},
      .count_pictures = 0x8C098278u, .view = 0x8C1AC3F0u, .camera_draw = 0x8C01CC20u,
-     .copy_projection = 0x8C0979B0u, .multiply = 0x8C097A4Au},
+     .copy_projection = 0x8C0979B0u, .multiply = 0x8C097A4Au, .time_zone_select = 0x8C05AC5Cu, .time_zone = 0x8C1A4110u},
 };
 
 }  // namespace
 
 std::span<const KnownBuild> known_builds() { return kKnownBuilds; }
+
+namespace {
+
+// Another region's disc, lifted unchecked: the launcher's start-a-program and Shinobi's settings
+// queries found by their shape (game_places.hpp), replaced as the known build's are, so that the
+// game doesn't stop as its attract loop hands back to the launcher. (Registered here, where
+// qilin lift's known_build calls pull this file in.)
+struct RegisterUnchecked {
+    RegisterUnchecked() {
+        g_find_unchecked_replaced = [](std::span<const uint8_t> program, uint32_t base, std::span<const uint32_t> functions) {
+            return msr::unchecked_replaced(msr::find_unchecked_places(program, base, functions));
+        };
+    }
+} g_register_unchecked;
+
+}  // namespace
 
 }  // namespace qilin
 

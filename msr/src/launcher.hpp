@@ -34,13 +34,13 @@ void install_launcher(uint32_t start_program_at);
 // left out). Exposed for the tests.
 std::vector<std::string> launcher_arguments(const std::string& command_line, std::string& program);
 
-// Writes an argument block (512 bytes at 0x8C1101F0 in the game's image) to
+// Writes an argument block (512 bytes at GamePlaces::argument_block, 0x8C1101F0 in the
+// North American disc's image) to
 // `block`: the strings NUL-separated, ending at an empty one. The first is the
 // program's own name (`\manifest.bin`, as the file has it). False when they
 // don't fit.
 bool write_argument_block(std::span<uint8_t> block, const std::vector<std::string>& args);
 
-inline constexpr uint32_t kArgumentBlock = 0x8C1101F0u;
 inline constexpr uint32_t kArgumentBlockSize = 512;
 
 }  // namespace msr

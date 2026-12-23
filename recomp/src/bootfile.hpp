@@ -147,6 +147,13 @@ struct FoundDriver {
     const KnownBuild* build = nullptr;
 };
 std::optional<FoundDriver> find_sound_driver(std::span<const uint8_t> program);
+// An unchecked build's natives (qilin lift --unchecked): the functions the game's own part finds
+// in it by their shape, to replace as a known build's are (KnownBuild::replaced), given the
+// program loaded at `base` and its functions' starts (sorted). The game's known_builds.cpp sets
+// it when it has such parts; null (none) otherwise.
+using FindUncheckedReplaced = std::vector<uint32_t> (*)(std::span<const uint8_t> program, uint32_t base,
+                                                        std::span<const uint32_t> functions);
+inline FindUncheckedReplaced g_find_unchecked_replaced = nullptr;
 
 // Thrown only for programming errors: reading outside the image.
 struct BootFileError : std::runtime_error {

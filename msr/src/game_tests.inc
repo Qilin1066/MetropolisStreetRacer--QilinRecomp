@@ -615,6 +615,7 @@ void test_console() {
     uint8_t* const saved = rt::g_mem;
     rt::g_mem = memory.base();
     msr::install_console_settings(usa_places());
+    msr::install_time_zone(usa_places());  // (its wrapper: test_time_zone)
     dreamcast::game::set_console(3, false);  // French, mono
     dreamcast::game::on_sound_mode([](bool stereo) { g_saved_mode = stereo ? 1 : 0; });
     constexpr uint32_t kGetLanguage = 0x8C1304BCu, kGetSound = 0x8C13043Eu, kSetSound = 0x8C130408u;
@@ -685,6 +686,136 @@ void test_game_places() {
     CHECK(game && std::ranges::equal(steps, game->frame_steps));
     std::fprintf(stderr, "game places: the real MSR.BIN's setters %08X %08X, %zu steps, by shape\n", real ? real->every_blank : 0,
                  real ? real->every_second_blank : 0, steps.size());
+}
+
+// An unchecked build's launcher and settings places by their shape (game_places.cpp), in a
+// program of this test's own: the shapes each finder looks for, one function each; then a second
+// language query (two that fit: none taken); then, with QILIN_MSR_BIN, the real program, whose
+// finds must be the known build's row.
+void test_unchecked_places() {
+    constexpr uint32_t kBase = 0x8C010000u, kWork = 0x8C151E08u;
+    std::vector<uint8_t> image(0x400, 0);
+    const auto h = [&](uint32_t at, uint16_t v) {
+        image[at - kBase] = static_cast<uint8_t>(v), image[at - kBase + 1] = static_cast<uint8_t>(v >> 8);
+    };
+    const auto w = [&](uint32_t at, uint32_t v) { h(at, static_cast<uint16_t>(v)), h(at + 2, static_cast<uint16_t>(v >> 16)); };
+    // mov.l @(disp,PC),Rn naming the word at `literal`.
+    const auto load = [&](uint32_t pc, unsigned rn, uint32_t literal) {
+        h(pc, static_cast<uint16_t>(0xD000u | rn << 8 | ((literal - ((pc & ~3u) + 4u)) / 4u)));
+    };
+    // The start-a-program: pushes, interrupts masked (stc sr; or #0xF0; ldc sr), the two transfer
+    // buffers loaded; its pool also names the argument block.
+    h(kBase + 0x00, 0x2FE6), h(kBase + 0x02, 0x4F22), h(kBase + 0x04, 0x0002), h(kBase + 0x06, 0xCBF0);
+    h(kBase + 0x08, 0x400E), h(kBase + 0x0E, 0x000B), h(kBase + 0x10, 0x0009);
+    load(kBase + 0x0A, 12, kBase + 0x20), load(kBase + 0x0C, 10, kBase + 0x24);
+    w(kBase + 0x20, 0x8CFE0000u), w(kBase + 0x24, 0x8CFF0000u), w(kBase + 0x28, kBase + 0x200);
+    // A query: the work area's pointer read (mov.l @r2,r5 or r3), then the boot ROM's copy's byte
+    // read (mov.b @r3,r5) or, setting the sound mode, written (mov.b r4,@r2).
+    const auto query = [&](uint32_t at, uint32_t copy, bool store) {
+        load(at, 2, at + 0x20), h(at + 2, store ? 0x6322 : 0x6522);
+        load(at + 4, store ? 2 : 3, at + 0x24), h(at + 6, store ? 0x2240 : 0x6530);
+        h(at + 8, 0x000B), h(at + 10, 0x0009);
+        w(at + 0x20, kWork), w(at + 0x24, copy);
+    };
+    query(kBase + 0x40, 0x8C00007Eu, true);
+    query(kBase + 0x80, 0x8C00007Eu, false);
+    query(kBase + 0xC0, 0x8C00007Du, false);
+    std::memcpy(image.data() + 0x200, "\\manifest.bin", 14);
+    const std::array<uint32_t, 4> functions{kBase, kBase + 0x40, kBase + 0x80, kBase + 0xC0};
+    msr::GamePlaces found = msr::find_unchecked_places(image, kBase, functions);
+    CHECK(found.start_program == kBase && found.argument_block == kBase + 0x200);
+    CHECK(found.set_sound_mode == kBase + 0x40 && found.get_sound_mode == kBase + 0x80 && found.get_language == kBase + 0xC0);
+    CHECK(found.settings_work_area == kWork);
+    const std::vector<uint32_t> replaced{kBase, kBase + 0x40, kBase + 0x80, kBase + 0xC0};
+    CHECK(msr::unchecked_replaced(found) == replaced);
+    // qilin lift --unchecked reaches the same through the hook known_builds.cpp registers.
+    CHECK(qilin::g_find_unchecked_replaced && qilin::g_find_unchecked_replaced(image, kBase, functions) == replaced);
+    // Without its argument block (a second literal naming it), the launcher isn't replaced.
+    std::vector<uint8_t> two_names = image;
+    two_names[0x2C] = image[0x28], two_names[0x2D] = image[0x29], two_names[0x2E] = image[0x2A], two_names[0x2F] = image[0x2B];
+    found = msr::find_unchecked_places(two_names, kBase, functions);
+    CHECK(found.argument_block == 0 && found.start_program == kBase);
+    CHECK(msr::unchecked_replaced(found) == std::vector<uint32_t>(replaced.begin() + 1, replaced.end()));
+    // A second language query: which is the library's isn't known, so no settings query is taken.
+    query(kBase + 0x100, 0x8C00007Du, false);
+    const std::array<uint32_t, 5> more{kBase, kBase + 0x40, kBase + 0x80, kBase + 0xC0, kBase + 0x100};
+    found = msr::find_unchecked_places(image, kBase, more);
+    CHECK(found.settings_work_area == 0 && found.get_language == 0 && found.get_sound_mode == 0 && found.set_sound_mode == 0);
+    CHECK(found.start_program == kBase);
+
+    const char* path = std::getenv("QILIN_MSR_BIN");
+    if (!path || !*path) return;
+    const auto boot = qilin::BootFile::load(path);
+    CHECK(boot.has_value());
+    if (!boot) return;
+    qilin::Cfg cfg(*boot);
+    cfg.run();
+    std::vector<uint32_t> starts;
+    for (const auto& entry : cfg.functions()) starts.push_back(entry.first);
+    const msr::GamePlaces real = msr::find_unchecked_places(boot->file_image(), qilin::kBootFileAddress, starts);
+    const msr::GamePlaces& usa = usa_places();
+    CHECK(real.start_program == usa.start_program && real.argument_block == usa.argument_block);
+    CHECK(real.settings_work_area == usa.settings_work_area && real.get_language == usa.get_language &&
+          real.get_sound_mode == usa.get_sound_mode && real.set_sound_mode == usa.set_sound_mode);
+    std::fprintf(stderr, "unchecked places: the real MSR.BIN's start-a-program %08X, argument block %08X, settings %08X, by shape\n",
+                 real.start_program, real.argument_block, real.settings_work_area);
+}
+
+// Time Zone Select's zone: the computer's offset to the nearest hour, within the list's.
+unsigned g_zone_bodies = 0;
+void zone_body(rt::Context&) { ++g_zone_bodies; }
+void test_time_zone() {
+    const auto zone = [](int local_day, int local_hour, int local_min, int utc_day, int utc_hour, int utc_year_offset = 0) {
+        std::tm local{}, utc{};
+        local.tm_year = 100, utc.tm_year = 100 - utc_year_offset;
+        local.tm_yday = local_day, local.tm_hour = local_hour, local.tm_min = local_min;
+        utc.tm_yday = utc_day, utc.tm_hour = utc_hour;
+        return msr::time_zone_hours(local, utc);
+    };
+    CHECK(zone(10, 12, 0, 10, 12) == 0);
+    CHECK(zone(10, 4, 0, 10, 12) == -8);        // Pacific
+    CHECK(zone(10, 13, 0, 10, 12) == 1);        // Paris, winter
+    CHECK(zone(10, 17, 30, 10, 12) == 6);       // India, +5:30: the list's "Almaty, Dhaka, Colombo"
+    CHECK(zone(10, 17, 45, 10, 12) == 6);       // Nepal, +5:45
+    CHECK(zone(10, 8, 30, 10, 12) == -3);       // Newfoundland, -3:30
+    CHECK(zone(11, 2, 0, 10, 22) == 4);         // the next day
+    CHECK(zone(10, 22, 0, 11, 2) == -4);        // the day before
+    CHECK(zone(0, 1, 0, 364, 23, 1) == 2);      // into a new year
+    CHECK(zone(11, 2, 0, 10, 12) == 12);        // +14 (Kiribati): the list's last, +12
+    CHECK(zone(10, 0, 0, 10, 12) == -11);       // -12: the list's first, -11
+
+    // The wrapper: the first opening after a start writes the computer's zone (not under
+    // QILIN_CLOCK), a later one leaves the player's choice, a restart offers it again.
+    const char* fixed_clock = std::getenv("QILIN_CLOCK");
+    if (fixed_clock && *fixed_clock) return;
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    const msr::GamePlaces& usa = usa_places();
+    rt::Context c;
+    const std::time_t now = std::time(nullptr);
+    std::tm local{}, utc{};
+#if defined(_WIN32)
+    CHECK(localtime_s(&local, &now) == 0 && gmtime_s(&utc, &now) == 0);
+#else
+    CHECK(localtime_r(&now, &local) != nullptr && gmtime_r(&now, &utc) != nullptr);
+#endif
+    const int expected = msr::time_zone_hours(local, utc);
+    g_zone_bodies = 0;
+    rt::st32(usa.time_zone, static_cast<uint32_t>(-8));
+    rt::wrapped(c, usa.time_zone_select, zone_body);
+    CHECK(g_zone_bodies == 1 && static_cast<int32_t>(rt::ld32(usa.time_zone)) == expected);
+    rt::st32(usa.time_zone, 3u);
+    rt::wrapped(c, usa.time_zone_select, zone_body);
+    CHECK(g_zone_bodies == 2 && rt::ld32(usa.time_zone) == 3u);
+    msr::restart_time_zone();
+    rt::st32(usa.time_zone, static_cast<uint32_t>(-8));
+    rt::wrapped(c, usa.time_zone_select, zone_body);
+    CHECK(static_cast<int32_t>(rt::ld32(usa.time_zone)) == expected);
+    msr::restart_time_zone();  // as the game build starts
+    rt::g_mem = saved;
 }
 
 #ifdef QILIN_TEST_WIDESCREEN
@@ -777,6 +908,8 @@ void test_game() {
     test_launcher();
     test_adx();
     test_console();
+    test_unchecked_places();
+    test_time_zone();
 #ifdef QILIN_TEST_FRAME_RATE
     test_port_tables();  // after test_console and install_frame_rate: every native installed
 #endif

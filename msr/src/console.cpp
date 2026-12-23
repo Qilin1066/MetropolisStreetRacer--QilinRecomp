@@ -2,6 +2,9 @@
 #include "console.hpp"
 
 #include <array>
+#include <optional>
+#include <cstdlib>
+#include <ctime>
 
 #include "game.hpp"
 #include "game_places.hpp"
@@ -78,6 +81,59 @@ void install_console_settings(const GamePlaces& places) {
     }};
     rt::provide(natives);
 }
+
+int time_zone_hours(const std::tm& local, const std::tm& utc) {
+    // The days between the two calendars' dates (at most one apart), then the minutes.
+    int days = local.tm_yday - utc.tm_yday;
+    if (local.tm_year != utc.tm_year) days = local.tm_year > utc.tm_year ? 1 : -1;
+    const int minutes = days * 24 * 60 + (local.tm_hour - utc.tm_hour) * 60 + (local.tm_min - utc.tm_min);
+    // To the nearest hour, half hours up (India's +5:30 is the list's +6, "Almaty, Dhaka, Colombo");
+    // the list's ends past them (+13 and +14 are +12, -12 is -11).
+    const int hours = minutes >= 0 ? (minutes + 30) / 60 : -((-minutes + 29) / 60);
+    return hours < -11 ? -11 : hours > 12 ? 12 : hours;
+}
+
+namespace {
+
+uint32_t g_time_zone = 0;      // the build's (install_time_zone)
+bool g_zone_offered = false;   // this start of the game has opened Time Zone Select at the computer's zone
+
+std::optional<int> computer_zone() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{}, utc{};
+#if defined(_WIN32)
+    if (localtime_s(&local, &now) != 0 || gmtime_s(&utc, &now) != 0) return std::nullopt;
+#else
+    if (!localtime_r(&now, &local) || !gmtime_r(&now, &utc)) return std::nullopt;
+#endif
+    return time_zone_hours(local, utc);
+}
+
+void time_zone_select(rt::Context& c, rt::Body body) {
+    if (!g_zone_offered) {
+        g_zone_offered = true;
+        const char* fixed_clock = std::getenv("QILIN_CLOCK");
+        if (!(fixed_clock && *fixed_clock)) {
+            if (const auto zone = computer_zone()) {
+                rt::st32(g_time_zone, static_cast<uint32_t>(*zone));
+                rt::log("msr: Time Zone Select starts at the computer's zone, GMT %+d", *zone);
+            }
+        }
+    }
+    body(c);
+}
+
+}  // namespace
+
+void install_time_zone(const GamePlaces& places) {
+    if (!places.time_zone_select || !places.time_zone) return;
+    g_time_zone = places.time_zone;
+    static std::array<rt::Wrapper, 1> wrappers{{{0, "MSR: Time Zone Select, at the computer's zone", time_zone_select}}};
+    wrappers[0].entry = places.time_zone_select;
+    rt::provide_wrappers(wrappers);
+}
+
+void restart_time_zone() { g_zone_offered = false; }
 
 }  // namespace msr
 

@@ -17,6 +17,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - iPad: a broken link in the app's folder no longer ends the search for the disc image there (the images after it were missed).
 - A disc whose program isn't the build's says which disc the build was made from (title, product, version) and names the image started; a disc reader's error names the image once, not twice; the log says what was started (image or folder, the program's, IP.BIN's and the intro's sizes).
 - RecompLauncher: the race frame rate, the picture's shape, the internal resolution, the draw distance, vsync and stereo or mono can be set from the launcher.
+- Time Zone Select opens at the computer's own time zone (its offset from UTC, daylight saving included, to the nearest hour) instead of Pacific time, as Clock Settings already starts at the computer's time. Scripted runs with `QILIN_CLOCK` keep the game's default.
+- Other regions' discs (built unchecked): the launcher's start-a-program and the console's language and sound-mode queries are found in the program by their shape and replaced as on the North American disc, so the game starts again when its attract demo hands back to the launcher, and follows the language and stereo or mono of `msr.ini`, instead of stopping there. `qilin lift --unchecked` lists what it found.
 
 ## [0.14.4] - 2026-12-21
 

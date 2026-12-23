@@ -367,9 +367,31 @@ int run(int argc, char** argv) {
     dreamcast::sound::start();
     shinobi::install_bios(*disc.drive);
     msr::use_game_places(places);
+    // The argument block the game is started again with (the launcher's hand-back); 0: none known.
+    static uint32_t argument_block = 0;
+    if (!places) {
+        // An unchecked build: the launcher's replacement and the settings queries where their
+        // shape is found in this program (as qilin lift --unchecked found them, from the same
+        // functions), so that the attract loop's hand-back to the launcher doesn't stop the game.
+        std::vector<uint32_t> starts;
+        starts.reserve(rt::g_function_count);
+        for (size_t i = 0; i < rt::g_function_count; ++i) starts.push_back(rt::g_functions[i].addr);
+        const msr::GamePlaces found = msr::find_unchecked_places(disc.program, kProgram, starts);
+        if (found.start_program && found.argument_block) {
+            msr::install_launcher(found.start_program);
+            argument_block = found.argument_block;
+        }
+        if (found.settings_work_area) msr::install_console_settings(found);
+        rt::log("msr: unchecked build: start-a-program %08X (argument block %08X), settings queries %08X %08X %08X "
+                "(work area %08X), found by their shape (0: not found)",
+                found.start_program, found.argument_block, found.get_language, found.get_sound_mode, found.set_sound_mode,
+                found.settings_work_area);
+    }
     if (places) {  // (an unchecked build has none of the port's own parts: game_places.hpp)
         msr::install_launcher(places->start_program);
+        argument_block = places->argument_block;
         msr::install_console_settings(*places);
+        msr::install_time_zone(*places);
         // The refresh the program starts with, from its file (where it's loaded: kProgram).
         double own_refresh = 60.0;
         if (const uint32_t at = places->frame_rate.refresh - kProgram; at < disc.program.size() && disc.program.size() - at >= 4) {
@@ -420,8 +442,10 @@ int run(int argc, char** argv) {
             shinobi::restart_bios();
             msr::restart_frame_rate();
             msr::restart_widescreen();
+            msr::restart_time_zone();
             load_program(disc.program, disc.ip_bin);
-            if (!msr::write_argument_block({rt::g_mem + msr::kArgumentBlock, msr::kArgumentBlockSize}, start.args))
+            if (!argument_block) rt::fatal("the game handed back to the launcher, whose argument block isn't known in this build");
+            if (!msr::write_argument_block({rt::g_mem + argument_block, msr::kArgumentBlockSize}, start.args))
                 rt::fatal("the arguments for the game's restart don't fit its argument block");
             continue;
         }
