@@ -87,7 +87,7 @@ void streamed_refills() {
         play_to_sample(kStreamStart + (step + 1) * kStreamHalf);
         expect_read(kPosition, 2, step % 2 == 0 ? kStreamHalf : 0);
         expect(arm::ldrb(kArmStatus) == 0, "unexpected envelope status during streamed playback");
-        expect(arm::ldrb(kArmStatus + 1) == (step % 2 == 0 ? 0u : 0x80u), "the ARM missed the music ring wrap");
+        expect(arm::ldrb(kArmStatus + 1) == (step % 2 == 0 ? 0x40u : 0xC0u), "the ARM missed the music ring wrap");
         refill(step % 2, static_cast<int16_t>(1200 + step * 100));
         auto held = dreamcast::sound::lock();
         dreamcast::sound::take_samples(block);
@@ -142,7 +142,7 @@ void mixer_catch_up() {
             stepped.insert(stepped.end(), pcm.begin(), pcm.end());
         }
         const uint32_t expected_position = bus_read(kPosition, 2);
-        expect_read(kStatus + 1, 1, 0x80);
+        expect_read(kStatus + 1, 1, 0xC0);
         expect(stepped.size() == kFrames * 2, "normal mixer batches lost frames");
 
         start += kFrames + 1;
@@ -153,7 +153,7 @@ void mixer_catch_up() {
         expect(std::equal(pcm.begin(), pcm.end(), stepped.end() - static_cast<std::ptrdiff_t>(pcm.size())),
                "catch-up changed the pitch phase, loop history, or retained samples");
         expect_read(kPosition, 2, expected_position);
-        expect_read(kStatus + 1, 1, 0x80);
+        expect_read(kStatus + 1, 1, 0xC0);
         start += kFrames + 1;
     }
 }
@@ -254,6 +254,14 @@ void disc_audio(qilin::GdRom& disc) {
                    {2, false, false, 8, 9, kSectorBytes, 8 * kSectorBytes, path}};
     for (uint32_t voice = 0; voice < 3; ++voice) bus_write(kSlot + voice * 0x80, 0, 2);
     bus_write(kSlot, 0x8000, 2);
+    {
+        // Let the keyed-off voices' release (RR 31: under 4 ms) end, so only the CD is heard.
+        play_to_sample(dreamcast::samples_at(guest_time, sound::kRate) + 400);
+        std::vector<int16_t> tail;
+        auto held = sound::lock();
+        sound::sync();
+        sound::take_samples(tail);
+    }
     bus_write(0x00702040, 0xF1F, 2);  // external left input to left output
     bus_write(0x00702044, 0xF0F, 2);  // external right input to right output
     bus_write(0x00702800, 15, 2);
@@ -520,6 +528,12 @@ int main() {
     const shinobi::DiscAudio cd_audio(disc);  // (its tracks are read at each play: disc_audio sets them)
     dreamcast::map_aica(&cd_audio);
     const shinobi::sound_cpu::Session sound_cpu(0);  // no driver bytes (the empty one's hash): the stand-in below runs
+    // Channels 1-3's envelope: AR 31 (full level at once), D1R/D2R 0 and DL 0 (it holds in the second decay), RR 31.
+    // Words 4 and 5 left 0 would be an attack that never rises: silent.
+    for (uint32_t voice = 0; voice < 3; ++voice) {
+        bus_write(kSlot + voice * 0x80 + 0x10, 0x1F, 4);
+        bus_write(kSlot + voice * 0x80 + 0x14, 0x1F, 4);
+    }
     bus_write(kSlot + 8, 2, 4);      // LSA
     bus_write(kSlot + 12, 0x104, 4); // LEA (exclusive)
     bus_write(kSlot, 0xC200, 4);     // KYONEX, KYONB, looping PCM16
@@ -529,20 +543,20 @@ int main() {
     expect_read(kPosition, 1, 3);
     expect_read(kPosition + 1, 1, 1);
     expect_read(kPosition, 2, 0x103);
-    expect_read(kStatus, 4, 0);
+    expect_read(kStatus, 4, 0x4000);  // SGC: the second decay, at full level
 
     play_to_sample(0x104);
     expect_read(kPosition, 4, 2);
     expect_read(kStatus, 1, 0);
-    expect_read(kStatus + 1, 1, 0x80);
-    expect_read(kStatus + 1, 1, 0);
+    expect_read(kStatus + 1, 1, 0xC0);
+    expect_read(kStatus + 1, 1, 0x40);
 
     play_to_sample(0x206);
-    expect_read(kStatus, 2, 0x8000);
-    expect_read(kStatus, 4, 0);
+    expect_read(kStatus, 2, 0xC000);
+    expect_read(kStatus, 4, 0x4000);
     play_to_sample(0x308);
-    expect_read(kStatus, 4, 0x8000);
-    expect_read(kStatus, 2, 0);
+    expect_read(kStatus, 4, 0xC000);
+    expect_read(kStatus, 2, 0x4000);
     streamed_refills();
     sound_timers();
     sh4_timers();
