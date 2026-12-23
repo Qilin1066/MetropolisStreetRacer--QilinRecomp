@@ -84,6 +84,210 @@
       ]
     },
     {
+      "id": "frame_rate",
+      "label": "Frame rate in races",
+      "in": "main",
+      "defaults": {
+        "display/frame_rate": "original"
+      },
+      "choices": [
+        {
+          "label": "Original (30, as the console)",
+          "set": {
+            "display/frame_rate": "original"
+          }
+        },
+        {
+          "label": "60",
+          "set": {
+            "display/frame_rate": "60"
+          }
+        },
+        {
+          "label": "120",
+          "set": {
+            "display/frame_rate": "120"
+          }
+        },
+        {
+          "label": "144",
+          "set": {
+            "display/frame_rate": "144"
+          }
+        },
+        {
+          "label": "The display's refresh",
+          "set": {
+            "display/frame_rate": "display"
+          }
+        },
+        {
+          "label": "Unlimited",
+          "set": {
+            "display/frame_rate": "unlimited"
+          }
+        }
+      ]
+    },
+    {
+      "id": "aspect",
+      "label": "Picture shape",
+      "in": "main",
+      "defaults": {
+        "display/aspect": "auto"
+      },
+      "choices": [
+        {
+          "label": "The screen's shape (races widened)",
+          "set": {
+            "display/aspect": "auto"
+          }
+        },
+        {
+          "label": "4:3, the original",
+          "set": {
+            "display/aspect": "4:3"
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "display/aspect": "16:9"
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "display/aspect": "64:27"
+          }
+        }
+      ]
+    },
+    {
+      "id": "internal_scale",
+      "label": "Internal resolution",
+      "in": "main",
+      "defaults": {
+        "display/internal_scale": "1"
+      },
+      "choices": [
+        {
+          "label": "1x (640x480, the console's)",
+          "set": {
+            "display/internal_scale": "1"
+          }
+        },
+        {
+          "label": "Auto (fills the screen)",
+          "set": {
+            "display/internal_scale": "auto"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "display/internal_scale": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "display/internal_scale": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "display/internal_scale": "4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "draw_distance",
+      "label": "Draw distance",
+      "in": "main",
+      "defaults": {
+        "display/draw_distance": "1"
+      },
+      "choices": [
+        {
+          "label": "Original (1x)",
+          "set": {
+            "display/draw_distance": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "display/draw_distance": "2"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "display/draw_distance": "4"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "display/draw_distance": "8"
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "display/draw_distance": "16"
+          }
+        }
+      ]
+    },
+    {
+      "id": "vsync",
+      "label": "Vertical sync",
+      "in": "main",
+      "defaults": {
+        "display/vsync": "true"
+      },
+      "choices": [
+        {
+          "label": "On (no tearing)",
+          "set": {
+            "display/vsync": "true"
+          }
+        },
+        {
+          "label": "Off (lowest latency)",
+          "set": {
+            "display/vsync": "false"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sound",
+      "label": "Sound",
+      "in": "main",
+      "defaults": {
+        "console/sound": "stereo"
+      },
+      "choices": [
+        {
+          "label": "Stereo",
+          "set": {
+            "console/sound": "stereo"
+          }
+        },
+        {
+          "label": "Mono",
+          "set": {
+            "console/sound": "mono"
+          }
+        }
+      ]
+    },
+    {
       "id": "volume",
       "label": "Volume",
       "in": "main",

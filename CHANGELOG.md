@@ -11,6 +11,13 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- RetroAchievements (Windows): the sets are evaluated once a console vertical blank (60 a second), as on the console, instead of once for each of the port's blanks, which follow a race's frame rate: at 144 a second (or unlimited) every timed condition ran 2.4 (up to 16) times too fast. In a race drawn faster than 30 they are evaluated after each of the game's physics steps, on the game's own values, instead of on the cars shown between steps with their velocities in the port's units.
+- RetroAchievements: a server error, a lost connection (unlocks kept and sent later) and its return, and a completed set are said in the game, not only on the RetroAchievements tab; the session's periodic work (retries of pending unlocks, pings) goes on while a race is paused or the menu is open.
+- Android: a fatal error or a stop is shown in a message box pointing to "Save troubleshooting log", instead of closing the game without a word.
+- iPad: a broken link in the app's folder no longer ends the search for the disc image there (the images after it were missed).
+- A disc whose program isn't the build's says which disc the build was made from (title, product, version) and names the image started; a disc reader's error names the image once, not twice; the log says what was started (image or folder, the program's, IP.BIN's and the intro's sizes).
+- RecompLauncher: the race frame rate, the picture's shape, the internal resolution, the draw distance, vsync and stereo or mono can be set from the launcher.
+
 ## [0.14.4] - 2026-12-21
 
 - Expand Dreamcast disc detection and graphics controls.
