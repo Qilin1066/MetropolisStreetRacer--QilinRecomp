@@ -61,6 +61,7 @@
 
 #if defined(__ANDROID__)
 #include <SDL3/SDL_main.h>
+#include <SDL3/SDL_messagebox.h>
 #endif
 
 #if defined(QILIN_IOS)
@@ -81,6 +82,18 @@ constexpr uint32_t kProgram = 0x8C010000u;   // where the game is loaded and ent
 constexpr uint32_t kStackTop = 0x8C00F400u;  // r15 on entry: start-up paints the stack below it
 constexpr uint32_t kRamEnd = 0x8D000000u;
 constexpr uint32_t kMaxIntroBytes = 128u << 20;
+
+#if defined(__ANDROID__)
+// Android: no launcher watches the game's process, as the desktops' does (it shows the errors
+// log's last lines), and stderr goes nowhere, so a fatal error or a stop closed the game with no
+// word: back to the app's first screen as if nothing had happened. Said in a message box,
+// pointing to the log, before the process ends.
+void show_android(const char* text) {
+    std::string shown = text;
+    shown += "\n\nThe app's \"Save troubleshooting log\" saves the details to send with a report.";
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Metropolis Street Racer", shown.c_str(), nullptr);
+}
+#endif
 
 // The game's image and IP.BIN in RAM, and RAM above the image cleared, as on a first start. Low
 // RAM below the image (the boot ROM's vectors and SYSINFO) is the console's and stays.
@@ -168,7 +181,10 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
         return d;
     }
     auto disc = qilin::GdRom::open(path);
-    if (!disc) rt::fatal("%s: %s", shown.c_str(), disc.error().c_str());
+    // (Most of the reader's messages name the file, and the line of a sheet, already: the path
+    // once, not twice.)
+    if (!disc) rt::fatal("%s%s%s", disc.error().contains(shown) ? "" : shown.c_str(), disc.error().contains(shown) ? "" : ": ",
+                         disc.error().c_str());
     auto files = disc->files();
     if (!files) rt::fatal("%s: %s", shown.c_str(), files.error().c_str());
     for (const qilin::GdFile& f : *files)
@@ -257,6 +273,9 @@ int run(int argc, char** argv) {
 #endif
     // The log, crash reports and the process's priority (dreamcast/src/program.hpp).
     dreamcast::program::open_log();
+#if defined(__ANDROID__)
+    rt::on_fatal(show_android);
+#endif
     dreamcast::program::report_crashes();
     dreamcast::program::run_above_background();
     // The host layer's fatal errors (Vulkan, SDL, the sound device) end the game as its own do.
@@ -271,10 +290,20 @@ int run(int argc, char** argv) {
     disc = read_disc(qilin::native_path(argv[1]), load_intro);
     // The game this build was lifted from, and nothing else: lifted code is that file's.
     const std::string sha = qilin::sha256_hex(disc.program);
-    if (sha != rt::g_lifted_sha256)
-        rt::fatal("this disc's %s (SHA-256 %s) differs from the program used for this build (%s). "
+    if (sha != rt::g_lifted_sha256) {
+        // Which disc the build is from (the known build's title, product and version), so the
+        // player knows what to start it with: a hash alone told them nothing.
+        std::string made_from = rt::g_lifted_sha256;
+        if (const qilin::KnownBuild* b = qilin::known_build(rt::g_lifted_sha256))
+            made_from += ": " + std::string(b->title) + ", " + std::string(b->product_number) + " " + std::string(b->version);
+        rt::fatal("%s: this disc's %s (SHA-256 %s) differs from the program used for this build (%s). "
                   "Start the game with the disc image it was built from, or build it again from this one.",
-                  disc.program_name.c_str(), sha.c_str(), rt::g_lifted_sha256);
+                  argv[1], disc.program_name.c_str(), sha.c_str(), made_from.c_str());
+    }
+    // What was started, for a report: the image or a development folder, and what it held.
+    rt::log("msr: %s (%s): %s %zu bytes, the build's; IP.BIN %zu bytes; intro %zu bytes", argv[1],
+            disc.drive->image() ? "disc image" : "extracted folder", disc.program_name.c_str(), disc.program.size(),
+            disc.ip_bin.size(), disc.movie.size());
     // Another build of the game than the port's (qilin lift --unchecked made it from this disc's
     // MSR.BIN): no places for the port's own parts (game_places.hpp), and every stop says what the
     // disc is and what to report.
@@ -381,6 +410,8 @@ int run(int argc, char** argv) {
             }
 #if defined(QILIN_IOS)
             qilin::host::ios::show_fatal("The game reached something this port doesn't do yet.");
+#elif defined(__ANDROID__)
+            show_android("The game reached something this port doesn't do yet, and has stopped.");
 #endif
             return 2;
         } catch (const msr::StartGame& start) {
@@ -421,8 +452,11 @@ std::string disc_in_documents() {
         std::error_code ec;
         for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
             const std::string name = qilin::utf8_path(it->path().filename());
-            // (Not "._" files: the Mac's resource forks, made by some copies.)
-            if (!name.empty() && name[0] != '.' && it->is_regular_file(ec) && qilin::GdRom::is_image(it->path()))
+            // (Not "._" files: the Mac's resource forks, made by some copies.) An entry whose type
+            // can't be read (a broken link) is passed over: its error is its own, not the folder's,
+            // which ended the scan there and hid the images after it.
+            std::error_code entry_error;
+            if (!name.empty() && name[0] != '.' && it->is_regular_file(entry_error) && qilin::GdRom::is_image(it->path()))
                 found.push_back(it->path());
         }
         std::sort(found.begin(), found.end());
