@@ -159,6 +159,49 @@ void test_frame_rate_race_setup() {
     rt::g_mem = saved;
 }
 
+// What samples RAM once a console blank (RetroAchievements) is called after each of the game's
+// steps while a race is drawn faster, twice for a step at 30 a second, and sees the game's own
+// values: a velocity the physics left at 8 a picture is 8, not the 2 shown at 120 a second. At the
+// game's own rate it isn't called: the caller paces itself.
+unsigned g_console_blanks = 0;
+uint32_t g_console_saw = 0;
+void count_console_blank() {
+    ++g_console_blanks;
+    g_console_saw = rt::ld32(kSetupVelocity);
+}
+void test_frame_rate_console_blank() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    msr::restart_frame_rate();
+    msr::on_console_blank(count_console_blank);
+    g_console_blanks = 0;
+    dreamcast::game::set_frame_rate(120, 0);
+    rt::st32(0x8C1BB960u, rt::b32(60.0f));
+    rt::Context c;
+    rt::native_at(0x8C02D0E6u)->fn(c);
+    CHECK(msr::drawn_faster());
+    CHECK(msr::console_refresh() == 60.0);
+    dreamcast::pause_guest_time(true);
+    rt::wrapped(c, 0x8C02CBBCu, setup_tasks_body);  // one world step
+    CHECK(g_console_blanks == 2);
+    CHECK(g_console_saw == rt::b32(8.0f));
+    CHECK(rt::ld32(kSetupVelocity) == rt::b32(2.0f));  // shown in the port's units after
+    // The game's own rate: no call from the step.
+    dreamcast::game::set_frame_rate(dreamcast::kFrameRateOriginal, 0);
+    rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
+    CHECK(!msr::drawn_faster());
+    g_console_blanks = 0;
+    rt::wrapped(c, 0x8C02CBBCu, setup_tasks_body);
+    CHECK(g_console_blanks == 0);
+    msr::on_console_blank(nullptr);
+    dreamcast::pause_guest_time(false);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
 // Two viewports each fade a car's light once a step, as the original did: the second starts from
 // the true value, not from the one the first showed between steps.
 constexpr uint32_t kFadedLight = 0x8C200000u;
@@ -723,6 +766,7 @@ void test_game() {
     test_frame_rate_moved_car(120);
     test_frame_rate_moved_car(144);
     test_frame_rate_race_setup();
+    test_frame_rate_console_blank();
     test_frame_rate_split_screen_fade();
     test_scenery_interpolation();
     test_frame_rate_choices();

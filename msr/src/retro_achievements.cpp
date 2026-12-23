@@ -18,6 +18,8 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include "clock.hpp"
+#include "frame_rate.hpp"
 #include "menu.hpp"
 #include "video.hpp"
 
@@ -191,10 +193,29 @@ void pump() {
 }
 
 void on_event(const rc_client_event_t* event, rc_client_t*) {
-    if (event->type == RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED && event->achievement)
-        dreamcast::video::notify(std::string("Achievement unlocked: ") + event->achievement->title);
-    if (event->type == RC_CLIENT_EVENT_SERVER_ERROR)
-        g_client.message = "RetroAchievements could not complete a server request.";
+    switch (event->type) {
+    case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
+        if (event->achievement) dreamcast::video::notify(std::string("Achievement unlocked: ") + event->achievement->title);
+        break;
+    // What went wrong with the server is said where the player is, the game, as well as on the
+    // tab: only the tab said it, so an unlock lost to a dropped connection went unnoticed.
+    case RC_CLIENT_EVENT_SERVER_ERROR: {
+        const char* why = event->server_error && event->server_error->error_message ? event->server_error->error_message : nullptr;
+        g_client.message = std::string("RetroAchievements could not complete a server request") + (why ? std::string(": ") + why : ".");
+        dreamcast::video::notify(g_client.message);
+        break;
+    }
+    case RC_CLIENT_EVENT_DISCONNECTED:
+        g_client.message = "RetroAchievements: no connection; unlocks are kept and sent when it's back.";
+        dreamcast::video::notify(g_client.message);
+        break;
+    case RC_CLIENT_EVENT_RECONNECTED:
+        g_client.message = "RetroAchievements: connected again; every unlock has been sent.";
+        dreamcast::video::notify(g_client.message);
+        break;
+    case RC_CLIENT_EVENT_GAME_COMPLETED: dreamcast::video::notify("Every achievement of the set earned."); break;
+    default: break;
+    }
 }
 
 void loaded(int result, const char*, rc_client_t*, void*) {
@@ -212,13 +233,41 @@ void signed_in(int result, const char*, rc_client_t* sdk, void*) {
     }
 }
 
+// The sets are written for the console, which they sample once a vertical blank (Flycast's 60 a
+// second): their hit counts and deltas count blanks. The port's blanks follow a race's chosen
+// frame rate (144 a second, or every millisecond unlimited), which ran every timed condition 2.4
+// to 16 times too fast, and read RAM with the cars shown between their physics steps (their
+// velocities in the port's units). So: at the game's own rate, once for each console blank of
+// guest time; drawn faster, after each of the game's steps, on its own values (frame_rate.hpp).
+void console_blank() {
+    if (g_client.sdk) rc_client_do_frame(g_client.sdk);
+}
+
 void blank() {
     pump();
-    if (g_client.sdk) rc_client_do_frame(g_client.sdk);
+    if (!g_client.sdk) return;
+    static uint64_t next = 0;
+    const uint64_t now = dreamcast::guest_ns();
+    if (msr::drawn_faster()) {
+        // The frames come from the game's steps (console_blank); a race paused between them still
+        // needs the periodic work (retries of unlocks, the session's pings).
+        rc_client_idle(g_client.sdk);
+        next = now;
+        return;
+    }
+    const auto period = static_cast<uint64_t>(1e9 / msr::console_refresh());
+    if (now + period < next) next = now;  // guest time started again (a restart)
+    if (now + period / 4 < next) return;  // (a blank taken a little early still counts)
+    // At most one a call: a stall (the menu, a hitch) isn't caught up blank by blank.
+    next = std::max(next + period, now - std::min(now, period));
+    console_blank();
 }
 
 void page() {
     pump();
+    // The game is paused while the menu is open, so no frame runs: the periodic work (retries of
+    // pending unlocks, the session's pings) goes on here, as rc_client asks of a paused game.
+    if (g_client.sdk) rc_client_idle(g_client.sdk);
     ImGui::TextUnformatted("RetroAchievements (Casual mode)");
     if (g_client.identify_disc) {
         g_client.hash = g_client.identify_disc();
@@ -285,6 +334,7 @@ void register_game(std::function<std::string()> identify_disc, std::span<const u
     g_client.ram = ram;
     dreamcast::Menu::set_extra_tab("RetroAchievements", page);
     dreamcast::video::on_gameplay_blank(blank);
+    msr::on_console_blank(console_blank);
 }
 
 }

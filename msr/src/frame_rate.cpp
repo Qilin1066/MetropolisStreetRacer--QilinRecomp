@@ -360,6 +360,8 @@ void show(double t) {
     g_units = units;
 }
 
+void (*g_console_blank)() = nullptr;  // on_console_blank's hook
+
 // How far the time shown is from the car states before the last world step to those after (1:
 // exactly the latter).
 double shown() { return 1.0 - (whole_ceil(g_time) - g_time); }
@@ -396,6 +398,9 @@ void world_step(rt::Context& c, rt::Body body) {
         g_units = 1;
         g_stepped = true;
         g_corners_due = true;
+        // The game's own state, as the console's blanks would see it after this step.
+        if (g_console_blank)
+            for (uint32_t b = 0; b < g_asked; ++b) g_console_blank();
     }
     if (g_stepped) show(shown());
 }
@@ -1105,6 +1110,9 @@ void restart_frame_rate() {
 }
 
 void set_after_camera(void (*hook)(rt::Context& c)) { g_after_camera = hook; }
+void on_console_blank(void (*hook)()) { g_console_blank = hook; }
+bool drawn_faster() { return rt::g_frame_share < 1.0; }
+double console_refresh() { return g_own_refresh; }
 
 void install_frame_rate(const GamePlaces& places, double own_refresh) {
     g_blanks_per_picture = places.frame_rate.blanks_per_picture;

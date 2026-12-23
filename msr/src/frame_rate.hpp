@@ -27,6 +27,15 @@ void restart_frame_rate();
 // Called after each run of the camera's drawing (0x8C01CC20, wrapped here), once it has set up the
 // view for a picture: the port's widescreen widens that view there (widen_view). nullptr: nothing.
 void set_after_camera(void (*hook)(qilin::rt::Context& c));
+// For what samples the game's RAM once a console vertical blank (RetroAchievements): while a race
+// is drawn faster than the game's own rate, the port's vertical blanks are the chosen rate's and
+// RAM between the game's steps holds what is shown (cars between their states, velocities in the
+// port's units). Then `hook` is called after each of the game's world steps, on its own values,
+// once for each console blank that step stands for (2 at 30 a second), and drawn_faster() is
+// true; otherwise drawn_faster() is false and the caller paces itself by console_refresh().
+void on_console_blank(void (*hook)());
+bool drawn_faster();
+double console_refresh();
 // The widescreen's side (msr/src/game.cpp, in msr_game): widens the view the camera's drawing just
 // set up by the screen's widening, and forgets what it widened before a fresh game image.
 void widen_view(qilin::rt::Context& c);
