@@ -336,7 +336,10 @@ float decode_next(Channel& c, uint32_t i) {
     } else if constexpr (Format == 2 || Format == 3) {
         const uint8_t byte = g_ram[(c.start + i / 2) & kRamMask];
         const int n = (i & 1u) ? byte >> 4 : byte & 15;
-        const int diff = ((2 * (n & 7) + 1) * c.step) >> 3;
+        // (The difference is held to 15 bits before its sign: at the largest steps a 7 is
+        // 46080, which without the limit took the signal to a rail it then kept as a DC
+        // offset, and a sound ending in silence ended at +4300 in 18 Wheeler.)
+        const int diff = std::min(((2 * (n & 7) + 1) * c.step) >> 3, 0x7FFF);
         c.signal = std::clamp(c.signal + ((n & 8) ? -diff : diff), -32768, 32767);
         c.step = std::clamp((c.step * kStepScale[n & 7]) >> 8, kStepMin, kStepMax);
         return static_cast<float>(c.signal);
@@ -620,6 +623,27 @@ void cd_fill(uint32_t sector) {
     }
 }
 
+// The play's first sectors, read off the lock from the moment the play starts, so the mixer
+// (or the guest's thread, whichever syncs first) waits only for what is left of the read rather
+// than making all of it under the sound lock. A read still running for an earlier play is
+// waited for by this one's task, in order: both use the one reader and buffer.
+void cd_read_first() {
+    if (g_cd.read_ahead_unavailable || !g_disc) return;
+    const uint32_t from = g_cd.start - kFrameOffset, count = std::min(kFirstRead, g_cd.end - g_cd.start);
+    std::future<bool> previous = std::move(g_cd.reading);
+    g_cd.ahead_from = from, g_cd.ahead_count = count;
+    try {
+        g_cd.reading = std::async(std::launch::async, [earlier = std::move(previous), from, count]() mutable {
+            if (earlier.valid()) earlier.wait();
+            return read_cd_samples(from, count, g_cd.ahead).has_value();
+        });
+    } catch (const std::exception& e) {
+        g_cd.read_ahead_unavailable = true;
+        g_cd.ahead_count = 0;
+        rt::log("sound: CD audio read-ahead unavailable (%s); reading on demand", e.what());
+    }
+}
+
 void skip_cd(uint64_t frames) {
     if (!g_cd.playing) return;
     const uint64_t remaining = uint64_t{g_cd.end - g_cd.at} * kFramesPerSector - g_cd.frame;
@@ -863,6 +887,23 @@ void run_dsp() {
     std::fill(std::begin(d.mixs), std::end(d.mixs), 0);
 }
 
+// The output's DC blocking: a one-pole high-pass at a few hertz, as a line
+// output's coupling capacitor has it. Sounds whose samples sit off zero
+// (18 Wheeler's engines, -3,000 on average for seconds, ten of them at once)
+// otherwise sum to a DC offset that takes most of the 16-bit range, and the
+// limiter then squeezes what is heard. Off until start() (tests read exact levels).
+bool g_block_dc = false;
+struct DcBlock {
+    static constexpr float kPole = 1.0f - 2.0f * std::numbers::pi_v<float> * 4.0f / static_cast<float>(kRate);  // 4 Hz
+    float in = 0, out = 0;
+    float run(float x) {
+        out = x - in + kPole * out;
+        in = x;
+        return out;
+    }
+};
+DcBlock g_dc_left, g_dc_right;
+
 // The mix's last step (18 Wheeler's): a soft knee that approaches the 16-bit
 // ceiling without flattening loud samples, one gain for both channels so the
 // stereo balance holds. Below 3/4 of full scale nothing changes.
@@ -1036,6 +1077,7 @@ void render(size_t samples, uint64_t skipped) {
         int16_t* out = g_out.data() + at + first * 2;
         for (size_t i = 0; i < frames; ++i) {
             float left = mix[i].left * master, right = mix[i].right * master;
+            if (g_block_dc) left = g_dc_left.run(left), right = g_dc_right.run(right);
             limit_output(left, right);
             out[2 * i] = static_cast<int16_t>(left);
             out[2 * i + 1] = static_cast<int16_t>(right);
@@ -1107,6 +1149,11 @@ void attach(const uint8_t* registers, uint8_t* ram, const CdAudio* disc) {
 }
 
 void set_tick(void (*tick)()) { g_tick = tick; }
+
+void block_dc(bool on) {
+    g_block_dc = on;
+    g_dc_left = g_dc_right = DcBlock{};
+}
 
 void sync() {
     if (!g_regs) return;
@@ -1194,6 +1241,7 @@ void cd_play(unsigned first, unsigned last, uint32_t repeats) {
     g_cd.start = from->start + kFrameOffset, g_cd.end = to->end + kFrameOffset, g_cd.at = g_cd.start;
     g_cd.buffer.clear();
     g_cd.read_error_reported = false;
+    cd_read_first();
 }
 void cd_pause() {
     sync();
@@ -1250,6 +1298,7 @@ void start() {
     {
         auto held = lock();
         g_rendered = samples_at(guest_ns(), kRate);
+        block_dc(true);
     }
     const char* headless = std::getenv("QILIN_HEADLESS");
     if (!(headless && *headless && *headless != '0')) g_device = std::make_unique<qilin::host::AudioOut>(g_device_name, kRate);

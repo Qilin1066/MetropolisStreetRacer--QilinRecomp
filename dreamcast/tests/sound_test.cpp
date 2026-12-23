@@ -5,7 +5,7 @@
 // MONO bit, pan and levels, and the monitor's loop flag; the amplitude
 // envelope (attack, decays, release, key-rate scaling, LPSLNK, the monitor's
 // stage and level), the filter and its envelope, the LFO's level and the effects DSP (sends, coefficients, TEMP's ring,
-// the memory ring's float words, the effect mixer's level and pan).
+// the memory ring's float words, the effect mixer's level and pan); ADPCM's 15-bit difference and the output's DC blocking.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -566,6 +566,50 @@ int main() {
     key(6, false);
     play(1000);
     key(6, false);
+
+    // ADPCM's difference is held to 15 bits: after a run of 7s has taken the step to its
+    // largest (24576) and the signal to its top, an F brings it down by 32767, to 0, not by
+    // 46080 (to -13313, which a sound then keeps as a DC offset to its end).
+    constexpr uint32_t kAdpcmLimit = 0x7000;
+    std::memset(g_ram + kAdpcmLimit, 0x77, 12);
+    g_ram[kAdpcmLimit + 12] = 0xFF, g_ram[kAdpcmLimit + 13] = 0x00;
+    set_up(20, [] { Voice v; v.address = kAdpcmLimit; v.format = 2; v.lea = 28; return v; }());
+    key(20, true);
+    {
+        const auto out = play(27);  // (one behind: frame k is sample k - 1)
+        passed &= expect(out[2 * 24] > 24576, "a run of ADPCM 7s reaches the top");
+        passed &= expect(out[2 * 25] == 0, "ADPCM's difference is held to 15 bits (an F at the largest step from the top gives 0)");
+        passed &= expect(out[2 * 26] < -24576, "the next F at the largest step takes it on down by the same");
+    }
+    stop(20);
+
+    // The output's DC blocking (start() turns it on): a sound sitting 8000 off zero with an
+    // 11 kHz square of 4000 on it comes out as the square alone, at its level, within half a second.
+    const int16_t offset[4] = {12000, 12000, 4000, 4000};
+    std::memcpy(g_ram + 0x8000, offset, sizeof offset);
+    {
+        auto held = sound::lock();
+        sound::block_dc(true);
+    }
+    set_up(21, [] { Voice v; v.address = 0x8000; v.loop = true; v.lea = 4; return v; }());
+    key(21, true);
+    {
+        const auto first = play(64);
+        passed &= expect(first[2] > 10000, "the DC blocking lets a step through at first");
+        for (unsigned k = 0; k < 6; ++k) play(4000);  // (in steps the mixer renders whole, under its 150 ms)
+        const auto settled = play(400);
+        double mean = 0;
+        int high = -32768, low = 32767;
+        for (size_t k = 0; k < settled.size(); k += 2) mean += settled[k], high = std::max<int>(high, settled[k]), low = std::min<int>(low, settled[k]);
+        mean /= double(settled.size() / 2);
+        passed &= expect(std::abs(mean) < 50, "the DC blocking takes a sound's offset out within half a second");
+        passed &= expect(std::abs(high - 4000) < 120 && std::abs(low + 4000) < 120, "the DC blocking leaves an 11 kHz square at its level");
+    }
+    stop(21);
+    {
+        auto held = sound::lock();
+        sound::block_dc(false);
+    }
 
     return passed ? 0 : 1;
 }

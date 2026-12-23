@@ -70,6 +70,10 @@ CdState cd_state();
 // driver stand-in's per-frame work (aica.cpp).
 void set_tick(void (*tick)());
 
+// The output's DC blocking (a high-pass at 4 Hz, as an AC-coupled line output), with the lock
+// held: start() turns it on; until then, as in the tests, the mix's levels are exact.
+void block_dc(bool on);
+
 // The playback device by name (the settings; empty: the system's default), before start.
 void set_device(std::string name);
 // The mixer thread and the host's output; after attach.
