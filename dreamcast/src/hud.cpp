@@ -76,6 +76,13 @@ bool screen_fill(unsigned width, const ta::Strip& strip, const ta::Vertex* verti
     return b && b->x0 <= 1.0f && b->x1 >= float(width) - 1.0f;
 }
 
+bool in_view(const Viewports& viewports, uint32_t pcw, const uint8_t (&clip)[4]) {
+    if ((pcw >> 16 & 3u) != 2u || clip[0] > clip[2] || clip[1] > clip[3]) return false;
+    const Rect bounds{clip[0] * 32.0f, clip[1] * 32.0f,
+                      (clip[2] - clip[0] + 1) * 32.0f, (clip[3] - clip[1] + 1) * 32.0f};
+    return std::ranges::find(viewports.views, bounds) != viewports.views.end();
+}
+
 bool player_fill(const Viewports& viewports, const ta::Strip& strip, const ta::Vertex* vertices) {
     if (strip.textured || strip.count < 3) return false;
     const auto b = bounds(strip, vertices);
@@ -114,12 +121,14 @@ size_t strip_number(const ta::Scene& scene, ta::List list, size_t index) {
     return before + index;
 }
 
-bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile) {
+bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile, float minimum_depth) {
     if (!(safe.width > 0 && safe.height > 0)) return false;
     unsigned edges = 0;
     for_each_strip(scene, [&](size_t, const ta::Strip& s) {
         if (s.count < 3 || size_t(s.first) + s.count > scene.vertices.size()) return;
-        const auto b = bounds(s, scene.vertices.data() + s.first);
+        const ta::Vertex* vertices = scene.vertices.data() + s.first;
+        if (!(vertices[0].z >= minimum_depth)) return;
+        const auto b = bounds(s, vertices);
         if (!b) return;
         if (tile > 0) {
             const unsigned patch = frame_slice(*b, safe, tile);
@@ -159,7 +168,7 @@ std::optional<Rect> adjustment_frame_bounds(const ta::Scene& scene, const Rect& 
         }
     });
     const Rect safe{frame.x0, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0};
-    if (!adjustment_frame(scene, safe)) return std::nullopt;
+    if (!adjustment_frame(scene, safe, 0, minimum_depth)) return std::nullopt;
     return safe;
 }
 

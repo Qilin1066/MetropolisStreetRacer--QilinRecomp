@@ -3,14 +3,16 @@
 // The channel registers, as the chip has them (32-bit words, the low 16
 // bits used; channel n's at n * 0x80): word 0 KYONEX (bit 15), KYONB (14),
 // LPCTL (9: loop), PCMS (8-7: 16-bit PCM, 8-bit PCM, 4-bit ADPCM, long
-// ADPCM) and the start address's bits 22-16 (6-0); word 1 its bits 15-0;
+// ADPCM: the same 4-bit ADPCM, whose decoder carries on through the loop
+// instead of going back to its state at the loop's start, for a stream
+// refilled in a ring) and the start address's bits 22-16 (6-0); word 1 its bits 15-0;
 // word 2 LSA and word 3 LEA, the loop's start and end in samples; word 6
 // OCT (14-11, signed) and FNS (9-0), the rate 44.1 kHz * 2^OCT *
 // (1 + FNS / 1024); word 9 DISDL (11-8) and DIPAN (4-0); word 10 TL (15-8).
 // Levels: DISDL 15 is 0 dB and each step below 3 dB less, 0 silent; TL
 // 0.375 dB a step; DIPAN's low four bits attenuate one side 3 dB a step (15:
 // silent), the right with bit 4 set, the left without. The master volume
-// (0x2800, bits 3-0) and the external inputs' EFSDL and EFPAN (0x2040 and
+// (0x2800, bits 3-0; bit 15 MONO: every pan ignored, both sides alike) and the external inputs' EFSDL and EFPAN (0x2040 and
 // 0x2044, as DISDL and DIPAN) go the same way. Yamaha's documents for the
 // chip and for its ADPCM (the YMZ280B's data sheet), cited by title.
 #include "sound.hpp"
@@ -36,6 +38,7 @@
 #include "clock.hpp"
 #include "path.hpp"
 #include "qilin/host/audio.hpp"
+#include "qilin/host/crash_stack.hpp"
 #include "system.hpp"
 
 namespace dreamcast::sound {
@@ -112,7 +115,7 @@ float decode_next(Channel& c, uint32_t i) {
         return pcm16(c.start + 2 * i);
     } else if constexpr (Format == 1) {
         return static_cast<float>(static_cast<int8_t>(g_ram[(c.start + i) & kRamMask])) * 256.0f;
-    } else if constexpr (Format == 2) {
+    } else if constexpr (Format == 2 || Format == 3) {
         const uint8_t byte = g_ram[(c.start + i / 2) & kRamMask];
         const int n = (i & 1u) ? byte >> 4 : byte & 15;
         const int diff = ((2 * (n & 7) + 1) * c.step) >> 3;
@@ -124,7 +127,7 @@ float decode_next(Channel& c, uint32_t i) {
         case 0: return decode_next<0>(c, i);
         case 1: return decode_next<1>(c, i);
         case 2: return decode_next<2>(c, i);
-        default: rt::fatal("sound: channel format %u (long ADPCM) isn't supported", c.format);
+        default: return decode_next<3>(c, i);
         }
     }
 }
@@ -150,7 +153,8 @@ void advance(Channel& c, uint32_t lsa, uint32_t lea, bool loop) {
         // A loop whose start isn't before its end (the game's loop points, or LSA changed while
         // the channel plays) ends the sound as a sound without a loop: PCM stuck on one sample
         // (a DC offset) and ADPCM, with no decoded loop start to go back to, ended the game.
-        const bool adpcm = (Format == kDynamicFormat ? c.format : Format) == 2;
+        const unsigned format = Format == kDynamicFormat ? c.format : Format;
+        const bool adpcm = format == 2;  // (long ADPCM, 3, decodes on from where it is: nothing saved to need)
         if (!loop || lsa >= lea || (adpcm && !c.saved)) {
             c.ended = true;
             c.now = 0;
@@ -159,7 +163,7 @@ void advance(Channel& c, uint32_t lsa, uint32_t lea, bool loop) {
         c.index = lsa;
         if (adpcm) {
             c.signal = c.saved_signal, c.step = c.saved_step, c.now = c.saved_sample;
-        } else {
+        } else {  // PCM reads its sample again; long ADPCM decodes the loop's start from the state it has
             c.now = decode_next<Format>(c, lsa);
         }
         return;
@@ -411,6 +415,9 @@ void limit_output(float& left, float& right) {
 void render(size_t samples, uint64_t skipped) {
     Voice live[64];
     unsigned count = 0;
+    const uint32_t output = reg(0x2800);
+    // MONO: the chip leaves out every pan (the channels' and the external inputs'), both sides alike.
+    const bool mono = (output & 0x8000u) != 0;
     for (unsigned n = 0; n < 64; ++n) {
         Channel& c = g_ch[n];
         if (!c.on || c.ended) continue;
@@ -418,13 +425,13 @@ void render(size_t samples, uint64_t skipped) {
         int oct = static_cast<int>((pitch >> 11) & 15u);
         if (oct >= 8) oct -= 16;
         float l, r;
-        pan(levels & 0x1Fu, l, r);
+        pan(mono ? 0u : levels & 0x1Fu, l, r);
         const float g = send_level((levels >> 8) & 15u) *
                         total_level((reg(base + 0x28) >> 8) & 0xFFu);
         const Voice voice{&c, reg(base + 8), reg(base + 12), (reg(base) & 0x200u) != 0,
                           (1024u + (pitch & 0x3FFu)) << (oct + 8), l * g, r * g};
         // A silent voice (ADPCM too: its skip decodes as the mix would, whole loop turns left out) isn't mixed.
-        if (c.format <= 2 && voice.left == 0.0f && voice.right == 0.0f) {
+        if (voice.left == 0.0f && voice.right == 0.0f) {
             skip_channel(c, voice.lsa, voice.lea, voice.loop, voice.step, skipped + samples);
             continue;
         }
@@ -449,7 +456,7 @@ void render(size_t samples, uint64_t skipped) {
         if (mix_disc) {
             for (unsigned k = 0; k < 2; ++k) {
                 const uint32_t v = cd_levels[k];
-                pan(v & 0x1Fu, cd_l[k], cd_r[k]);
+                pan(mono ? 0u : v & 0x1Fu, cd_l[k], cd_r[k]);
                 cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
             }
         } else {
@@ -458,7 +465,6 @@ void render(size_t samples, uint64_t skipped) {
             if (!count) return;
         }
     }
-    const uint32_t output = reg(0x2800);
     // DAC18B (bit 8) leaves two extra bits of mixer headroom: the sum is
     // scaled to the host's 16-bit range before the output limiter.
     const float master = send_level(output & 15u) * ((output & 0x100u) ? 0.25f : 1.0f);
@@ -476,7 +482,7 @@ void render(size_t samples, uint64_t skipped) {
             case 0: mix_voice<0>(voice, mix, frames); break;
             case 1: mix_voice<1>(voice, mix, frames); break;
             case 2: mix_voice<2>(voice, mix, frames); break;
-            default: rt::fatal("sound: channel format %u (long ADPCM) isn't supported", voice.channel->format);
+            default: mix_voice<3>(voice, mix, frames); break;
             }
         }
         if (mix_disc && g_cd.playing) mix_cd(mix, frames, cd_l, cd_r);
@@ -689,6 +695,7 @@ void start() {
         if (std::fflush(g_wav) != 0) rt::fatal("QILIN_WAV: cannot flush the WAV header");
     }
     std::thread([capture = g_wav != nullptr] {
+        qilin::host::keep_crash_stack();  // (a crash here is reported, a used-up stack too)
         std::vector<int16_t> block;
         const char* stats_env = std::getenv("QILIN_SOUND_STATS");
         const bool stats_always = stats_env && *stats_env && *stats_env != '0';

@@ -158,7 +158,8 @@ inline std::expected<std::vector<std::string>, std::string> disc_files(
     if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
     if (ext == ".cue") {
         for (std::string_view rest = text; !rest.empty();) {
-            const std::size_t nl = rest.find('\n');
+            // A line ends at LF, CRLF or a CR alone (a classic Mac sheet).
+            const std::size_t nl = rest.find_first_of("\r\n");
             std::string_view line = trim(rest.substr(0, nl));
             rest = nl == std::string_view::npos ? std::string_view{} : rest.substr(nl + 1);
             if (line.size() < 5) continue;
@@ -180,7 +181,8 @@ inline std::expected<std::vector<std::string>, std::string> disc_files(
         bool first = true;
         std::size_t tracks = 0, count = 0;
         while (!rest.empty()) {
-            const std::size_t nl = rest.find('\n');
+            // A line ends at LF, CRLF or a CR alone (a classic Mac sheet).
+            const std::size_t nl = rest.find_first_of("\r\n");
             std::string_view line = trim(rest.substr(0, nl));
             rest = nl == std::string_view::npos ? std::string_view{} : rest.substr(nl + 1);
             if (line.empty()) continue;

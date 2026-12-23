@@ -163,7 +163,7 @@ void park_in_background(bool time_stopped) {
 
 // The registers the renderer reads (the console's names).
 constexpr uint32_t kFbRCtrl = 0x005F8044u, kFbRSof1 = 0x005F8050u, kFbRSize = 0x005F805Cu, kFbWSof1 = 0x005F8060u,
-                   kSpgControl = 0x005F80D0u;
+                   kSpgControl = 0x005F80D0u, kFpuCullVal = 0x005F8078u;
 constexpr uint32_t kParamBase = 0x005F8020u, kFbXClip = 0x005F8068u, kFbYClip = 0x005F806Cu, kIspBackgndD = 0x005F8088u,
                    kIspBackgndT = 0x005F808Cu, kTextControl = 0x005F80E4u, kIspFeedCfg = 0x005F8098u, kShadowScale = 0x005F8074u, kPalRamCtrl = 0x005F8108u, kFogTable = 0x005F8200u,
                    kFogColRam = 0x005F80B0u, kFogColVert = 0x005F80B4u, kFogDensity = 0x005F80B8u, kFogClampMax = 0x005F80BCu,
@@ -178,12 +178,14 @@ float as_float(uint32_t w) {
 // The background plane: ISP_BACKGND_T points at its instruction words and
 // three vertices in the parameter memory (video memory's 32-bit view), which
 // the game's library writes there itself. Drawn as the parallelogram they
-// span, at ISP_BACKGND_D's depth.
+// span, at ISP_BACKGND_D's depth. With two volumes (bit 27) the words are the
+// ISP word, both volumes' TSP and TCW words, then the vertices with each
+// volume's data in turn: the background is drawn with its first.
 void background(renderer::Source& src) {
     const uint32_t t = pvr_register(kIspBackgndT);
     const uint32_t at = (pvr_register(kParamBase) & 0x00F00000u) + ((t >> 3) & 0x1FFFFFu) * 4u;
     const uint32_t skip = (t >> 24) & 7u, vertex_words = 3u + skip, offset = t & 7u;
-    if (t & (1u << 27)) throw rt::Stop{rt::Stop::Unsupported, 0, t};  // a background with two volumes
+    const uint32_t header = (t & (1u << 27)) ? 5u : 3u;
     const auto word = [&](uint32_t k) {
         uint32_t w;
         std::memcpy(&w, vram() + at + k * 4u, 4);
@@ -195,7 +197,7 @@ void background(renderer::Source& src) {
     // The words each vertex is read for (x y z, u v, base, offset), which the ISP word decides,
     // whatever the skip: the check covers the last of them, not only the skip's size.
     const uint32_t read_words = 3u + (textured ? (uv16 ? 1u : 2u) : 0u) + 1u + (with_offset ? 1u : 0u);
-    if (uint64_t{at} + (3u + (offset + 2u) * uint64_t{vertex_words} + read_words) * 4u > (8u << 20))
+    if (uint64_t{at} + (header + (offset + 2u) * uint64_t{vertex_words} + read_words) * 4u > (8u << 20))
         throw rt::Stop{rt::Stop::Unsupported, 0, t};
     ta::Strip& s = src.background;
     s = {};
@@ -207,7 +209,7 @@ void background(renderer::Source& src) {
     float depth = as_float(pvr_register(kIspBackgndD) & ~0xFu);
     ta::Vertex* v = src.background_vertices;
     for (uint32_t n = 0; n < 3; ++n) {
-        uint32_t k = 3u + (offset + n) * vertex_words;
+        uint32_t k = header + (offset + n) * vertex_words;
         ta::Vertex& o = v[n];
         o = {};
         o.x = as_float(word(k)), o.y = as_float(word(k + 1)), o.z = depth > 0.0f ? depth : as_float(word(k + 2));
@@ -470,6 +472,7 @@ void render() {
     src.palette_format = pvr_register(kPalRamCtrl) & 3u;
     src.stride = pvr_register(kTextControl) & 31u;
     src.punch_alpha_ref = pvr_register(kPtAlphaRef);
+    src.cull_value = std::fabs(as_float(pvr_register(kFpuCullVal)));
     src.presort = pvr_register(kIspFeedCfg) & 1u;
     src.shadow_scale = pvr_register(kShadowScale);
     src.fog_colour = pvr_register(kFogColRam) & 0x00FFFFFFu, src.fog_density = pvr_register(kFogDensity) & 0xFFFFu;

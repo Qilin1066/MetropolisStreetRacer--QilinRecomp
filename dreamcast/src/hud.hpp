@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -27,6 +28,8 @@ struct Viewports {
     // no group: a mirror or a prompt between the corners would otherwise join
     // them into one group in the middle. Empty rectangles are unused.
     std::array<Rect, 4> centred{};
+    // Tile-aligned scene views that keep their original position with the HUD.
+    std::array<Rect, 4> views{};
 };
 struct Placement {
     float x = 0, y = 0;  // translation from the original centred overlay
@@ -40,6 +43,7 @@ struct Placement {
 bool overlay(unsigned width, const ta::Strip& strip, const ta::Vertex* vertices);
 bool screen_fill(unsigned width, const ta::Strip& strip, const ta::Vertex* vertices);
 bool player_fill(const Viewports& viewports, const ta::Strip& strip, const ta::Vertex* vertices);
+bool in_view(const Viewports& viewports, uint32_t pcw, const uint8_t (&clip)[4]);
 // Connected HUD pieces move together: a label and its icon cannot acquire
 // different anchors. Central messages/crosshairs use their own player’s centre;
 // full-screen/player fills remain world-sized.
@@ -51,7 +55,8 @@ size_t strip_number(const ta::Scene& scene, ta::List list, size_t index);
 
 // Identify four thin boundary lines, or all nine native panel patches when
 // tile > 0. Require the complete frame before moving any pieces.
-bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile = 0);
+bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile = 0,
+                      float minimum_depth = -std::numeric_limits<float>::infinity());
 // Recover the thin-line frame from the submitted picture while the next input is already being applied.
 std::optional<Rect> adjustment_frame_bounds(const ta::Scene& scene, const Rect& limits, float max_inset, float minimum_depth);
 float frame_coordinate(float value, float low, float high, float tile, float scale, float ui);

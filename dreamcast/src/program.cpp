@@ -15,6 +15,7 @@
 
 #include "guest.hpp"
 #include "path.hpp"
+#include "qilin/host/crash_stack.hpp"
 #include "qilin/host/paths.hpp"
 #include "save_history.hpp"
 #include "system.hpp"
@@ -194,15 +195,16 @@ void open_log() {
 void report_crashes() {
     std::set_terminate(terminated);
 #if defined(_WIN32)
+    // A used-up stack: the filter runs on what is left of the thread's own stack, a page or two,
+    // where its report (fprintf) overflowed again and the program vanished without a line. This
+    // keeps 64 KB back for it on this thread, as the alternate stack does on the other systems.
+    if (!qilin::host::keep_crash_stack()) rt::log(QILIN_APP ": no stack kept for the crash report: a used-up stack won't be reported");
     if (const LPTOP_LEVEL_EXCEPTION_FILTER before = SetUnhandledExceptionFilter(crashed); before != crashed) g_runtime_filter = before;
 #elif !defined(QILIN_IOS)
-    // A stack of its own for the handler on this thread, so a used-up stack can still be reported.
-    static char stack[64u << 10];
-    stack_t alternate{};
-    alternate.ss_sp = stack;
-    alternate.ss_size = sizeof stack;
+    // A stack of its own for the handler on this thread, so a used-up stack can still be reported
+    // (the program's other threads take theirs with keep_crash_stack at their start).
     // (Not given: a crash is still reported, unless it is the stack that ran out.)
-    if (sigaltstack(&alternate, nullptr) != 0) rt::log(QILIN_APP ": no stack of its own for the crash report: a used-up stack won't be reported");
+    if (!qilin::host::keep_crash_stack()) rt::log(QILIN_APP ": no stack of its own for the crash report: a used-up stack won't be reported");
     struct sigaction action {};
     action.sa_sigaction = crashed;
     action.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;

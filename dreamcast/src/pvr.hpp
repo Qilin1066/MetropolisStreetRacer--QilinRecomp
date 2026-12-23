@@ -25,6 +25,9 @@ uint32_t pvr_register(uint32_t a);
 void set_pvr_register(uint32_t a, uint32_t v);
 // The palette RAM (0x005F9000): 1,024 entries.
 const uint32_t* pvr_palette();
+// The tile accelerator's YUV converter's input (0x10800000, by store queue
+// or DMA): YUV420 macroblocks, written to video memory as a YUV422 texture.
+void yuv_input(const uint8_t* data, unsigned n);
 // Sets a normal event's bit in the interrupt status (0x005F6900).
 void raise_event(unsigned bit);
 // A device's external interrupt line (0x005F6904). Bit 1 is the sound chip.

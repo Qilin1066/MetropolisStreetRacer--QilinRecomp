@@ -83,7 +83,25 @@ std::string describe_exit(unsigned long code) {
     if (code <= 0xFFFF) return "exit code " + std::to_string(code);
     char text[32];
     std::snprintf(text, sizeof text, "exit code 0x%08lX", code);
-    return text;
+    // What Windows ended it for, in words: the bare NTSTATUS told the player nothing.
+    const char* why = nullptr;
+    switch (code) {
+        case 0xC0000005ul: why = "it read or wrote memory it doesn't own (an access violation)"; break;
+        case 0xC000001Dul: why = "an instruction this processor doesn't have (an illegal instruction)"; break;
+        case 0xC0000096ul: why = "a privileged instruction"; break;
+        case 0xC00000FDul: why = "its stack overflowed"; break;
+        case 0xC0000374ul: why = "its memory heap was corrupted"; break;
+        case 0xC0000409ul: why = "it stopped itself on a failed check (a stack buffer overrun or fail-fast)"; break;
+        case 0xC0000135ul: why = "a DLL it needs is missing"; break;
+        case 0xC0000139ul: why = "a DLL it needs is a different version"; break;
+        case 0xC0000142ul: why = "a DLL it needs failed to start"; break;
+        case 0xC000013Aul: why = "it was closed with Ctrl+C or Ctrl+Break"; break;
+        case 0xC0000017ul: why = "the computer ran out of memory"; break;
+        case 0xC0000094ul: why = "an integer division by zero"; break;
+        case 0x40010004ul: why = "it was ended because Windows was shutting down or the user signed out"; break;
+        default: break;
+    }
+    return why ? std::string(text) + ": " + why : std::string(text);
 }
 
 namespace {

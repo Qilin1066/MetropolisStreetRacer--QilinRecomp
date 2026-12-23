@@ -314,7 +314,9 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
             return;
         }
         const uint32_t date = uint32_t(t.tm_year + 1900) | uint32_t(t.tm_mon + 1) << 16 | uint32_t(t.tm_mday) << 24;
-        const uint32_t time = uint32_t(t.tm_hour) | uint32_t(t.tm_min) << 8 | uint32_t(t.tm_sec) << 16;
+        // Then the day of the week, Monday 0 (as the card's root block has it): it was always 0.
+        const uint32_t time = uint32_t(t.tm_hour) | uint32_t(t.tm_min) << 8 | uint32_t(t.tm_sec) << 16 |
+                              uint32_t((t.tm_wday + 6) % 7) << 24;
         const uint32_t data[] = {kClock, date, time};
         reply(to, kDataReply, sender, me, data, 3);
         return;

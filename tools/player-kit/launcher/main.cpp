@@ -649,7 +649,7 @@ private:
         const bool folder = fs::is_directory(long_path(path), ec);
         return std::any_of(games_.begin(), games_.end(), [&](const Game& g) {
             if (folder) return g.kit.input != InputKind::File;
-            return (g.kit.input != InputKind::Folder && input_name_ok(g.kit, path)) || is_disc_image(g.kit, path);
+            return (g.kit.input != InputKind::Folder && input_name_ok(g.kit, path)) || is_disc_image(g.kit, path) || is_split_image(g.kit, path);
         });
     }
     bool task_running() const { return busy_ && !in_post_; }
@@ -1087,6 +1087,7 @@ private:
         filter_name_ = (images ? std::string("Disc image") : capitalised(g.kit.input_noun)) + " (" + list_extensions(extensions) + ")";
         filter_pattern_.clear();
         for (const std::string& e : extensions) filter_pattern_ += (filter_pattern_.empty() ? "" : ";") + e;
+        if (!extensions.empty()) filter_pattern_ += ";001";  // (a split image's first part: joined)
         filters_[0] = {filter_name_.c_str(), filter_pattern_.c_str()};
         filters_[1] = {"Any file (Dolphin)", "*"};
         const int count = extensions.empty() ? 0 : images ? 2 : 1;

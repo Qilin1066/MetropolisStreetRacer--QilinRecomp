@@ -26,6 +26,9 @@ bool input_name_ok(const Kit& kit, const fs::path& path) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     for (const std::string& e : kit.input_extensions)
         if (e == ext) return true;
+    // A split image's first part ("game.iso.001"), by the whole's name: prepare_input joins it.
+    if (ext == "001")
+        if (const fs::path whole = split_image_whole(path); !whole.empty() && whole.has_extension()) return input_name_ok(kit, whole);
     return false;
 }
 

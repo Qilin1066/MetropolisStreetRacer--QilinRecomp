@@ -324,6 +324,73 @@ void tile_accelerator_control() {
            "TA: the mirror FIFO accepts CPU parameter writes");
 }
 
+// An object list set parameter (type 2) in a list: ignored, the strips
+// around it kept.
+void tile_accelerator_object_list_set() {
+    constexpr uint32_t base = 0xA8000u;
+    ta::list_init(base);
+    uint32_t w[8 * 5]{};
+    w[0] = 4u << 29;
+    w[8] = 7u << 29 | 1u << 28;
+    w[16] = 2u << 29;  // object list set
+    w[24] = 7u << 29 | 1u << 28;
+    w[32] = 0;  // end of list
+    bool ok = true;
+    try {
+        ta::feed(reinterpret_cast<const uint8_t*>(w), sizeof w);
+    } catch (const qilin::rt::Stop&) {
+        ok = false;
+    }
+    expect(ok && ta::scene(base).strips(ta::kOpaque).size() == 2, "TA: an object list set parameter is passed over");
+}
+
+// The YUV converter: two YUV420 macroblocks (a 32x16 picture) by word writes
+// to 0x10800000, out as YUV422 texels in video memory's 64-bit view, the
+// count and normal event 6.
+void yuv_converter() {
+    constexpr uint32_t base_reg = 0x005F8148u, ctrl_reg = 0x005F814Cu, count_reg = 0x005F8150u, status = 0x005F6900u;
+    constexpr uint32_t at = 0x00100000u;
+    dreamcast::set_pvr_register(status, 1u << 6);
+    dreamcast::set_pvr_register(ctrl_reg, 1u);  // two macroblocks across, one down, YUV420, one texture
+    dreamcast::set_pvr_register(base_reg, at);
+    for (uint32_t block = 0; block < 2; ++block) {
+        uint8_t mb[384];
+        for (uint32_t k = 0; k < 64; ++k) mb[k] = uint8_t(0x10 + block), mb[64 + k] = uint8_t(0x20 + block);
+        for (uint32_t k = 0; k < 256; ++k) mb[128 + k] = uint8_t(k);  // Y: block (k / 64), row, column
+        for (uint32_t k = 0; k < 384; k += 4) {
+            uint32_t word;
+            std::memcpy(&word, mb + k, 4);
+            qilin::rt::bus_write(0x10800000u + k, word, 4);
+        }
+    }
+    uint8_t line[64], last[64];
+    dreamcast::vram64_read(at, line, sizeof line);
+    dreamcast::vram64_read(at + 15 * 64, last, sizeof last);
+    // Row 0, pixel 0: U, Y(0); pixel 1: V, Y(1). Pixel 8 is the second 8x8 Y block's first.
+    // Row 15 takes the bottom Y blocks' last rows. Pixel 16 is the second macroblock's.
+    expect(line[0] == 0x10 && line[1] == 0 && line[2] == 0x20 && line[3] == 1 && line[17] == 64 &&
+               line[32] == 0x11 && line[34] == 0x21 && last[1] == 128 + 56 && last[17] == 192 + 56,
+           "YUV converter: macroblocks to YUV422 texels in rows");
+    expect(dreamcast::pvr_register(count_reg) == 2 && (dreamcast::pvr_register(status) & (1u << 6)),
+           "YUV converter: the macroblocks counted and the end raised");
+
+    // YUV422 input (bit 16): 512 bytes a macroblock, U and V a value for each pixel pair on every line.
+    dreamcast::set_pvr_register(ctrl_reg, 1u << 16);  // one macroblock, YUV422
+    dreamcast::set_pvr_register(base_reg, at);
+    uint8_t mb[512];
+    for (uint32_t k = 0; k < 128; ++k) mb[k] = uint8_t(k), mb[128 + k] = uint8_t(0x80 + k);
+    for (uint32_t k = 0; k < 256; ++k) mb[256 + k] = uint8_t(k);
+    for (uint32_t k = 0; k < 512; k += 4) {
+        uint32_t word;
+        std::memcpy(&word, mb + k, 4);
+        qilin::rt::bus_write(0x10800000u + k, word, 4);
+    }
+    uint8_t row1[32];
+    dreamcast::vram64_read(at + 32, row1, sizeof row1);  // the second line (one macroblock: 32 bytes a line)
+    expect(row1[0] == 8 && row1[2] == 0x88 && row1[1] == 8 && row1[4] == 9 && dreamcast::pvr_register(count_reg) == 1,
+           "YUV converter: YUV422 macroblocks keep each line's own chroma");
+}
+
 void graphics_dma() {
     namespace rt = qilin::rt;
     namespace dc = dreamcast;
@@ -624,10 +691,23 @@ void decoder() {
         expect(out == 0xFFF8F8F8u, "ARGB1555 raster: one alpha bit expands all the way to full opacity");
         p.tcw = tcw(tex::kArgb4444, false);
         tex::decode(p, texel, &out);
-        expect(out == 0xF0F0F0F0u, "ARGB4444 raster: every channel is zero-extended");
+        expect(out == 0xFFF0F0F0u, "ARGB4444 raster: colours zero-extended, full alpha opaque");
         p.tcw = tcw(tex::kArgb4444, true);
         tex::decode(p, texel, &out);
         expect(out == 0xFFFFFFFFu, "ARGB4444 twiddled: every channel repeats its high bits");
+        // A row of eight (the vector path), alpha 15, 8 and 0.
+        const uint8_t row[16] = {0xFF, 0xFF, 0x00, 0x80, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+        uint32_t eight[8] = {};
+        p.width = 8;
+        p.tcw = tcw(tex::kArgb4444, false);
+        tex::decode(p, row, eight);
+        expect(eight[0] == 0xFFF0F0F0u && eight[1] >> 24 == 0x88u && eight[2] >> 24 == 0 && eight[7] == 0xFFF0F0F0u,
+               "ARGB4444 raster rows: alpha replicated as in single texels");
+        // Pixel format 7 is reserved, and read as ARGB1555.
+        p.width = p.height = 1;
+        p.tcw = tcw(7, true);
+        tex::decode(p, texel, &out);
+        expect(tex::bytes(p) == 2 && out == 0xFFFFFFFFu, "format 7: decoded as ARGB1555");
     }
     // YUV422: each pair of texels shares U and V, the hardware manual's conversion
     // (here against it in floats), over every U and V and the extremes of Y.
@@ -754,6 +834,33 @@ void decoder() {
         d.resize(tex::bytes(p));
         tex::decode_level(p, d.data(), 3, out.data());
         expect(out[0] == 0xFFFFFFFFu, "VQ: the smallest mip uses texel 3 of its indexed block");
+    }
+    // Bump maps: S (high byte) and R (low byte) kept as green and red, twiddled and raster (the vector path too).
+    {
+        tex::Params p;
+        p.tcw = tcw(tex::kBump, true);
+        std::vector<uint8_t> d(tex::bytes(p), 0);
+        expect(d.size() == 128, "bump: two bytes per texel");
+        d[4] = 0x34, d[5] = 0x12;  // twiddled index 2: (1,0)
+        std::vector<uint32_t> out(64);
+        tex::decode(p, d.data(), out.data());
+        expect(out[1] == 0xFF001234u && out[0] == 0xFF000000u, "bump twiddled: R in red, S in green");
+        p.tcw = tcw(tex::kBump, false);
+        for (uint32_t k = 0; k < 8; ++k) d[2 * k] = uint8_t(k), d[2 * k + 1] = uint8_t(0x80 + k);
+        tex::decode(p, d.data(), out.data());
+        bool row = true;
+        for (uint32_t k = 0; k < 8; ++k) row = row && out[k] == (0xFF000000u | (0x80u + k) << 8 | k);
+        expect(row, "bump raster: a row of eight");
+    }
+    // The mip-map bit of a raster texture is ignored: one level, no smaller ones before it.
+    {
+        tex::Params p;
+        p.tcw = tcw(tex::kRgb565, false) | 1u << 31;
+        expect(!tex::mipmapped(p.tcw) && tex::levels(p) == 1 && tex::bytes(p) == 128, "raster with the mip-map bit: one level");
+        p.tcw = tcw(tex::kYuv422, false) | 1u << 31;
+        expect(tex::bytes(p) == 128, "raster YUV422 with the mip-map bit: one level");
+        p.tcw = tcw(tex::kRgb565, false) | 1u << 25 | 1u << 31, p.stride = 1;
+        expect(tex::bytes(p) == 32 * 8 * 2, "strided with the mip-map bit: decoded by its stride");
     }
 }
 
@@ -1409,6 +1516,69 @@ int renderer() {
         const std::vector<uint8_t> bp = drew ? r.read_back() : std::vector<uint8_t>{};
         expect(drew && bp.size() == sp.size() && bp[size_t(20 * 64 + 12) * 4 + 1] == sp[size_t(20 * 64 + 12) * 4 + 1],
                "shadows: past 64 translucent modifier volumes the render goes on, the first ones still drawn");
+    }
+    // The same volume as an exclusion volume (its last polygon "outside", instruction 2): the
+    // shadow is everywhere but inside it, in both lists.
+    {
+        ta::Scene outside = shadow;
+        for (const ta::List list : {ta::kOpaqueModifier, ta::kTranslucentModifier})
+            outside.modifiers(list).back().isp = 2u << 29;
+        dreamcast::renderer::Source osrc = ssrc;
+        osrc.scene = &outside;
+        r.draw(osrc);
+        const std::vector<uint8_t> op = r.read_back();
+        auto near_o = [&](int x, int y, int red, int green, int blue) {
+            const uint8_t* q = &op[size_t(y * 64 + x) * 4];
+            return std::abs(q[0] - red) <= 2 && std::abs(q[1] - green) <= 2 && std::abs(q[2] - blue) <= 2;
+        };
+        expect(near_o(40, 20, 128, 0, 0) && near_o(20, 20, 255, 0, 0),
+               "shadows: an opaque exclusion volume shades outside it, not inside");
+        expect(near_o(4, 20, 0, 128, 0) && near_o(12, 20, 0, 255, 0) && near_o(12, 44, 0, 128, 0),
+               "shadows: a translucent exclusion volume shades outside it, not inside");
+    }
+    // Culling mode 1, "cull if small": a triangle under FPU_CULL_VAL is dropped, a larger one kept.
+    {
+        ta::Scene small;
+        auto tri = [&](float x0, float y0, float size) {
+            ta::Strip s{};
+            s.list = ta::kOpaque;
+            s.pcw = gouraud;
+            s.isp = 7u << 29 | 1u << 27;  // always; cull if small
+            s.tsp[0] = 2u << 22;
+            s.first = uint32_t(small.vertices.size()), s.count = 3;
+            small.vertices.push_back(vertex(x0, y0, 0.5f, 1, 1, 1));
+            small.vertices.push_back(vertex(x0 + size, y0, 0.5f, 1, 1, 1));
+            small.vertices.push_back(vertex(x0, y0 + size, 0.5f, 1, 1, 1));
+            small.strips(ta::kOpaque).push_back(s);
+        };
+        tri(2, 2, 3);    // determinant 9
+        tri(20, 2, 12);  // determinant 144
+        // Sprites (a strip A, B, D, C): culled when small as well.
+        const auto sprite = [&](float x0, float y0, float size) {
+            ta::Strip s{};
+            s.list = ta::kOpaque;
+            s.sprite = true;
+            s.isp = 7u << 29 | 1u << 27;
+            s.tsp[0] = 2u << 22;
+            s.first = uint32_t(small.vertices.size()), s.count = 4;
+            small.vertices.push_back(vertex(x0, y0, 0.5f, 1, 1, 1));
+            small.vertices.push_back(vertex(x0 + size, y0, 0.5f, 1, 1, 1));
+            small.vertices.push_back(vertex(x0, y0 + size, 0.5f, 1, 1, 1));
+            small.vertices.push_back(vertex(x0 + size, y0 + size, 0.5f, 1, 1, 1));
+            small.strips(ta::kOpaque).push_back(s);
+        };
+        sprite(40, 30, 3);  // two triangles of determinant 9
+        sprite(40, 2, 12);
+        dreamcast::renderer::Source csrc;
+        csrc.scene = &small, csrc.width = 64, csrc.height = 48, csrc.frame_buffer = 0x2A0000;
+        csrc.read = read_vram, csrc.generation = generation;
+        csrc.cull_value = 16.0f;
+        r.draw(csrc);
+        const auto cp = r.read_back();
+        expect(cp[size_t(2 * 64 + 2) * 4] == 0 && cp[size_t(3 * 64 + 21) * 4] == 255,
+               "culling: mode 1 drops a triangle smaller than FPU_CULL_VAL and keeps a larger one");
+        expect(cp[size_t(31 * 64 + 41) * 4] == 0 && cp[size_t(8 * 64 + 46) * 4] == 255 && r.stats().culled == 3,
+               "culling: mode 1 drops a sprite smaller than FPU_CULL_VAL and keeps a larger one");
     }
 
     // Pixel-scale X and Y differ once a very wide target reaches the GPU's
@@ -2078,6 +2248,8 @@ int renderer() {
 
 int main() {
     tile_accelerator_control();
+    tile_accelerator_object_list_set();
+    yuv_converter();
     graphics_dma();
     tile_accelerator_reusing_buffers();
     tile_accelerator();

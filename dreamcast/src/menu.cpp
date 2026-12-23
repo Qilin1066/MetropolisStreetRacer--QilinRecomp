@@ -407,6 +407,10 @@ void Menu::tick() {
         // with no frames between visits (no overlay up), the window would open unfocused, and a controller or the
         // keyboard can't move in an unfocused window (GitHub issue 11). So focus it at the first frame of every visit.
         focus_next_ = true;
+        // The saves' history as it is now: a save since the last visit added a copy (and may have
+        // removed the oldest, which the list still offered, to fail as "the copy is missing").
+        history_loaded_ = false;
+        restore_pending_ = save_restore_pending(folder_);
         ImGui::GetIO().ClearEventsQueue();
         ImGui::GetIO().ClearInputKeys();
         ImGui::GetIO().ClearInputMouse();
@@ -639,6 +643,9 @@ void Menu::draw_menu() {
             ImGui::EndTabItem();
         }
         if (draw_distance_ && ImGui::BeginTabItem("Graphics")) {
+            // Original shows the console's distance: a choice here would be lost when it's unticked.
+            const bool original = bool(s_.enhanced_display);
+            ImGui::BeginDisabled(original);
             char label[24];
             std::snprintf(label, sizeof label, s_.draw_distance == 1 ? "Original (1x)" : "%ux", s_.draw_distance);
             if (ImGui::BeginCombo("Draw distance", label)) {
@@ -648,7 +655,9 @@ void Menu::draw_menu() {
                 }
                 ImGui::EndCombo();
             }
-            ImGui::TextWrapped("Higher draw distances can reduce frame rate.");
+            ImGui::EndDisabled();
+            ImGui::TextWrapped(original ? "Original (on the Display page) draws the console's distance: untick it to choose."
+                                        : "Higher draw distances can reduce frame rate.");
             ImGui::EndTabItem();
         }
         if (g_extra_tab_draw && ImGui::BeginTabItem(g_extra_tab_title)) {

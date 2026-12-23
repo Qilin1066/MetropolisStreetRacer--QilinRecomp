@@ -13,6 +13,7 @@
 #                                 the launcher's updater compares, as APB's
 #                                 workflows check); otherwise git describe's
 #                                 (X.Y.Z-N-gHASH) from the game's last tag
+#   game-info.sh notes <version>  a release's notes (game.conf's release_notes)
 #   game-info.sh flag <NAME>      CI_SANITIZE or CI_TSAN (0 or 1)
 #   game-info.sh ci-checks        runs the project's own CI checks
 # GITHUB_REF and GITHUB_REF_NAME are the run's (GitHub Actions sets them).
@@ -21,7 +22,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 ref=${GITHUB_REF:-}
 ref_name=${GITHUB_REF_NAME:-}
-[ $# -ge 1 ] || { echo "usage: tools/player-kit/game-info.sh games | env <game> | version <game> | flag <name> | ci-checks" >&2; exit 2; }
+[ $# -ge 1 ] || { echo "usage: tools/player-kit/game-info.sh games | env <game> | version <game> | notes <version> | flag <name> | ci-checks" >&2; exit 2; }
 
 load() {  # <game>: its details (games.sh exits on an unknown game)
     game=$1
@@ -69,6 +70,12 @@ version)
         version=${version#"$TAG_PREFIX"}
     fi
     echo "$version"
+    ;;
+notes)
+    game=; GAMES=
+    . "$root/tools/game.conf"
+    load "${GAMES%% *}"
+    release_notes "${2:?version}"
     ;;
 flag)
     game=; GAMES=

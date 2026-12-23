@@ -227,6 +227,7 @@ void set_original_display(Settings& s, bool original) {
         s.smooth = false;
         s.look = qilin::host::Look::plain;
         s.scale = 1;
+        s.draw_distance = 1;  // the game's own camera clipping, as on the console
         s.msaa = 1;
         s.frame_rate = kFrameRateOriginal;
         s.texture_packs = false;
@@ -242,6 +243,7 @@ void set_original_display(Settings& s, bool original) {
     s.smooth = enhanced->smooth;
     s.look = enhanced->look;
     s.scale = enhanced->scale;
+    s.draw_distance = enhanced->draw_distance;
     s.msaa = enhanced->msaa;
     s.frame_rate = enhanced->frame_rate;
     s.texture_packs = enhanced->texture_packs;

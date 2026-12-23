@@ -4,6 +4,7 @@
 #include <chrono>
 
 #include "clock.hpp"
+#include "qilin/host/crash_stack.hpp"
 
 namespace dreamcast {
 
@@ -38,6 +39,7 @@ void InterruptClock::clock_changed() {
 
 void InterruptClock::run() {
     using namespace std::chrono;
+    qilin::host::keep_crash_stack();  // (a crash on this thread is reported, a used-up stack too)
     std::unique_lock held(mutex_);
     while (!stopping_) {
         const uint64_t deadline = std::min(blank_, timer_);

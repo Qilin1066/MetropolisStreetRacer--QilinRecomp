@@ -353,6 +353,18 @@ std::expected<void, std::string> transfer(const std::string& url, const std::vec
     const auto status = [&](std::string_view number) {
         return said.find("error: " + std::string(number)) != std::string::npos || said.find("ERROR " + std::string(number)) != std::string::npos;
     };
+    // The number itself, for the answers Windows words too (no such file, a server failing).
+    int answered = 0;
+    for (const std::string_view lead : {std::string_view("error: "), std::string_view("ERROR ")}) {
+        for (std::size_t at = said.find(lead); at != std::string::npos && !answered; at = said.find(lead, at + 1)) {
+            const std::size_t digits = at + lead.size();
+            if (digits + 3 > said.size() || (digits + 3 < said.size() && said[digits + 3] >= '0' && said[digits + 3] <= '9')) continue;
+            int number = 0;
+            for (std::size_t k = digits; k < digits + 3 && number >= 0; ++k)
+                number = said[k] >= '0' && said[k] <= '9' ? number * 10 + (said[k] - '0') : -1;
+            if (number >= 100) answered = number;
+        }
+    }
     if (status("403") || status("429")) {
         // GitHub's limit for addresses that ask too often; another server (Dolphin's) refusing is its own.
         const std::string_view host = std::string_view(url).substr(8, std::string_view(url).find_first_of("/:?#", 8) - 8);
@@ -360,6 +372,8 @@ std::expected<void, std::string> transfer(const std::string& url, const std::vec
             return std::unexpected(std::string("GitHub is turning away too many requests just now: try again in an hour"));
         return std::unexpected(std::string("the server turned the request away (") + (status("403") ? "403" : "429") + "): try again later");
     }
+    if (answered == 404) return std::unexpected(std::string("the server has no such page or file (404)"));
+    if (answered >= 500 && answered < 600) return std::unexpected("the server is having trouble (" + std::to_string(answered) + "): try again later");
     std::string lower_said = said;
     for (char& ch : lower_said)
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');

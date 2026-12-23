@@ -118,6 +118,17 @@ int main() {
     for (const auto& edge : hud::place(zero_edges, zero_preview, 640, 480, 2))
         check(edge.frame, "full-width preview borders are placed as frame edges");
 
+    ta::Scene mixed_edges;
+    quad(mixed_edges, 0, 15.5f, 640, 1, 0.9f, false);
+    quad(mixed_edges, 0, 463.5f, 640, 1, 0.9f, false);
+    quad(mixed_edges, -0.5f, 16, 1, 448, 0.9f, false);
+    quad(mixed_edges, 639.5f, 16, 1, 448, 0.7f, false);
+    check(!hud::adjustment_frame_bounds(mixed_edges, {0, 0, 639, 479}, 50, full.minimum_depth),
+          "with a zero horizontal inset, an edge behind the preview cannot complete its frame");
+    quad(mixed_edges, 639.5f, 16, 1, 448, 0.9f, false);
+    check(hud::adjustment_frame_bounds(mixed_edges, {0, 0, 639, 479}, 50, full.minimum_depth) == hud::Rect{0, 16, 640, 448},
+          "with all four preview edges present, a zero horizontal inset and nonzero vertical inset are valid");
+
     const auto p = hud::place(scene, full, 640, 480, 2);
     check(p[0] == p[1] && p[0].player == 0, "gauge and needle move as one group");
     for (unsigned k : {2u, 4u, 5u}) check(p[k].player == -1, "menu controls, fades and world stay unchanged");
@@ -242,6 +253,12 @@ int main() {
         const auto joined = hud::place(cab, views, 640, 480, wide);
         check(joined.size() == 3 && near(joined[0].x, joined[2].x), "without a centred rectangle the mirror joins both panels into one group");
         views.centred[0] = {160, 0, 320, 96};
+        views.views[0] = views.centred[0];
+        const uint8_t mirror_clip[]{5, 0, 14, 2};
+        const uint8_t full_clip[]{0, 0, 19, 14};
+        check(hud::in_view(views, 2u << 16, mirror_clip), "an inside clip exactly masks the tiled mirror");
+        check(!hud::in_view(views, 3u << 16, mirror_clip) && !hud::in_view(views, 2u << 16, full_clip),
+              "world strips and strips outside the mirror keep their original transform");
         const auto apart = hud::place(cab, views, 640, 480, wide);
         const float reach = (wide - 1.0f) * 320.0f;
         check(apart.size() == 3 && near(apart[0].x, -reach) && near(apart[2].x, reach) && apart[1].player < 0,

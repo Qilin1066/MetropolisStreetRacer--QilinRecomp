@@ -25,7 +25,7 @@ layout(set = 0, binding = 0) uniform sampler2D tex;
 // the first corner's fourth word the triangle's user tile clip.
 struct Volume {
     vec4 box;     // x0, y0, x1, y1
-    uvec4 range;  // first triangle, count
+    uvec4 range;  // first triangle, count (bit 31: an exclusion volume), tree root/end (vec4 offsets)
 };
 layout(std430, set = 1, binding = 0) readonly buffer Volumes {
     uint count;
@@ -44,38 +44,59 @@ layout(std430, set = 1, binding = 0) readonly buffer Volumes {
     float unused3[3];
     uint fog_table[128];
     Volume volume[64];
+    // Each triangle: conservative xy bounds, then the original three corners.
     vec4 corner[];
 } volumes;
 
 // Inside a volume: an odd number of its faces in front of the pixel at its
 // own depth (z = 1/w, larger is nearer), as the hardware tests each pixel of
-// a translucent polygon against the translucent modifier volumes.
+// a translucent polygon against the translucent modifier volumes. An
+// exclusion volume's area is what lies outside it.
 bool in_volume(vec2 p, float depth) {
     for (uint v = 0u; v < volumes.count; ++v) {
         const vec4 b = volumes.volume[v].box;
-        if (p.x < b.x || p.y < b.y || p.x > b.z || p.y > b.w) continue;
-        bool inside = false;
-        const uint first = volumes.volume[v].range.x, n = volumes.volume[v].range.y;
-        for (uint t = first; t < first + n; ++t) {
-            // The triangle's user tile clip (renderer.cpp): it counts only inside (2) or outside (3) it.
-            const uint clip = floatBitsToUint(volumes.corner[3u * t].w);
-            if ((clip >> 20) >= 2u) {
-                const vec2 lo = vec2(float(clip >> 14 & 63u), float(clip >> 10 & 15u)) * 32.0;
-                const vec2 hi = vec2(float((clip >> 4 & 63u) + 1u), float((clip & 15u) + 1u)) * 32.0;
-                const bool in_clip = p.x >= lo.x && p.y >= lo.y && p.x < hi.x && p.y < hi.y;
-                if (in_clip != ((clip >> 20) == 2u)) continue;
-            }
-            const vec3 a = volumes.corner[3u * t].xyz, b1 = volumes.corner[3u * t + 1u].xyz, c = volumes.corner[3u * t + 2u].xyz;
-            const float area = (b1.x - a.x) * (c.y - a.y) - (b1.y - a.y) * (c.x - a.x);
-            if (area == 0.0) continue;
-            const float w0 = ((b1.x - p.x) * (c.y - p.y) - (b1.y - p.y) * (c.x - p.x)) / area;
-            const float w1 = ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) / area;
-            const float w2 = 1.0 - w0 - w1;
-            if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0) continue;
-            const float z = (w0 * a.z + w1 * b1.z + w2 * c.z) * volumes.depth_scale;
-            if (z > depth) inside = !inside;
+        const bool exclusion = (volumes.volume[v].range.y & 0x80000000u) != 0u;
+        if (p.x < b.x || p.y < b.y || p.x > b.z || p.y > b.w) {
+            if (exclusion) return true;
+            continue;
         }
-        if (inside) return true;
+        bool inside = false;
+        uint node = volumes.volume[v].range.z;
+        const uint end = volumes.volume[v].range.w;
+        while (node < end) {
+            const vec4 box = volumes.corner[node];
+            const uvec4 branch = floatBitsToUint(volumes.corner[node + 1u]);
+            if (p.x < box.x || p.y < box.y || p.x > box.z || p.y > box.w) {
+                node = branch.x;
+                continue;
+            }
+            node = branch.z == 0u ? node + 2u : branch.x;
+            const uint first = branch.y, n = branch.z;
+            for (uint t = first; t < first + n; ++t) {
+                // Most faces in a volume do not cover this pixel. Reject them
+                // before loading three corners and evaluating barycentrics.
+                const vec4 bounds = volumes.corner[4u * t];
+                if (p.x < bounds.x || p.y < bounds.y || p.x > bounds.z || p.y > bounds.w) continue;
+                // The triangle's user tile clip (renderer.cpp): it counts only inside (2) or outside (3) it.
+                const uint clip = floatBitsToUint(volumes.corner[4u * t + 1u].w);
+                if ((clip >> 20) >= 2u) {
+                    const vec2 lo = vec2(float(clip >> 14 & 63u), float(clip >> 10 & 15u)) * 32.0;
+                    const vec2 hi = vec2(float((clip >> 4 & 63u) + 1u), float((clip & 15u) + 1u)) * 32.0;
+                    const bool in_clip = p.x >= lo.x && p.y >= lo.y && p.x < hi.x && p.y < hi.y;
+                    if (in_clip != ((clip >> 20) == 2u)) continue;
+                }
+                const vec3 a = volumes.corner[4u * t + 1u].xyz, b1 = volumes.corner[4u * t + 2u].xyz, c = volumes.corner[4u * t + 3u].xyz;
+                const float area = (b1.x - a.x) * (c.y - a.y) - (b1.y - a.y) * (c.x - a.x);
+                if (area == 0.0) continue;
+                const float w0 = ((b1.x - p.x) * (c.y - p.y) - (b1.y - p.y) * (c.x - p.x)) / area;
+                const float w1 = ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) / area;
+                const float w2 = 1.0 - w0 - w1;
+                if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0) continue;
+                const float z = (w0 * a.z + w1 * b1.z + w2 * c.z) * volumes.depth_scale;
+                if (z > depth) inside = !inside;
+            }
+        }
+        if (inside != exclusion) return true;
     }
     return false;
 }
@@ -126,7 +147,7 @@ layout(push_constant) uniform Push {
     uint flags;       // bit 0 textured, 1 offset colour, 2 use alpha, 3 ignore the texture's alpha, 4-5 the shading instruction,
                       // 6 darken inside a translucent modifier volume, 7 table fog, 8 and 9 drawn only outside or inside
                       // the translucent modifier volumes, 10-11 the user tile clip (2 inside, 3 outside), 12 vertex fog,
-                      // 13 the fog table's second mode, 14 the colour clamp
+                      // 13 the fog table's second mode, 14 the colour clamp, 15 a bump map
     float alpha_ref;  // punch-through: texels below it are dropped
     uint sort_word;   // SORTED: blend factors (31-26), draw order (17-0); coverage is added in bits 25-18
     float shift;      // the draw's x on screen: x times screen.w plus this (pvr.vert)
@@ -153,6 +174,18 @@ void main() {
     vec4 c = base;
     if ((push.flags & 1u) != 0u) {
         vec4 t = texture(tex, v_uv);
+        if ((push.flags & 0x8000u) != 0u) {
+            // A bump map: the texel's S (green, the elevation, 0 to a right
+            // angle) and R (red, the rotation, a whole turn) lit by the offset
+            // colour's K1 (alpha), K2 (red), K3 (green) and Q (blue, the
+            // light's rotation): K1 + K2 sin S + K3 cos S cos(R - Q), an
+            // intensity in the alpha, the colour white.
+            const float s_angle = t.g * (255.0 / 256.0) * 1.5707963;
+            const float r_angle = t.r * (255.0 / 256.0) * 6.2831853;
+            const float q_angle = v_offset.b * (255.0 / 256.0) * 6.2831853;
+            const float i = v_offset.a + v_offset.r * sin(s_angle) + v_offset.g * cos(s_angle) * cos(r_angle - q_angle);
+            t = vec4(1.0, 1.0, 1.0, clamp(i, 0.0, 1.0));
+        }
         if ((push.flags & 8u) != 0u) t.a = 1.0;
         switch ((push.flags >> 4) & 3u) {
         case 0u: c = t; break;                                              // decal
@@ -160,7 +193,7 @@ void main() {
         case 2u: c = vec4(mix(base.rgb, t.rgb, t.a), base.a); break;        // decal alpha
         default: c = base * t; break;                                       // modulate alpha
         }
-        if ((push.flags & 2u) != 0u) c.rgb += v_offset.rgb;
+        if ((push.flags & 0x8002u) == 2u) c.rgb += v_offset.rgb;  // (a bump map's offset colour is its light)
     }
     c = clamp(c, 0.0, 1.0);
     if ((push.flags & 64u) != 0u && in_volume(world, gl_FragCoord.z)) c.rgb *= volumes.shade;

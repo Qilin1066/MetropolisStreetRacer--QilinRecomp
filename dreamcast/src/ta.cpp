@@ -130,6 +130,9 @@ void Decoder::parameter(const uint32_t* w) {
     case kUserTileClip:  // words 4-7: x min, y min, x max, y max (6 bits for x, 4 for y)
         clip[0] = uint8_t(w[4] & 0x3Fu), clip[1] = uint8_t(w[5] & 0x0Fu), clip[2] = uint8_t(w[6] & 0x3Fu), clip[3] = uint8_t(w[7] & 0x0Fu);
         return;
+    case kObjectListSet:  // links objects into the tiles' lists the hardware builds: the port builds none, so nothing
+        open_strip = false;
+        return;
     case kPolygon:
     case kSprite: global(w); return;
     case kVertex: vertex(w); return;
@@ -284,12 +287,25 @@ void Decoder::end_list(uint32_t word) {
 uint8_t g_word_block[32];
 unsigned g_word_bytes = 0;
 
+// The second half of each input window is the YUV converter's (pvr.cpp).
 void block_write(uint32_t a, const uint8_t* data, unsigned n) {
-    if ((a & 0x00800000u) || n % 32 || g_word_bytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
+    if (a & 0x00800000u) {
+        if (n % 4) throw rt::Stop{rt::Stop::Unsupported, 0, a};
+        yuv_input(data, n);
+        return;
+    }
+    if (n % 32 || g_word_bytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     g.take(data, n);
 }
 void word_write(uint32_t a, uint32_t v, unsigned n) {
-    if ((a & 0x00800000u) || n != 4 || (a & 31u) != g_word_bytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
+    if (a & 0x00800000u) {
+        if (n != 4) throw rt::Stop{rt::Stop::Unsupported, 0, a};
+        uint8_t bytes[4];
+        std::memcpy(bytes, &v, 4);
+        yuv_input(bytes, 4);
+        return;
+    }
+    if (n != 4 || (a & 31u) != g_word_bytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     std::memcpy(g_word_block + g_word_bytes, &v, 4);
     if ((g_word_bytes += 4) == 32) g_word_bytes = 0, g.take(g_word_block, 32);
 }

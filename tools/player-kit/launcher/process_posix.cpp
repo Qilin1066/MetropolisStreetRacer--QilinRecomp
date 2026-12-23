@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -102,8 +103,18 @@ std::expected<Process, std::string> Process::start(const Command& command) {
             const int e = errno;
             return std::unexpected("can't start " + command.exe.filename().string() + ": " + std::strerror(e));
         }
+        // A working folder the child couldn't enter (its chdir fails after the logs are opened).
+        if (!command.cwd.empty()) {
+            struct stat folder{};
+            int e = 0;
+            if (stat(command.cwd.c_str(), &folder) != 0) e = errno;
+            else if (!S_ISDIR(folder.st_mode)) e = ENOTDIR;
+            else if (access(command.cwd.c_str(), X_OK) != 0) e = errno;
+            if (e) return std::unexpected("can't start " + command.exe.filename().string() + ": " + std::strerror(e));
+        }
     }
-    const int flags = O_WRONLY | O_CREAT | O_CLOEXEC | (command.append ? O_APPEND : O_TRUNC);
+    // Both logs opened before either is emptied: one that can't be opened leaves the other as it was.
+    const int flags = O_WRONLY | O_CREAT | O_CLOEXEC | (command.append ? O_APPEND : 0);
     // Standard input is /dev/null, never the launcher's own (as on Windows).
     const int in = open("/dev/null", O_RDONLY | O_CLOEXEC);
     if (in < 0) return std::unexpected(std::string("can't open /dev/null: ") + std::strerror(errno));
@@ -121,6 +132,18 @@ std::expected<Process, std::string> Process::start(const Command& command) {
             close(out);
             close(in);
             return std::unexpected("can't write " + command.err.string() + ": " + std::strerror(e));
+        }
+    }
+    if (!command.append) {
+        for (const int fd : {out, err}) {
+            if (command.out.empty() && fd == out) continue;  // /dev/null
+            if (ftruncate(fd, 0) != 0) {
+                const int e = errno;
+                close(in);
+                close(out);
+                if (err != out) close(err);
+                return std::unexpected(std::string("can't empty a log: ") + std::strerror(e));
+            }
         }
     }
     const std::string cwd = command.cwd.string();

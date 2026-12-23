@@ -22,6 +22,9 @@ constexpr uint32_t rgba(uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return
 
 // Twiddled colours replicate the top bits. Raster colours leave the low
 // bits zero so repeated render-to-texture passes do not accumulate dither.
+// Alpha always replicates: a raster ARGB4444 texel at full alpha (15) is
+// opaque (255), not 240 (seen through at 6%, and dropped by the
+// punch-through test at PT_ALPHA_REF's reset value, 255).
 template <unsigned Bits, bool Replicate>
 constexpr uint32_t expand(uint32_t value) {
     return value << (8 - Bits) | (Replicate ? value >> (2 * Bits - 8) : 0);
@@ -39,23 +42,31 @@ constexpr uint32_t rgb565(uint32_t t) {
 template <bool Replicate = true>
 constexpr uint32_t argb4444(uint32_t t) {
     return rgba(expand<4, Replicate>((t >> 8) & 15u), expand<4, Replicate>((t >> 4) & 15u),
-                expand<4, Replicate>(t & 15u), expand<4, Replicate>(t >> 12));
+                expand<4, Replicate>(t & 15u), expand<4, true>(t >> 12));
 }
 constexpr uint32_t argb8888(uint32_t t) { return rgba((t >> 16) & 255u, (t >> 8) & 255u, t & 255u, t >> 24); }
 
+// A bump map's texel: S (the elevation angle, high byte) and R (the rotation,
+// low byte), kept as they are for pvr.frag to light (R in red, S in green).
+constexpr uint32_t bump(uint32_t t) { return rgba(t & 255u, (t >> 8) & 255u, 0u, 255u); }
+
 template <uint32_t Format, bool Replicate = true>
 constexpr uint32_t texel16(uint32_t t) {
-    if constexpr (Format == kArgb1555) return argb1555<Replicate>(t);
+    if constexpr (Format == kBump) return bump(t);
+    else if constexpr (Format == kArgb1555) return argb1555<Replicate>(t);
     else if constexpr (Format == kRgb565) return rgb565<Replicate>(t);
     else return argb4444<Replicate>(t);
 }
 
 // Choose the format outside the pixel loop for both scalar and SIMD decoding.
+// Pixel format 7 is reserved, and the hardware reads it as ARGB1555.
 template <class F>
 void with_texel16(uint32_t fmt, F&& f) {
     switch (fmt) {
-    case kArgb1555: return f.template operator()<kArgb1555>();
+    case kArgb1555:
+    case kReserved1555: return f.template operator()<kArgb1555>();
     case kRgb565: return f.template operator()<kRgb565>();
+    case kBump: return f.template operator()<kBump>();
     default: return f.template operator()<kArgb4444>();
     }
 }
@@ -199,11 +210,16 @@ void decode8(__m128i packed, uint32_t* first, uint32_t* second) {
     constexpr int shift_g = Format == kArgb4444 ? 4 : 5;
     const auto field = [&](int mask, __m128i v) { return _mm_and_si128(v, _mm_set1_epi16(static_cast<short>(mask))); };
     __m128i r, g, b, a;
-    if constexpr (Format == kArgb4444) {
+    if constexpr (Format == kBump) {
+        r = field(255, packed);
+        g = _mm_srli_epi16(packed, 8);
+        b = _mm_setzero_si128();
+        a = _mm_set1_epi16(255);
+    } else if constexpr (Format == kArgb4444) {
         r = expand<4, Replicate>(field(15, _mm_srli_epi16(packed, shift_r)));
         g = expand<4, Replicate>(field(15, _mm_srli_epi16(packed, shift_g)));
         b = expand<4, Replicate>(field(15, packed));
-        a = expand<4, Replicate>(_mm_srli_epi16(packed, 12));
+        a = expand<4, true>(_mm_srli_epi16(packed, 12));
     } else {
         r = expand<5, Replicate>(field(31, _mm_srli_epi16(packed, shift_r)));
         b = expand<5, Replicate>(field(31, packed));
@@ -267,16 +283,14 @@ void decode_twiddled16(uint32_t w, uint32_t h, const uint8_t* src, uint32_t* out
 
 uint32_t bytes(const Params& p) {
     const uint32_t fmt = format(p.tcw);
-    if (fmt == kBump || fmt == 7u) unsupported(p);
     if (vq(p.tcw)) {
         if (paletted(p.tcw) || fmt == kYuv422 || !twiddled(p.tcw)) unsupported(p);
         return level_offset(p, p.width) + p.width * p.height / 4;
     }
     if (stride_select(p.tcw)) {
-        if (mipmapped(p.tcw) || p.stride == 0) unsupported(p);
+        if (p.stride == 0) unsupported(p);
         return p.stride * 32u * p.height * 2u;
     }
-    if (fmt == kYuv422 && mipmapped(p.tcw) && !twiddled(p.tcw)) unsupported(p);
     const uint32_t texels = p.width * p.height;
     return level_offset(p, p.width) + (fmt == kPalette8 ? texels : fmt == kPalette4 ? texels / 2 : texels * 2);
 }
@@ -361,7 +375,7 @@ void decode_level(const Params& p, const uint8_t* data, uint32_t level, uint32_t
                     yuv_pair(rd16(d, cols[x] + rows[y]), rd16(d, cols[x + 1] + rows[y]), out + y * w + x);
             return;
         }
-        if ((w & 1u) || mipmapped(p.tcw)) unsupported(p);
+        if (w & 1u) unsupported(p);
         for (uint32_t y = 0; y < h; ++y)
             for (uint32_t x = 0; x < w; x += 2) {
                 uint32_t pair[2] = {rgba(0, 0, 0, 255), rgba(0, 0, 0, 255)};

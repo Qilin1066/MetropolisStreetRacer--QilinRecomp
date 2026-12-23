@@ -6,14 +6,16 @@
 // The formats are the hardware's: 16-bit texels (ARGB1555, RGB565, ARGB4444,
 // YUV422), 4- and 8-bit palette indices, in raster or twiddled (Morton) order,
 // vector quantised (a 256-entry codebook of 2x2 blocks), with or without
-// mip-maps (every level the texture stores). Anything else stops.
+// mip-maps (every level the texture stores), and bump maps (their S and R
+// angles kept for the shader to light). Anything else stops.
 #pragma once
 
 #include <cstdint>
 
 namespace dreamcast::texture {
 
-enum Format : uint32_t { kArgb1555 = 0, kRgb565 = 1, kArgb4444 = 2, kYuv422 = 3, kBump = 4, kPalette4 = 5, kPalette8 = 6 };
+// 7 is reserved: the texture hardware reads it as ARGB1555.
+enum Format : uint32_t { kArgb1555 = 0, kRgb565 = 1, kArgb4444 = 2, kYuv422 = 3, kBump = 4, kPalette4 = 5, kPalette8 = 6, kReserved1555 = 7 };
 
 struct Params {
     uint32_t tcw = 0;             // the texture control word
@@ -25,10 +27,12 @@ struct Params {
 
 constexpr uint32_t format(uint32_t tcw) { return (tcw >> 27) & 7u; }
 constexpr bool paletted(uint32_t tcw) { return format(tcw) == kPalette4 || format(tcw) == kPalette8; }
-constexpr bool mipmapped(uint32_t tcw) { return tcw >> 31; }
 constexpr bool vq(uint32_t tcw) { return (tcw >> 30) & 1u; }
 // Paletted textures are always twiddled (the bit is part of their palette selector).
 constexpr bool twiddled(uint32_t tcw) { return paletted(tcw) || !((tcw >> 26) & 1u); }
+// The mip-map bit counts only for a twiddled texture: a raster (scan-order)
+// one has a single level, whatever the bit says (strided ones included).
+constexpr bool mipmapped(uint32_t tcw) { return (tcw >> 31) && twiddled(tcw); }
 constexpr bool stride_select(uint32_t tcw) { return !paletted(tcw) && ((tcw >> 25) & 1u) && ((tcw >> 26) & 1u); }
 // The TCW has 21 address bits, but the Dreamcast has 8 MiB of VRAM in
 // the 64-bit view. The top address bit mirrors the same physical memory.

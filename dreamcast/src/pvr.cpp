@@ -119,6 +119,55 @@ void start_render() {
     raise_event(0), raise_event(1), raise_event(2);
 }
 
+// The YUV converter: macroblocks of 16x16 pixels become YUV422 texels (U Y,
+// then V Y, a pair) at TA_YUV_TEX_BASE in video memory's 64-bit view: one
+// raster texture of TA_YUV_TEX_CTRL's size (bits 5-0 and 13-8: macroblocks
+// across and down, less one), the macroblocks in rows, or with bit 24 a
+// texture of 16x16 for each. A macroblock in YUV420 (bit 16 clear) is 384
+// bytes: U and V at 8x8 each (a value for each 2x2 pixels), then the four
+// 8x8 blocks of Y, left to right and top to bottom; in YUV422 (bit 16 set)
+// 512: U and V at 8x16 each (a value for each pair of pixels on every line),
+// then the same four blocks of Y. Writing the base or the control word
+// starts again; TA_YUV_TEX_CNT counts the macroblocks done, and the last one
+// raises normal event 6.
+constexpr uint32_t kYuvBase = 0x005F8148u, kYuvCtrl = 0x005F814Cu, kYuvCount = 0x005F8150u;
+constexpr uint32_t kYuv420Block = 384, kYuv422Block = 512;
+struct YuvConverter {
+    uint8_t block[kYuv422Block];
+    uint32_t have = 0, done = 0;
+} g_yuv;
+bool yuv422_input() { return (reg(kYuvCtrl) & 0x00010000u) != 0; }
+uint32_t yuv_block_bytes() { return yuv422_input() ? kYuv422Block : kYuv420Block; }
+void yuv_reset() {
+    g_yuv.have = 0, g_yuv.done = 0;
+    reg(kYuvCount) = 0;
+}
+void yuv_macroblock() {
+    const uint32_t ctrl = reg(kYuvCtrl);
+    const bool full_chroma = yuv422_input();
+    const uint32_t across = (ctrl & 0x3Fu) + 1u, down = ((ctrl >> 8) & 0x3Fu) + 1u;
+    const bool separate = (ctrl & 0x01000000u) != 0;
+    const uint32_t n = g_yuv.done, mx = n % across, my = n / across;
+    const uint32_t base = reg(kYuvBase) & 0x00FFFFF8u;
+    const uint32_t pitch = separate ? 32u : across * 32u;  // bytes a line
+    const uint32_t first = separate ? base + n * 512u : base + my * 16u * pitch + mx * 32u;
+    const uint32_t chroma = full_chroma ? 128u : 64u;
+    const uint8_t *u = g_yuv.block, *v = g_yuv.block + chroma, *y = g_yuv.block + 2 * chroma;
+    for (uint32_t row = 0; row < 16; ++row) {
+        uint8_t line[32];
+        for (uint32_t col = 0; col < 16; col += 2) {
+            const uint32_t c = (full_chroma ? row : row / 2) * 8 + col / 2;
+            const uint32_t at = ((row / 8) * 2 + col / 8) * 64 + (row % 8) * 8 + col % 8;
+            line[2 * col] = u[c], line[2 * col + 1] = y[at];
+            line[2 * col + 2] = v[c], line[2 * col + 3] = y[at + 1];
+        }
+        texture_dma(0x04000000u, first + row * pitch, line, sizeof line);
+    }
+    g_yuv.done = n + 1 == across * down ? 0 : n + 1;
+    reg(kYuvCount) = n + 1;
+    if (n + 1 == across * down) raise_event(6);
+}
+
 // Channel 2's DMA, from RAM to the graphics chip: C2DSTAT (0x005F6800) is
 // where to, C2DLEN (0x005F6804) how many bytes, and writing 1 to C2DST
 // (0x005F6808) starts it, with the SH-4's channel 2 programmed for 32-byte
@@ -140,8 +189,7 @@ void dma_to_chip() {
         throw rt::Stop{rt::Stop::Unsupported, 0, ch.sar};
     // Parameter FIFOs repeat at 0x10000000 and 0x12000000. The second half
     // of each FIFO window addresses the separate YUV converter.
-    const bool to_texture = (to & 0x01000000u) != 0;
-    if (!to_texture && (to & 0x00800000u)) throw rt::Stop{rt::Stop::Unsupported, 0, to};
+    const bool to_texture = (to & 0x01000000u) != 0, to_yuv = !to_texture && (to & 0x00800000u);
     const uint32_t view = texture_view(to);
     for (uint32_t done = 0; done < bytes;) {
         const uint32_t address = 0xA0000000u | (ch.source_at(done) & 0x1FFFFFFFu);
@@ -159,6 +207,7 @@ void dma_to_chip() {
             run = sizeof burst;
         }
         if (to_texture) texture_dma(view, to + done, from, run);
+        else if (to_yuv) yuv_input(from, run);
         else ta::feed(from, run);
         done += run;
     }
@@ -323,6 +372,11 @@ void write(uint32_t a, uint32_t v, unsigned n) {
         reg(a) = v;
         start_render();
         return;
+    case kYuvBase: case kYuvCtrl:
+        reg(a) = a == kYuvBase ? v & 0x00FFFFF8u : v & 0x01013F3Fu;
+        yuv_reset();
+        return;
+    case kYuvCount: return;  // read-only
     case kStatusExternal: return;  // read-only, each device clears its own line
     case kStatusNormal:
     case kStatusError: reg(a) &= ~v; return;
@@ -446,6 +500,17 @@ uint64_t vram64_generation(uint32_t offset, uint32_t n) {
 uint32_t pvr_register(uint32_t a) { return read(a & 0x1FFFFFFFu, 4); }
 const uint32_t* pvr_palette() { return &reg(0x005F9000u); }
 void set_pvr_register(uint32_t a, uint32_t v) { write(a & 0x1FFFFFFFu, v, 4); }
+void yuv_input(const uint8_t* data, unsigned n) {
+    while (n) {
+        const uint32_t take = std::min(n, yuv_block_bytes() - g_yuv.have);
+        std::memcpy(g_yuv.block + g_yuv.have, data, take);
+        g_yuv.have += take, data += take, n -= take;
+        if (g_yuv.have >= yuv_block_bytes()) {
+            g_yuv.have = 0;
+            yuv_macroblock();
+        }
+    }
+}
 void raise_event(unsigned bit) {
     reg(kStatusNormal) |= 1u << bit;  // the guest thread's alone
     interrupt_pending();

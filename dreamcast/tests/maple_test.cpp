@@ -149,8 +149,9 @@ int main() {
     passed &= expect(local && (date & 0xFFFFu) == uint32_t(local->tm_year + 1900) &&
                          ((date >> 16) & 0xFFu) >= 1 && ((date >> 16) & 0xFFu) <= 12 &&
                          (date >> 24) >= 1 && (date >> 24) <= 31 && (time & 0xFFu) < 24 &&
-                         ((time >> 8) & 0xFFu) < 60 && ((time >> 16) & 0xFFu) <= 60 && (time >> 24) == 0,
-                     "VMU clock uses binary date and time fields");
+                         ((time >> 8) & 0xFFu) < 60 && ((time >> 16) & 0xFFu) <= 60 &&
+                         (time >> 24) == uint32_t((local->tm_wday + 6) % 7),
+                     "VMU clock uses binary date and time fields, then the day of the week from Monday");
     const uint32_t invalid_clock[] = {clock, 1};
     passed &= expect(send(0x01u, 11, invalid_clock) == 0x000100FCu, "VMU clock rejects an invalid block by requesting a retry");
 

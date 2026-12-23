@@ -30,6 +30,28 @@ std::atomic<uint64_t> g_blank_ns{16'666'667};
 uint64_t g_period = 16'666'667;
 uint64_t g_next_blank = g_period;
 std::optional<InterruptClock> g_clock;
+unsigned g_graphics_depth = 0;  // guest execution is serial, including native guest-thread handoffs
+
+struct GraphicsPass {
+    GraphicsPass() { ++g_graphics_depth; }
+    ~GraphicsPass() {
+        --g_graphics_depth;
+        if (g_graphics_depth) return;
+        // Host work in the handler can consume multiple refresh intervals.
+        // Coalesce those missed blanks into the one just serviced and re-arm
+        // at the next future refresh. Immediately requesting another overdue
+        // blank can starve a short loop in the interrupted game function too.
+        const auto now = guest_ns();
+        const auto period = g_blank_ns.load(std::memory_order_relaxed);
+        if (period != g_period) {
+            g_period = period;
+            g_next_blank = now + period;
+        } else if (now >= g_next_blank) {
+            g_next_blank = now + period - (now - g_next_blank) % period;
+        }
+        g_clock->schedule(InterruptClock::Source::blank, g_next_blank);
+    }
+};
 
 // The level-6 interrupt: the graphics chip's and the system bus's events
 // enabled in IML6 (normal 0x005F6930, external 0x005F6934, errors
@@ -75,7 +97,11 @@ bool level4(rt::Context& c) {
 }
 
 void service(rt::Context& c) {
-    raise_blanks();
+    // Native rendering/presentation can take longer than a refresh. A poll
+    // inside the guest handler must not introduce another blank and keep the
+    // outer handler draining new renders while the world's update is starved.
+    // Existing events and their priorities/masks are still handled below.
+    if (!g_graphics_depth) raise_blanks();
     if (c.sr & rt::kSrBl) {
         rt::g_irq_waiting = true;
         return;
@@ -86,6 +112,7 @@ void service(rt::Context& c) {
             rt::g_irq_waiting = true;
             break;
         }
+        GraphicsPass pass;
         game::graphics_interrupt(c);
     }
     // Level 6 first, as the console's priorities have it; then level 4; then the timers.

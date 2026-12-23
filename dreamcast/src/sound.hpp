@@ -3,7 +3,7 @@
 //
 // The channels play from the registers the driver stand-in writes
 // (aica.cpp): the start address, the loop's start and end, the format
-// (16- and 8-bit PCM, 4-bit ADPCM), loop on or off, octave and FNS, the
+// (16- and 8-bit PCM, 4-bit ADPCM and its long-stream form), loop on or off, octave and FNS, the
 // direct send level and pan, the total level; a channel starts and stops
 // when KYONEX is written, each by its own KYONB, as on the chip. CD audio
 // is the drive's: frame addresses advance 75 a second while it plays, and

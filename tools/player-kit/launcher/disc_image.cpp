@@ -9,6 +9,7 @@
 #include <chrono>
 #include <charconv>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <map>
 #include <system_error>
@@ -289,6 +290,7 @@ std::vector<fs::path> disc_places(const Kit& kit, const fs::path& image) {
 // The first of `places` with room for `need` bytes, made; or why there is none.
 std::expected<fs::path, std::string> place_with_room(const std::vector<fs::path>& places, std::uint64_t need, const std::string& what) {
     std::string blocked;
+    std::vector<fs::path> short_of_room;
     for (const fs::path& place : places) {
         std::error_code ec;
         fs::path probe = place;
@@ -299,15 +301,21 @@ std::expected<fs::path, std::string> place_with_room(const std::vector<fs::path>
             blocked = "Can't use the folder " + show(place) + (ec ? ": " + ec.message() : ": it isn't a directory") + ".";
             continue;
         }
-        if (free_space(long_path(probe)) < need) continue;
+        if (free_space(long_path(probe)) < need) {
+            short_of_room.push_back(place);
+            continue;
+        }
         fs::create_directories(long_path(place), ec);
         if (!ec) return place;
         blocked = "Can't make the folder " + show(place) + ": " + ec.message() + ".";
     }
-    if (!blocked.empty()) return std::unexpected(blocked);
+    if (short_of_room.empty() && !blocked.empty()) return std::unexpected(blocked);
+    // A place that only lacked room is the one the player can mend: said too, not hidden behind another's error.
     std::string where;
-    for (const fs::path& place : places) where += (where.empty() ? "" : " or ") + show(place.root_name().empty() ? place : place.root_name());
-    return std::unexpected(what + " needs about " + gigabytes(need) + " free on " + where + ". Make room and choose it again.");
+    for (const fs::path& place : short_of_room)
+        where += (where.empty() ? "" : " or ") + show(place.root_name().empty() ? place : place.root_name());
+    return std::unexpected((blocked.empty() ? std::string() : blocked + " ") + what + " needs about " + gigabytes(need) + " free on " + where +
+                           ". Make room and choose it again.");
 }
 
 bool nonempty_folder(const fs::path& path) {
@@ -763,6 +771,103 @@ std::string image_words(const Kit& kit) {
     return extensions.empty() ? "a file" : "a " + list_extensions(extensions) + " file";
 }
 
+fs::path split_image_whole(const fs::path& path) {
+    if (path.extension() != ".001" || !path.has_stem()) return {};
+    return path.parent_path() / path.stem();
+}
+
+bool is_split_image(const Kit& kit, const fs::path& path) {
+    if (kit.input == InputKind::Folder) return false;
+    const fs::path whole = split_image_whole(path);
+    if (whole.empty() || !whole.has_extension() || !is_file(path)) return false;
+    return (!kit.input_extensions.empty() && input_name_ok(kit, whole)) || has_extension(kit.disc_images, whole);
+}
+
+namespace {
+
+constexpr unsigned kMaxSplitParts = 999;
+
+// The parts .001, .002 ... of `whole` (the first as chosen), joined into
+// discs/joined-<key>/<whole's name> in the first of the disc places with room;
+// a join of the same parts (paths, sizes, times) already there is reused.
+std::expected<fs::path, std::string> join_split_image(const Kit& kit, const fs::path& first, const fs::path& whole,
+                                                      const std::atomic<bool>* cancel) {
+    std::vector<ImageInfo> parts;
+    std::uint64_t total = 0;
+    std::string from = "qilin-join\n";
+    const auto part_path = [&](unsigned n) {
+        char suffix[8];
+        std::snprintf(suffix, sizeof suffix, ".%03u", n);
+        fs::path part = whole;
+        part += suffix;
+        return part;
+    };
+    for (unsigned n = 1; n <= kMaxSplitParts; ++n) {
+        const fs::path part = n == 1 ? first : part_path(n);
+        if (n > 1 && !is_file(part)) {
+            // A gap (.003 there, .002 not) is a set missing a part, not a shorter one.
+            if (n < kMaxSplitParts && is_file(part_path(n + 1)))
+                return std::unexpected(show(part.filename()) + " is missing from the split image: put every part beside " + show(first.filename()) +
+                                       " and choose it again.");
+            break;
+        }
+        const auto info = image_info(part);
+        if (!info) return std::unexpected(info.error());
+        if (info->size > UINT64_MAX - total) return std::unexpected("The parts of " + show(whole.filename()) + " are too large to join.");
+        total += info->size;
+        from += show(info->path) + "\n" + std::to_string(info->size) + "\n" + std::to_string(static_cast<long long>(info->time.time_since_epoch().count())) + "\n";
+        parts.push_back(*info);
+    }
+    const std::string name = show(whole.filename());
+    const std::string folder = "joined-" + sha256_hex(from).substr(0, 16);
+    const std::vector<fs::path> places = disc_places(kit, first);
+    for (const fs::path& place : places) {
+        const fs::path done = place / folder / whole.filename();
+        std::error_code ec;
+        const auto record = read_file(place / folder / "joined.txt", 1 << 20);
+        if (record && *record == from && fs::is_regular_file(long_path(done), ec) && fs::file_size(long_path(done), ec) == total && !ec)
+            return done;
+    }
+    const auto discs = place_with_room(places, space_needed(total, false), "Joining " + name);
+    if (!discs) return std::unexpected(discs.error());
+    const auto stage = extraction_stage(*discs);
+    if (!stage) return std::unexpected(stage.error());
+    const RemoveStage cleanup{*stage};
+    {
+        const fs::path staged = *stage / whole.filename();
+        std::ofstream out(long_path(staged), std::ios::binary);
+        if (!out) return std::unexpected("Can't write " + show(staged) + ".");
+        std::vector<char> buffer(std::size_t{4} << 20);
+        for (const ImageInfo& part : parts) {
+            std::ifstream in(long_path(part.path), std::ios::binary);
+            if (!in) return std::unexpected("Can't read " + show(part.path.filename()) + ".");
+            for (std::uint64_t left = part.size; left != 0;) {
+                if (stopped(cancel)) return stopped_message();
+                const auto n = static_cast<std::streamsize>(std::min<std::uint64_t>(left, buffer.size()));
+                if (!in.read(buffer.data(), n))
+                    return std::unexpected("Couldn't read all of " + show(part.path.filename()) + ": it ended early or a read failed.");
+                if (!out.write(buffer.data(), n)) return std::unexpected("Couldn't write " + name + " in " + show(*discs) + ": is the drive full?");
+                left -= static_cast<std::uint64_t>(n);
+            }
+        }
+        out.close();
+        if (!out) return std::unexpected("Couldn't finish writing " + name + " in " + show(*discs) + ": is the drive full?");
+    }
+    for (const ImageInfo& part : parts)
+        if (!unchanged(part)) return std::unexpected(show(part.path.filename()) + " changed while the parts were being joined. Choose it again.");
+    if (const auto written = write_file(*stage / "joined.txt", from); !written)
+        return std::unexpected("Can't record the joined image: " + written.error() + ".");
+    const fs::path target = *discs / folder;
+    std::error_code ec;
+    fs::remove_all(long_path(target), ec);  // (an unfinished one: its record is written last)
+    ec.clear();
+    fs::rename(long_path(*stage), long_path(target), ec);
+    if (ec) return std::unexpected("Can't move the joined " + name + " into " + show(target) + ": " + ec.message() + ".");
+    return target / whole.filename();
+}
+
+}  // namespace
+
 Prepared prepare_input(const Kit& kit, const fs::path& chosen, const std::optional<DolphinTool>& dolphin, bool frontend,
                        const std::atomic<bool>* cancel) {
     Prepared p;
@@ -772,6 +877,19 @@ Prepared prepare_input(const Kit& kit, const fs::path& chosen, const std::option
     if (const auto folder = input_folder_for(kit, chosen)) {
         p.input = *folder;
         return p;
+    }
+    // A split image's first part: its parts joined, then the whole taken as if chosen.
+    if (is_split_image(kit, chosen)) {
+        const auto joined = join_split_image(kit, chosen, split_image_whole(chosen), cancel);
+        if (!joined) {
+            p.input.clear();
+            p.ok = false;
+            p.message = joined.error();
+            return p;
+        }
+        Prepared whole = prepare_input(kit, *joined, dolphin, frontend, cancel);
+        whole.unpacked = true;
+        return whole;
     }
     if (kit.extract_disc_images) {
         if (!is_disc_image(kit, chosen)) return p;

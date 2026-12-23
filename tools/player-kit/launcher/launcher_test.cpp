@@ -594,6 +594,13 @@ void test_ios() {
     CHECK(!disc_files("disc.cue", "FILE track.bin BINARY\nREM malformed" + std::string(1, '\0')));
     CHECK(disc_files("disc.gdi", "1\n1\t0 4 2048 \"track one.bin\" 4294967296\n").has_value());
     CHECK(!disc_files("disc.cue", "REM nothing\n").has_value());
+    // Lines ended by a CR alone (a classic Mac sheet), as by LF or CRLF.
+    {
+        const auto mac_cue = disc_files("disc.cue", "FILE \"a.bin\" BINARY\r  TRACK 01 MODE1/2352\rFILE \"b.bin\" BINARY\r");
+        CHECK(mac_cue && mac_cue->size() == 3 && (*mac_cue)[1] == "a.bin" && (*mac_cue)[2] == "b.bin");
+        const auto mac_gdi = disc_files("disc.gdi", "2\r1 0 4 2352 a.bin 0\r2 600 0 2352 b.bin 0\r");
+        CHECK(mac_gdi && mac_gdi->size() == 3 && (*mac_gdi)[2] == "b.bin");
+    }
     // A track name that isn't UTF-8 (a legacy code page's byte): an error, not an exception.
     {
         bool threw = false;

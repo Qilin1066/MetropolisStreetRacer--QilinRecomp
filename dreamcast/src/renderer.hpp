@@ -47,6 +47,9 @@ struct Source {
     // Registers: PAL_RAM_CTRL, TEXT_CONTROL's stride, PT_ALPHA_REF, and the
     // palette RAM's 1,024 entries.
     uint32_t palette_format = 0, stride = 0, punch_alpha_ref = 0;
+    // FPU_CULL_VAL, as a magnitude: the ISP's culling mode 1 drops a triangle
+    // whose determinant (twice its area, in pixels) is below it.
+    float cull_value = 0.0f;
     // ISP_FEED_CFG's bit 0: the translucent list drawn in the order sent
     // (presort); clear, the hardware sorts it by depth (auto-sort).
     bool presort = true;
