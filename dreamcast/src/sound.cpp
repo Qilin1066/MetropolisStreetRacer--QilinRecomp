@@ -29,15 +29,20 @@
 // The filter: a two-pole resonant low-pass on each channel before its levels
 // and sends, off with LPOFF (word 10 bit 5); Q (word 10, 4-0) its resonance,
 // -3 dB to 20.25 dB in 0.75 dB steps. Its cutoff is a 13-bit value (0x1FF8
-// open, 0 closed) moved by the filter envelope: from FLV0 (word 11) at key on
-// towards FLV1 (12) at FAR (word 16, 12-8), FLV2 (13) at FD1R (16, 4-0), FLV3
-// (14) at FD2R (word 17, 12-8), and at key off towards FLV4 (15) at FRR (17,
-// 4-0); its rates are the amplitude envelope's decay rates with the same
-// key-rate scaling, a whole sweep of the 13 bits taking a whole decay's time.
-// How the chip maps the value to a frequency isn't in Yamaha's documents: here
-// it is the square root of the value's share of 0x1FF8, of the Nyquist rate
-// (the chip's coefficient grows with the value as a two-pole one does with
-// the square of its frequency), and the filter the usual biquad.
+// open, 0 a fraction of a hertz) moved by the filter envelope: from FLV0
+// (word 11) at key on towards FLV1 (12) at FAR (word 16, 12-8), FLV2 (13) at
+// FD1R (16, 4-0), FLV3 (14) at FD2R (word 17, 12-8), and at key off towards
+// FLV4 (15) at FRR (17, 4-0); its rates are the amplitude envelope's decay
+// rates with the same key-rate scaling, a whole sweep of the 13 bits taking a
+// whole decay's time.
+// The value's frequency is Yamaha's own chart of the two (the AICA manual's
+// FEG section, "roughly as below"): exponential, about an octave per 0x200,
+// 1 Hz near 0x600, 30 Hz at 0x1000, 400 Hz at 0x1800, 7.7 kHz at 0x1E00,
+// held at 16 kHz above 0x1E80; read off the chart at every 0x100. (The open
+// emulators' filters double their cutoff per 0x200 too and agree with it to
+// about 1 kHz.) Q is the gain at the cutoff, as the manual's figure defines
+// it; the filter a state-variable one (trapezoidal), which stays exact down
+// to the chart's fraction of a hertz in floats, where a biquad's don't.
 //
 // The effects DSP (0x3000-0x45C7): COEF (128 13-bit coefficients), MADRS (64
 // addresses), MPRO (128 steps of 64 bits), run once a sample over its inputs:
@@ -176,7 +181,7 @@ Envelope envelope(uint32_t w4, uint32_t w5, uint32_t pitch) {
 constexpr uint32_t kFilterOpen = 0x1FF8u;
 struct FilterEnvelope {
     bool on = false;  // LPOFF clear
-    float q = 0;      // the resonance, as a biquad's Q
+    float q = 0;      // the resonance: the gain at the cutoff
     uint32_t level[5]{};
     uint32_t attack = 0, decay1 = 0, decay2 = 0, release = 0;
 };
@@ -197,22 +202,35 @@ FilterEnvelope filter_envelope(uint32_t channel_base, uint32_t w5, uint32_t pitc
     return f;
 }
 
-// The low-pass's coefficients (normalised: a0 = 1) for a cutoff value and resonance.
-struct Biquad {
-    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+// The cutoff in hertz of a filter value (13 bits, in 65536ths): log2 of the
+// frequency at 0x600, 0x700 ... 0x1E00, from Yamaha's chart; an octave per
+// 0x200 below it, up to 16 kHz at 0x1E80 above it.
+double filter_hz(uint32_t value) {
+    static constexpr double kLog2Hz[] = {0.24,  0.78,  1.24,  1.69,  2.06,  2.46,  2.84,  3.27,  3.80,  4.42,  4.93,  5.40, 5.97,
+                                         6.42,  6.83,  7.29,  7.74,  8.21,  8.70,  9.33,  10.05, 10.75, 11.35, 11.98, 12.91};
+    constexpr double kTop = 13.966;  // log2(16000)
+    const double v = double(value) / double(1u << kEnvShift) / 256.0 - 6.0;  // in 0x100s from 0x600
+    double l;
+    if (v <= 0) l = kLog2Hz[0] + v / 2.0;
+    else if (v >= 24.5) l = kTop;
+    else if (v >= 24) l = kLog2Hz[24] + (v - 24) * 2.0 * (kTop - kLog2Hz[24]);
+    else {
+        const auto k = static_cast<size_t>(v);
+        l = kLog2Hz[k] + (v - double(k)) * (kLog2Hz[k + 1] - kLog2Hz[k]);
+    }
+    return std::exp2(l);
+}
+
+// The low-pass's coefficients for a cutoff value and resonance (a trapezoidal
+// state-variable filter: g the prewarped cutoff, 1 / q its damping).
+struct LowPass {
+    bool through = true;  // open: the samples pass unchanged
+    float a1 = 0, a2 = 0, a3 = 0;
 };
-Biquad low_pass(uint32_t value, float q) {
-    if ((value >> kEnvShift) == 0) return {0, 0, 0, 0, 0};  // closed: nothing passes
-    const double open = std::min(1.0, double(value >> kEnvShift) / double(kFilterOpen));
-    if (open >= 0.999) return {};  // at the Nyquist rate: passes everything
-    const double w = std::numbers::pi * std::max(std::sqrt(open), 1e-4);
-    const double cw = std::cos(w), alpha = std::sin(w) / (2.0 * double(q)), a0 = 1.0 + alpha;
-    Biquad b;
-    b.b0 = b.b2 = static_cast<float>((1.0 - cw) / 2.0 / a0);
-    b.b1 = static_cast<float>((1.0 - cw) / a0);
-    b.a1 = static_cast<float>(-2.0 * cw / a0);
-    b.a2 = static_cast<float>((1.0 - alpha) / a0);
-    return b;
+LowPass low_pass(uint32_t value, float q) {
+    if ((value >> kEnvShift) >= kFilterOpen) return {};
+    const double g = std::tan(std::numbers::pi * filter_hz(value) / double(kRate)), a1 = 1.0 / (1.0 + g * (g + 1.0 / double(q)));
+    return {false, static_cast<float>(a1), static_cast<float>(g * a1), static_cast<float>(g * g * a1)};
 }
 
 // The gain of an attenuation: 96 dB over the 10 bits, the last silent.
@@ -244,10 +262,10 @@ struct Channel {
     // The LFO: where it is in its cycle (0-1), and its noise.
     float lfo = 0, noise = 0;
     uint32_t noise_state = 1;
-    // The filter: its envelope's stage and value (13 bits, in 65536ths), and its last inputs and outputs.
+    // The filter: its envelope's stage and value (13 bits, in 65536ths), and its two integrators.
     Stage filter_stage = kAttack;
     uint32_t cutoff = 0;
-    float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    float ic1 = 0, ic2 = 0;
 };
 Channel g_ch[64];
 
@@ -641,7 +659,7 @@ struct Voice {
     Envelope envelope;
     Lfo lfo;
     FilterEnvelope filter;
-    Biquad lp;  // the filter's coefficients for the samples being mixed
+    LowPass lp;  // the filter's coefficients for the samples being mixed
 };
 struct Stereo {
     float left, right;
@@ -679,13 +697,17 @@ void mix_voice_as(const Voice& v, Stereo* out, float* bus, size_t frames, float 
     const bool loop = v.loop;
     const float gain_l = v.left, gain_r = v.right, gain_send = v.send;
     const float slope = (to - from) / static_cast<float>(frames);
-    const Biquad lp = v.lp;
+    const LowPass lp = v.lp;
     for (size_t i = 0; i < frames; ++i) {
         float sample = c.before + (c.now - c.before) * (static_cast<float>(c.phase) / kPhaseUnits);
         if constexpr (Filtered) {
-            const float y = lp.b0 * sample + lp.b1 * c.x1 + lp.b2 * c.x2 - lp.a1 * c.y1 - lp.a2 * c.y2;
-            c.x2 = c.x1, c.x1 = sample, c.y2 = c.y1, c.y1 = y;
-            sample = y;
+            if (lp.through) {
+                c.ic1 = 0, c.ic2 = sample;  // (settled on the sample, should the filter close again)
+            } else {
+                const float v3 = sample - c.ic2, v1 = lp.a1 * c.ic1 + lp.a2 * v3, v2 = c.ic2 + lp.a2 * c.ic1 + lp.a3 * v3;
+                c.ic1 = 2.0f * v1 - c.ic1, c.ic2 = 2.0f * v2 - c.ic2;
+                sample = v2;
+            }
         }
         const float x = sample * (from + slope * static_cast<float>(i));
         out[i].left += x * gain_l;
@@ -891,7 +913,7 @@ void render(size_t samples, uint64_t skipped) {
                           (1024u + (pitch & 0x3FFu)) << (oct + 8), l * g, r * g,
                           dsp ? send_level((sends >> 4) & 15u) * tl : 0.0f, sends & 15u,
                           envelope(reg(base + 0x10), reg(base + 0x14), pitch), lfo(reg(base + 0x1C)),
-                          filter_envelope(base, reg(base + 0x14), pitch), Biquad{}};
+                          filter_envelope(base, reg(base + 0x14), pitch), LowPass{}};
         // A silent voice (ADPCM too: its skip decodes as the mix would, whole loop turns left out) isn't mixed.
         if (inaudible(voice)) {
             skip_channel(c, voice.lsa, voice.lea, voice.loop, voice.step, skipped + samples);
@@ -964,7 +986,7 @@ void render(size_t samples, uint64_t skipped) {
                 const bool released = advance_envelope(c, voice.envelope, n, c.index >= voice.lsa || c.looped);
                 float to = released ? 0.0f : envelope_gain(c.attenuation);
                 // The filter at its envelope's value for these samples (the value moves on after them).
-                Biquad lp;
+                LowPass lp;
                 if (voice.filter.on) {
                     lp = low_pass(c.cutoff, voice.filter.q);
                     advance_filter(c, voice.filter, n);
@@ -994,7 +1016,7 @@ void render(size_t samples, uint64_t skipped) {
                 }
                 if (released) c.ended = true, c.now = c.before = 0;
                 // (A decaying output left in the filter mustn't become denormal floats, slow to compute.)
-                if (std::abs(c.y1) < 1e-20f && std::abs(c.y2) < 1e-20f) c.y1 = c.y2 = 0;
+                if (std::abs(c.ic1) < 1e-20f && std::abs(c.ic2) < 1e-20f) c.ic1 = c.ic2 = 0;
                 done += n;
             }
         }

@@ -432,47 +432,59 @@ int main() {
     key(4, true);
     {
         const auto out = play(400);
-        passed &= expect(peak(out, 0, 400) == 0, "a closed filter (FLV 0) lets nothing through");
+        passed &= expect(peak(out, 0, 400) <= 2, "FLV 0 (a fraction of a hertz) lets almost nothing through");
     }
     off(4);
-    // A cutoff at an eighth of the Nyquist rate (FLV 0x7F, 1/64 of open) stops the square and passes the steady sample.
-    set_up(4, filtered(kAlternating, 4, {0x7F, 0x7F, 0x7F, 0x7F, 0x7F}));
-    key(4, true);
-    {
-        const auto out = play(400);
-        passed &= expect(peak(out, 200, 400) < 1000, "a low cutoff stops what is above it");
-    }
-    off(4);
-    set_up(4, filtered(kSteady, 4, {0x7F, 0x7F, 0x7F, 0x7F, 0x7F}));
+    // The cutoff follows Yamaha's chart: FLV 0x1A00 about 1 kHz, 0x1C00 about 2.6 kHz, 0x1E80 16 kHz.
+    const auto square_through = [&](uint32_t flv) {
+        set_up(4, filtered(kAlternating, 4, {flv, flv, flv, flv, flv}));
+        key(4, true);
+        const int most = peak(play(400), 200, 400);
+        off(4);
+        return most;
+    };
+    passed &= expect(square_through(0x1A00) < 300 && square_through(0x1C00) < 1500, "a cutoff of a few kHz stops an 11 kHz square");
+    passed &= expect(square_through(0x1E80) > 6000, "FLV 0x1E80 (16 kHz) passes an 11 kHz square");
+    set_up(4, filtered(kSteady, 4, {0x1A00, 0x1A00, 0x1A00, 0x1A00, 0x1A00}));
     key(4, true);
     {
         const auto out = play(400);
         passed &= expect(std::abs(out[2 * 390] - 8000) < 40, "a low cutoff passes what is below it at its level");
     }
     off(4);
-    // Q: the resonance. Its step response overshoots far more at Q 31 (20.25 dB) than at Q 0 (-3 dB).
+    // FLV 0x1000 (about 30 Hz) has risen less than a quarter of a step in 100 samples, 0x1800 (about 400 Hz) all of it.
+    int risen[2] = {};
+    for (unsigned k = 0; k < 2; ++k) {
+        const uint32_t flv = k ? 0x1800 : 0x1000;
+        set_up(4, filtered(kSteady, 4, {flv, flv, flv, flv, flv}));
+        key(4, true);
+        risen[k] = play(100)[2 * 99];
+        off(4);
+    }
+    passed &= expect(risen[0] < 2000 && risen[1] > 7000, "FLV 0x1000 is tens of hertz, 0x1800 hundreds");
+    // Q: the gain at the cutoff. Its step response overshoots far more at Q 31 (20.25 dB) than at Q 0 (-3 dB).
     int overshoot[2] = {};
     for (unsigned k = 0; k < 2; ++k) {
-        set_up(4, filtered(kSteady, k ? 31 : 0, {0x80, 0x80, 0x80, 0x80, 0x80}));
+        set_up(4, filtered(kSteady, k ? 31 : 0, {0x1800, 0x1800, 0x1800, 0x1800, 0x1800}));
         key(4, true);
         overshoot[k] = peak(play(2000), 0, 2000);
         off(4);
     }
     passed &= expect(overshoot[0] < 8600 && overshoot[1] > 12000, "Q raises the filter's resonance");
-    // The envelope: FLV0 closed, FAR 24 (rate 48: about 1800 samples) up to open, held at FLV3; a
-    // key off goes down to FLV4 (closed) at FRR 24 while the level holds (RR 0).
+    // The envelope: FLV0 0, FAR 24 (rate 48: about 1800 samples for the whole range) up to open, held at
+    // FLV3; a key off goes down to FLV4 (0) at FRR 24 while the level holds (RR 0).
     set_up(4, filtered(kAlternating, 4, {0, kOpen, kOpen, kOpen, 0}, 24u << 8, 24u));
     key(4, true);
     {
         const auto out = play(2400);
-        passed &= expect(peak(out, 0, 16) == 0, "the filter envelope starts at FLV0 (closed)");
-        passed &= expect(peak(out, 1000, 1100) > peak(out, 300, 400) && peak(out, 2300, 2400) == 8000,
+        passed &= expect(peak(out, 0, 16) == 0, "the filter envelope starts at FLV0");
+        passed &= expect(peak(out, 1700, 1750) > 2 * peak(out, 1300, 1350) + 1000 && peak(out, 2300, 2400) == 8000,
                          "the filter envelope's attack opens it at FAR to FLV1");
     }
     key(4, false);
     {
         const auto out = play(2400);
-        passed &= expect(peak(out, 0, 100) > 7000 && peak(out, 2300, 2400) == 0, "a key off moves the filter to FLV4 at FRR");
+        passed &= expect(peak(out, 0, 100) > 7000 && peak(out, 2300, 2400) < 200, "a key off moves the filter to FLV4 at FRR");
     }
     off(4);
 
