@@ -42,7 +42,7 @@ void clear_external_event(unsigned bit) {
 
 namespace dreamcast::sound {
 std::unique_lock<std::mutex> lock() { return std::unique_lock(sound_lock); }
-void attach(const uint8_t*, const uint8_t*, const CdAudio*) {}
+void attach(const uint8_t*, uint8_t*, const CdAudio*) {}
 void sync() {
     ++syncs;
     pan_at_sync = sound_registers()[0xA4u];  // channel 1's pan

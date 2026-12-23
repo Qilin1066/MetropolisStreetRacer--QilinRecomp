@@ -1068,7 +1068,10 @@ std::expected<void, std::string> build_game(const Kit& kit, const fs::path& inpu
 
     const auto final_input_identity = build_input_identity(input, &cancel);
     if (cancel) return stopped();
-    if (!final_input_identity) return failed(final_input_identity.error());
+    // A disc read before the build and not now (its sheet edited into one that no longer reads, a
+    // track gone) changed during it, as one that reads differently did.
+    if (!final_input_identity)
+        return failed("The build input changed during the build (" + final_input_identity.error() + "). Choose it again and rebuild.");
     if (*final_input_identity != *input_identity)
         return failed("The build input changed during the build. Choose it again and rebuild.");
     const auto executable_identity = sha256_file(linked, &cancel);

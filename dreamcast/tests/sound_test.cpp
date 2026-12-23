@@ -2,7 +2,10 @@
 // sets: 16- and 8-bit PCM at the chip's pitch, a sound without a loop ending,
 // Yamaha ADPCM against the data sheet's decoder, a loop going back to the
 // decoder's state at its start, long-stream ADPCM carrying on through it, the
-// MONO bit, pan and levels, and the monitor's loop flag.
+// MONO bit, pan and levels, and the monitor's loop flag; the amplitude
+// envelope (attack, decays, release, key-rate scaling, LPSLNK, the monitor's
+// stage and level), the LFO's level and the effects DSP (sends, coefficients, TEMP's ring,
+// the memory ring's float words, the effect mixer's level and pan).
 #include <algorithm>
 #include <cstdarg>
 #include <cstdint>
@@ -55,6 +58,8 @@ struct Voice {
     uint32_t lsa = 0, lea = 0;
     unsigned octave = 0, fns = 0;
     unsigned disdl = 15, dipan = 0, tl = 0;
+    uint32_t envelope = 0x1F, release = 0x1F;  // words 4 and 5: AR 31 (at once), RR 31
+    uint32_t sends = 0;                        // word 8: IMXL, ISEL
 };
 void set_up(unsigned channel, const Voice& v) {
     for (unsigned w = 0; w < 32; ++w) channel_word(channel, w, 0);
@@ -62,9 +67,19 @@ void set_up(unsigned channel, const Voice& v) {
     channel_word(channel, 1, v.address & 0xFFFFu);
     channel_word(channel, 2, v.lsa);
     channel_word(channel, 3, v.lea);
+    channel_word(channel, 4, v.envelope);
+    channel_word(channel, 5, v.release);
     channel_word(channel, 6, (v.octave & 15u) << 11 | (v.fns & 0x3FFu));
+    channel_word(channel, 8, v.sends);
     channel_word(channel, 9, v.disdl << 8 | v.dipan);
     channel_word(channel, 10, v.tl << 8);
+}
+void key(unsigned channel, bool on);
+// Key off and let the release (RR 31: under 4 ms) end, so the next test hears only its own channel.
+void stop(unsigned channel) {
+    key(channel, false);
+    play(400);
+    key(channel, false);
 }
 void key(unsigned channel, bool on) {
     auto held = dreamcast::sound::lock();
@@ -160,7 +175,7 @@ int main() {
         passed &= expect(out[2 * 1] == pcm[1] && out[2 * 2] == pcm[3] && out[2 * 3] == pcm[5], "octave 1 takes every other sample");
         passed &= expect(sound::finished(0) && out[2 * 7] == 0, "octave 1 reaches the end in half the time");
     }
-    key(0, false);
+    stop(0);
 
     // 8-bit PCM is the high byte of a 16-bit sample.
     const int8_t pcm8[4] = {10, -20, 30, -40};
@@ -171,7 +186,7 @@ int main() {
         const auto out = play(4);
         passed &= expect(out[0] == 10 * 256 && out[2 * 2] == -20 * 256 && out[2 * 3] == 30 * 256, "8-bit PCM plays as the high byte");
     }
-    key(1, false);
+    stop(1);
 
     // Pan and levels: DIPAN 0x1F leaves the right side out, 0x0F the left; DISDL 0 is silent.
     set_up(2, [] { Voice v; v.lea = 8; v.dipan = 0x1F; return v; }());
@@ -180,14 +195,14 @@ int main() {
         const auto out = play(2);
         passed &= expect(out[2] == pcm[0] && out[3] == 0, "DIPAN with bit 4 and 15 sends the sound to the left only");
     }
-    key(2, false);
+    stop(2);
     set_up(2, [] { Voice v; v.lea = 8; v.dipan = 0x0F; return v; }());
     key(2, true);
     {
         const auto out = play(2);
         passed &= expect(out[2] == 0 && out[3] == pcm[0], "DIPAN 15 without bit 4 sends the sound to the right only");
     }
-    key(2, false);
+    stop(2);
     // MONO (0x2800 bit 15): the pan is left out, both sides alike.
     word(0x2800, 0x800Fu);
     set_up(2, [] { Voice v; v.lea = 8; v.dipan = 0x1F; return v; }());
@@ -196,7 +211,7 @@ int main() {
         const auto out = play(2);
         passed &= expect(out[2] == pcm[0] && out[3] == pcm[0], "MONO plays a panned channel on both sides");
     }
-    key(2, false);
+    stop(2);
     word(0x2800, 0xFu);
     set_up(2, [] { Voice v; v.lea = 8; v.disdl = 0; return v; }());
     key(2, true);
@@ -205,14 +220,14 @@ int main() {
         passed &= expect(std::all_of(out.begin(), out.end(), [](int16_t s) { return s == 0; }), "DISDL 0 is silent");
         passed &= expect(sound::position(2) == 4, "a silent channel still plays on (its position advances)");
     }
-    key(2, false);
+    stop(2);
     set_up(2, [] { Voice v; v.lea = 8; v.tl = 0x20; return v; }());  // 32 steps of 0.375 dB: 12 dB down
     key(2, true);
     {
         const auto out = play(2);
         passed &= expect(std::abs(out[2] - 251) <= 1, "TL attenuates 0.375 dB a step");
     }
-    key(2, false);
+    stop(2);
 
     // ADPCM: 16 samples alternating +4 and -4, as the data sheet decodes them.
     constexpr uint32_t kAdpcm = 0x3000;
@@ -230,7 +245,7 @@ int main() {
         for (unsigned k = 1; k < 16; ++k) same = same && out[2 * k] == std::clamp(turn[k - 1], -32768, 32767);
         passed &= expect(same, "4-bit ADPCM decodes as Yamaha's data sheet has it");
     }
-    key(3, false);
+    stop(3);
     // Looped from its start: each turn goes back to the decoder's state there, so it repeats.
     set_up(3, [] { Voice v; v.address = kAdpcm; v.format = 2; v.loop = true; v.lsa = 0; v.lea = 16; return v; }());
     key(3, true);
@@ -241,7 +256,7 @@ int main() {
         passed &= expect(repeats, "an ADPCM loop starts each turn from the decoder's state at its start");
         passed &= expect(!sound::finished(3), "a loop doesn't end");
     }
-    key(3, false);
+    stop(3);
     // Long-stream ADPCM (PCMS 3): the decoder carries on through the loop, for a ring the
     // driver refills. It stopped the game.
     set_up(3, [] { Voice v; v.address = kAdpcm; v.format = 3; v.loop = true; v.lsa = 0; v.lea = 16; return v; }());
@@ -267,7 +282,189 @@ int main() {
         passed &= expect((first & 0x8000u) && !(second & 0x8000u), "the monitor's LP flag is set by a loop and cleared by its read");
         passed &= expect((first & 0x1FFFu) == 0, "a sounding channel's envelope reads as full level");
     }
-    key(3, false);
+    stop(3);
+
+    // ---- the amplitude envelope, on a steady sample (a loop of 8000s).
+    constexpr uint32_t kSteady = 0x8000;
+    for (unsigned k = 0; k < 16; ++k) {
+        const int16_t s = 8000;
+        std::memcpy(g_ram + kSteady + 2 * k, &s, 2);
+    }
+    const auto steady = [](uint32_t envelope, uint32_t release, unsigned octave = 0) {
+        Voice v;
+        v.address = kSteady, v.loop = true, v.lsa = 0, v.lea = 16, v.envelope = envelope, v.release = release, v.octave = octave;
+        return v;
+    };
+    const auto status = [](unsigned channel) {
+        auto held = dreamcast::sound::lock();
+        word(0x280C, channel << 8);
+        return dreamcast::sound::monitor(0x2810, 2) & 0x7FFFu;  // (without the loop flag)
+    };
+    // AR 20 with KRS 15 (no scaling) is rate 40: an attack of about 11.7 ms (516 samples), linear in dB.
+    set_up(4, steady(20, 15u << 10 | 0x1F));
+    key(4, true);
+    {
+        passed &= expect((status(4) >> 13) == 0 && (status(4) & 0x1FFFu) > 0x1F00u, "a key on starts the attack from silence");
+        const auto out = play(700);
+        passed &= expect(out[2 * 10] < 100, "an attack starts silent");
+        passed &= expect(out[2 * 300] > out[2 * 200] && out[2 * 200] > out[2 * 100], "an attack rises");
+        passed &= expect(out[2 * 400] < 4000 && out[2 * 400] > 100, "an attack rises in decibels, not in amplitude");
+        passed &= expect(out[2 * 650] == 8000, "an attack of 11.7 ms is at full level after 650 samples");
+        passed &= expect((status(4) >> 13) != 0, "the monitor's stage leaves the attack at full level");
+    }
+    // The key off releases at RR: RR 20 (rate 40, 171 ms for 96 dB) fades over thousands of samples, then the channel is off.
+    channel_word(4, 5, 15u << 10 | 20u);
+    key(4, false);
+    {
+        passed &= expect((status(4) >> 13) == 3 && !sound::finished(4), "a key off releases, still sounding");
+        const auto out = play(2000);
+        passed &= expect(out[2 * 100] > 4000 && out[2 * 1000] < out[2 * 100] && out[2 * 1000] > 0, "a release fades");
+        play(8000);
+        passed &= expect(sound::finished(4) && status(4) == 0x7FFFu, "a release that reached silence leaves the channel off");
+    }
+    key(4, false);
+    // A key on during a release starts over; a release from full with RR 31 (3.6 ms) is short but not a click.
+    set_up(4, steady(0x1F, 15u << 10 | 0x1F));
+    key(4, true);
+    play(100);
+    key(4, false);
+    {
+        const auto out = play(400);
+        passed &= expect(out[2 * 10] > 1000 && out[2 * 300] == 0 && sound::finished(4), "RR 31 releases in about 4 ms");
+    }
+    key(4, true);
+    {
+        const auto out = play(4);
+        passed &= expect(out[2 * 2] == 8000 && !sound::finished(4), "a released channel keys on again");
+    }
+    key(4, false);
+    play(1000);
+    key(4, false);
+    // D1R down to DL, then D2R: DL 4 is 12 dB (8000 to about 2010); D2R 0 holds there.
+    set_up(4, steady(0x1Fu | 28u << 6, 15u << 10 | 4u << 5 | 0x1F));
+    key(4, true);
+    {
+        const auto out = play(4000);
+        passed &= expect(std::abs(out[2 * 3990] - 2010) < 40, "the first decay stops at DL");
+        passed &= expect((status(4) >> 13) == 2, "after DL the second decay");
+    }
+    key(4, false);
+    play(1000);
+    key(4, false);
+    // Key-rate scaling: KRS 0 at octave 2 adds 2 to the rate; the same AR attacks faster than at octave 0.
+    set_up(4, steady(20, 0u << 10 | 0x1F, 0));
+    set_up(5, steady(20, 0u << 10 | 0x1F, 2));
+    key(4, true);
+    key(5, true);
+    {
+        play(300);
+        passed &= expect((status(5) & 0x1FFFu) < (status(4) & 0x1FFFu), "key-rate scaling: a higher octave attacks faster");
+    }
+    key(4, false), key(5, false);
+    play(1000);
+    key(4, false), key(5, false);
+    // LPSLNK: the decay waits for the loop start (here sample 12 of a 16-sample loop at a slow pitch).
+    set_up(4, [&] { Voice v = steady(0x1Fu | 31u << 6, 15u << 10 | 0x4000u | 0x1F); v.lsa = 12, v.octave = 15u; return v; }());
+    key(4, true);
+    {
+        play(16);  // octave -1: 8 samples in
+        passed &= expect((status(4) >> 13) == 0 && (status(4) & 0x1FFFu) == 0, "LPSLNK holds the envelope before the loop start");
+        play(32);
+        passed &= expect((status(4) >> 13) != 0, "LPSLNK lets the decay start at the loop start");
+    }
+    key(4, false);
+    play(1000);
+    key(4, false);
+
+    // The LFO's level: a square at 172.3 Hz (LFOF 31: 256 samples a cycle), 24 dB deep (ALFOS 7).
+    set_up(4, steady(0x1F, 15u << 10 | 0x1F));
+    channel_word(4, 7, 31u << 10 | 1u << 3 | 7u);
+    key(4, true);
+    {
+        const auto out = play(512);
+        passed &= expect(out[2 * 60] == 8000 && std::abs(out[2 * 200] - 505) < 20 && out[2 * 316] == 8000,
+                         "the LFO's square takes the level 24 dB down half its cycle");
+    }
+    stop(4);
+
+    // ---- the effects DSP: channel 6 sends only to MIXS 0 (IMXL 15, DISDL 0); EFSDL 15 hears EFREG 0.
+    const auto dsp_step = [](unsigned step, uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3) {
+        word(0x3400 + 16 * step, i0), word(0x3404 + 16 * step, i1), word(0x3408 + 16 * step, i2), word(0x340C + 16 * step, i3);
+    };
+    const auto clear_dsp = [] {
+        for (uint32_t a = 0x3000; a < 0x3C00; a += 4) word(a, 0);
+        for (uint32_t a = 0x2000; a < 0x2040; a += 4) word(a, 0);
+    };
+    constexpr uint32_t kInput = 0xB000;                // XSEL, YSEL 1 (COEF), IRA 0x20 (MIXS 0)
+    constexpr uint32_t kZero = 0x2, kOut = 0x1000;     // ZERO (B = 0); EWT to EFREG 0
+    word(0x2804, 0x100);                               // the ring buffer at 0x80000, 8K words
+    word(0x3000, 0x7FF8);                              // COEF 0: 4095/4096
+    word(0x3004, 0x4000);                              // COEF 1: one half
+    const int16_t ramp[8] = {1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000};
+    std::memcpy(g_ram + 0x9000, ramp, sizeof ramp);
+    const auto send_only = [] {
+        Voice v;
+        v.address = 0x9000, v.loop = true, v.lsa = 0, v.lea = 8, v.disdl = 0, v.sends = 0xF0;
+        return v;
+    };
+    dsp_step(0, 0, kInput, kZero, 0);
+    dsp_step(1, 0, 0, kZero | kOut, 0);
+    word(0x2000, 0xF00);
+    set_up(6, send_only());
+    key(6, true);
+    {
+        const auto out = play(16);
+        bool through = true;
+        for (unsigned k = 1; k < 16; ++k) through = through && std::abs(out[2 * k] - ramp[(k - 1) % 8]) <= 3 && out[2 * k] == out[2 * k + 1];
+        passed &= expect(through, "a send through MIXS, a coefficient and EFREG reaches the output");
+    }
+    word(0x2000, 0xF1F);  // EFPAN: left only
+    {
+        const auto out = play(4);
+        passed &= expect(out[2] != 0 && out[3] == 0, "EFPAN pans the DSP's output");
+    }
+    word(0x2000, 0);
+    {
+        const auto out = play(4);
+        passed &= expect(out[2] == 0 && out[3] == 0, "EFSDL 0 leaves the DSP's output out");
+    }
+    // A coefficient of one half, through TEMP a sample later (TWA 0, then TRA 1: the ring moves by one each sample).
+    clear_dsp();
+    word(0x3004, 0x4000);
+    dsp_step(0, 0, kInput, kZero, 1u << 9);  // COEF 1
+    dsp_step(1, 0x80, 0, kZero, 0);         // TWT to TEMP 0
+    word(0x3000, 0x7FF8);
+    dsp_step(2, 1u << 8, 0x2000, kZero, 0);  // X = TEMP[1], YSEL 1, COEF 0
+    dsp_step(3, 0, 0, kZero | kOut, 0);
+    word(0x2000, 0xF00);
+    {
+        const auto out = play(17);
+        bool delayed = true;
+        for (unsigned k = 3; k < 17; ++k) delayed = delayed && std::abs(out[2 * k] - ramp[(k + 14) % 8] / 2) <= 3;
+        passed &= expect(delayed, "TEMP's ring delays by a sample per step of its address");
+    }
+    // The memory ring: written as a float word (MWT, NOFL 0) and read back a sample later (MRD, then IWT into MEMS 0).
+    clear_dsp();
+    word(0x2804, 0x100);
+    word(0x3000, 0x7FF8);
+    word(0x3200, 0), word(0x3204, 1);       // MADRS 0 and 1
+    dsp_step(0, 0, kInput, kZero, 0);       // ACC = MIXS 0
+    dsp_step(1, 0, 0, kZero | 0x4000, 0);   // MWT at MADRS 0 + DEC
+    dsp_step(3, 0, 0, kZero | 0x2000, 1u << 2);  // MRD at MADRS 1 + DEC: last sample's word
+    dsp_step(5, 0, 0x40, kZero, 0);         // IWT: MEMS 0
+    dsp_step(6, 0, 0xA000, kZero, 0);       // X = MEMS 0 (IRA 0), Y = COEF 0
+    dsp_step(7, 0, 0, kZero | kOut, 0);
+    word(0x2000, 0xF00);
+    {
+        const auto out = play(17);
+        bool delayed = true;
+        for (unsigned k = 3; k < 17; ++k) delayed = delayed && std::abs(out[2 * k] - ramp[(k + 7) % 8]) <= 8;
+        passed &= expect(delayed, "the memory ring keeps a float word a sample");
+    }
+    clear_dsp();
+    key(6, false);
+    play(1000);
+    key(6, false);
 
     return passed ? 0 : 1;
 }

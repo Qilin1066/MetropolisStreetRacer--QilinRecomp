@@ -70,6 +70,9 @@ int main() {
     };
     dreamcast::start_interrupts();
     qilin::rt::Context c;
+    // A running game, unmasked. The Shinobi-lifted family's context starts at
+    // reset's IMASK 15 (Toy Commander's at 0), which would hold every event.
+    c.sr &= ~0xF0u;
     qilin::rt::g_irq_pending.store(false);
     qilin::rt::g_irq_service(c);
     check(graphics == 1 && presents == 1 && inputs == 1,

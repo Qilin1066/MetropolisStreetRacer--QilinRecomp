@@ -54,6 +54,9 @@ qilin_launcher_target(qilin_launcher_test)
 foreach(part IN ITEMS json version kit ios)
     add_test(NAME qilin_launcher_${part}_test COMMAND qilin_launcher_test ${part})
 endforeach()
+# The track sheet cases every reader of a .cue or .gdi is held to (disc_sheet.hpp; the Android
+# app's test reads the same file).
+add_test(NAME qilin_launcher_sheet_test COMMAND qilin_launcher_test sheet ${QILIN_LAUNCHER_DIR}/disc_sheet_vectors.txt)
 
 # The build engine, process handling, input check and updates, on every
 # desktop system: what the system provides is platform_win.cpp,

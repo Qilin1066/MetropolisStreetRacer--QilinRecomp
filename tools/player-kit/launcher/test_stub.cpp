@@ -108,6 +108,8 @@ fs::path kit_folder() {
 int identify(const fs::path& input, const std::string& build) {
     std::error_code ec;
     std::string text = read_all(fs::is_directory(input, ec) ? input / "identity.txt" : input);
+    // A whole sheet carries its answer in a remark first ("REM right"), which the launcher reads past.
+    if (text.starts_with("REM ")) text.erase(0, 4);
     // A sheet, `FILE "<track>" BINARY`: answered from its track's text, as a disc is read from its tracks.
     if (text.starts_with("FILE \"")) {
         const std::size_t end = text.find('"', 6);

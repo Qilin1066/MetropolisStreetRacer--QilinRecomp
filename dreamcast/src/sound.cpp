@@ -15,6 +15,24 @@
 // (0x2800, bits 3-0; bit 15 MONO: every pan ignored, both sides alike) and the external inputs' EFSDL and EFPAN (0x2040 and
 // 0x2044, as DISDL and DIPAN) go the same way. Yamaha's documents for the
 // chip and for its ADPCM (the YMZ280B's data sheet), cited by title.
+//
+// The amplitude envelope: word 4 D2R (15-11), D1R (10-6), AR (4-0); word 5
+// LPSLNK (14), KRS (13-10), DL (9-5), RR (4-0). A key on attacks from silence
+// to full level, then decays at D1R down to DL (5 bits, 3 dB a step), then at
+// D2R towards silence; a key off releases at RR from wherever it is, and the
+// channel is off once silent. A rate R (0 never moves) counts as 2R plus the
+// key-rate scaling OCT + 2 KRS + FNS's top bit (KRS 15: none), 0-63, each four
+// steps halving the time; the attenuation is 10 bits over 96 dB, linear in
+// decibels. LPSLNK holds the decay until the sample reaches its loop start.
+// The monitor reads the stage (SGC) and the attenuation (EG, 13 bits).
+//
+// The effects DSP (0x3000-0x45C7): COEF (128 13-bit coefficients), MADRS (64
+// addresses), MPRO (128 steps of 64 bits), run once a sample over its inputs:
+// MIXS, the channels' sends (word 8: IMXL 7-4, a level as DISDL; ISEL 3-0,
+// the bus), EXTS (the CD inputs) and MEMS (its reads of a ring buffer in sound
+// RAM, RBP and RBL at 0x2804), with TEMP its own 128-word delay ring. Its 16
+// outputs (EFREG) are mixed by 0x2000 + 4 n's EFSDL and EFPAN, as DISDL and
+// DIPAN.
 #include "sound.hpp"
 
 #include <algorithm>
@@ -54,7 +72,7 @@ constexpr size_t kMaxPendingFrames = kRate * 150 / 1000;
 std::mutex g_mutex;
 std::atomic<unsigned> g_lock_waiters{0};  // threads blocked in lock()
 const uint8_t* g_regs = nullptr;
-const uint8_t* g_ram = nullptr;
+uint8_t* g_ram = nullptr;  // (the DSP writes its ring buffer)
 const CdAudio* g_disc = nullptr;
 
 uint32_t reg(uint32_t off) {
@@ -86,8 +104,70 @@ void pan(unsigned p, float& left, float& right) {
 constexpr int kStepScale[8] = {230, 230, 230, 230, 307, 409, 512, 614};
 constexpr int kStepMin = 127, kStepMax = 24576;
 
+// The envelope's attenuation in 65536ths of its 10-bit steps: kSilent is
+// 0x3FF, about 96 dB down, counted silent.
+constexpr uint32_t kEnvShift = 16, kSilent = 0x3FFu << kEnvShift;
+enum Stage : uint8_t { kAttack, kDecay1, kDecay2, kRelease };
+
+// The attenuation a rate (0-63) moves in one sample: a whole decay (silence
+// from full) takes 118.2 s at rate 2 and an attack 8.1 s, four rates halving
+// the time (the four in between at 6/7, 3/4 and 3/5 of it; the chip's table).
+// Rates 0 and 1 never move; an attack at 62 or 63 is at once.
+uint32_t envelope_step(unsigned rate, bool attack) {
+    static const auto steps = [] {
+        constexpr double decay_ms[4] = {118200.0, 101300.0, 88600.0, 70900.0};
+        constexpr double attack_ms[4] = {8100.0, 6900.0, 6000.0, 4800.0};
+        std::array<std::array<uint32_t, 64>, 2> table{};
+        for (unsigned kind = 0; kind < 2; ++kind)
+            for (unsigned r = 2; r < 64; ++r) {
+                const double ms = (kind ? attack_ms : decay_ms)[(r - 2) & 3] / double(1u << ((r - 2) >> 2));
+                const double per_sample = double(kSilent) / (ms * kRate / 1000.0);
+                table[kind][r] = static_cast<uint32_t>(std::clamp(per_sample, 1.0, double(kSilent)));
+            }
+        table[1][62] = table[1][63] = kSilent;
+        return table;
+    }();
+    return steps[attack ? 1 : 0][rate & 63u];
+}
+
+// A channel's envelope as its registers set it (words 4, 5 and the pitch, 6).
+struct Envelope {
+    uint32_t attack = 0, decay1 = 0, decay2 = 0, release = 0;  // per sample
+    uint32_t level = 0;  // where the first decay ends (DL)
+    bool link = false;   // LPSLNK
+};
+Envelope envelope(uint32_t w4, uint32_t w5, uint32_t pitch) {
+    int oct = static_cast<int>((pitch >> 11) & 15u);
+    if (oct >= 8) oct -= 16;
+    const unsigned krs = (w5 >> 10) & 15u;
+    const int scale = krs == 15 ? 0 : oct + 2 * static_cast<int>(krs) + static_cast<int>((pitch >> 9) & 1u);
+    const auto rate = [&](unsigned r, bool attack) {
+        return r == 0 ? 0u : envelope_step(static_cast<unsigned>(std::clamp(2 * static_cast<int>(r) + scale, 0, 63)), attack);
+    };
+    Envelope e;
+    e.attack = rate(w4 & 31u, true);
+    e.decay1 = rate((w4 >> 6) & 31u, false);
+    e.decay2 = rate((w4 >> 11) & 31u, false);
+    e.release = rate(w5 & 31u, false);
+    e.level = ((w5 >> 5) & 31u) << (5 + kEnvShift);
+    e.link = (w5 & 0x4000u) != 0;
+    return e;
+}
+
+// The gain of an attenuation: 96 dB over the 10 bits, the last silent.
+float envelope_gain(uint32_t attenuation) {
+    static const auto gains = [] {
+        std::array<float, 1024> table{};
+        for (size_t i = 0; i + 1 < table.size(); ++i) table[i] = static_cast<float>(std::pow(10.0, -96.0 * double(i) / 1024.0 / 20.0));
+        return table;
+    }();
+    return gains[std::min(attenuation, kSilent) >> kEnvShift];
+}
+
 struct Channel {
     bool on = false, ended = false;
+    Stage stage = kAttack;
+    uint32_t attenuation = kSilent;
     bool looped = false;  // LP: passed its loop end since 0x2810 was last read
     uint32_t start = 0;   // the start address, latched at key on
     unsigned format = 0;
@@ -100,8 +180,63 @@ struct Channel {
     bool saved = false;
     int saved_signal = 0, saved_step = kStepMin;
     float saved_sample = 0;
+    // The LFO: where it is in its cycle (0-1), and its noise.
+    float lfo = 0, noise = 0;
+    uint32_t noise_state = 1;
 };
 Channel g_ch[64];
+
+// The LFO (word 7): LFORE (15) holds it at its start; LFOF (14-10) its
+// frequency; PLFOWS (9-8) and PLFOS (7-5) the pitch's wave and depth,
+// ALFOWS (4-3) and ALFOS (2-0) the level's. A wave is a saw, a square, a
+// triangle or noise; the depths (the chip's tables) are cents either way and
+// decibels down.
+struct Lfo {
+    float rate = 0;  // cycles a sample
+    float pitch_cents = 0, level_db = 0;
+    unsigned pitch_wave = 0, level_wave = 0;
+    bool held = false;
+    bool active() const { return pitch_cents != 0.0f || level_db != 0.0f; }
+};
+Lfo lfo(uint32_t w7) {
+    static constexpr float kHz[32] = {0.17f, 0.19f, 0.23f, 0.27f, 0.34f, 0.39f, 0.45f, 0.55f, 0.68f, 0.78f, 0.92f,
+                                      1.10f, 1.39f, 1.60f, 1.87f, 2.27f, 2.87f, 3.31f, 3.92f, 4.79f, 6.15f, 7.18f,
+                                      8.60f, 10.8f, 14.4f, 17.2f, 21.5f, 28.7f, 43.1f, 57.4f, 86.1f, 172.3f};
+    static constexpr float kCents[8] = {0.0f, 7.0f, 13.5f, 27.0f, 55.0f, 112.0f, 230.0f, 494.0f};
+    static constexpr float kDb[8] = {0.0f, 0.4f, 0.8f, 1.5f, 3.0f, 6.0f, 12.0f, 24.0f};
+    Lfo l;
+    l.held = (w7 & 0x8000u) != 0;
+    l.rate = kHz[(w7 >> 10) & 31u] / static_cast<float>(kRate);
+    l.pitch_wave = (w7 >> 8) & 3u, l.pitch_cents = kCents[(w7 >> 5) & 7u];
+    l.level_wave = (w7 >> 3) & 3u, l.level_db = kDb[w7 & 7u];
+    return l;
+}
+// A wave at `at` (0-1) from 0 to 1 (`bipolar`: -1 to 1); noise is the channel's.
+float lfo_wave(unsigned wave, float at, float noise, bool bipolar) {
+    float v;
+    switch (wave) {
+    case 0: v = at; break;                               // saw
+    case 1: v = at < 0.5f ? 0.0f : 1.0f; break;          // square
+    case 2: v = 1.0f - std::abs(2.0f * at - 1.0f); break;  // triangle
+    default: v = noise; break;
+    }
+    return bipolar ? 2.0f * v - 1.0f : v;
+}
+// The LFO `frames` on.
+void advance_lfo(Channel& c, const Lfo& l, size_t frames) {
+    if (l.held) {
+        c.lfo = 0;
+        return;
+    }
+    const float at = c.lfo + l.rate * static_cast<float>(frames);
+    const auto cycles = static_cast<uint32_t>(at);
+    c.lfo = at - static_cast<float>(cycles);
+    // Noise: a new value each time the LFO passes its start, from a 32-bit shift register.
+    if (cycles) {
+        c.noise_state ^= c.noise_state << 13, c.noise_state ^= c.noise_state >> 17, c.noise_state ^= c.noise_state << 5;
+        c.noise = static_cast<float>(c.noise_state >> 8) / 16777216.0f;
+    }
+}
 
 int16_t pcm16(uint32_t a) { return static_cast<int16_t>(g_ram[a & kRamMask] | g_ram[(a + 1) & kRamMask] << 8); }
 
@@ -141,6 +276,48 @@ void key_on(unsigned n) {
     c.start = ((w0 & 0x7Fu) << 16 | reg(n * 0x80u + 4)) & kRamMask;
     c.now = c.before = decode_next(c, 0);
     if (reg(n * 0x80u + 8) == 0) c.saved = true, c.saved_signal = c.signal, c.saved_step = c.step, c.saved_sample = c.now;
+    // An attack at once (AR 31 for most pitches) is at full level from the first sample.
+    if (envelope(reg(n * 0x80u + 0x10), reg(n * 0x80u + 0x14), reg(n * 0x80u + 0x18)).attack >= kSilent) c.attenuation = 0;
+}
+
+// The envelope over `frames` samples; true when a release reached silence
+// (the channel is then off). `past_loop_start`: for LPSLNK.
+bool advance_envelope(Channel& c, const Envelope& e, uint64_t frames, bool past_loop_start) {
+    // Moves the attenuation by `step` a sample towards `target`; true if it got there.
+    const auto approach = [&frames, &c](uint32_t step, uint32_t target) {
+        const bool up = target >= c.attenuation;
+        const uint32_t distance = up ? target - c.attenuation : c.attenuation - target;
+        if (distance == 0) return true;
+        if (step == 0) return false;
+        const uint64_t need = (uint64_t{distance} + step - 1) / step;
+        if (need > frames) {
+            const auto moved = static_cast<uint32_t>(frames * step);
+            c.attenuation = up ? c.attenuation + moved : c.attenuation - moved;
+            frames = 0;
+            return false;
+        }
+        c.attenuation = target;
+        frames -= need;
+        return true;
+    };
+    while (frames) {
+        switch (c.stage) {
+        case kAttack:
+            if (!approach(e.attack, 0) || (e.link && !past_loop_start)) return false;
+            c.stage = kDecay1;
+            break;
+        case kDecay1:
+            if (c.attenuation < e.level && !approach(e.decay1, e.level)) return false;
+            c.stage = kDecay2;
+            break;
+        case kDecay2:
+            approach(e.decay2, kSilent);
+            return false;  // (silent, it stays keyed on)
+        case kRelease:
+            return approach(e.release, kSilent);
+        }
+    }
+    return c.stage == kRelease && c.attenuation >= kSilent;
 }
 
 // LEA is the first sample outside the loop. Step back to LSA or end the
@@ -352,13 +529,18 @@ struct Voice {
     uint32_t lsa, lea;
     bool loop;
     uint32_t step;
-    float left, right;
+    float left, right;  // the direct send's gains, before the envelope
+    float send;         // the effects send's gain (IMXL), before the envelope; 0 none
+    unsigned bus;       // its MIXS (ISEL)
+    Envelope envelope;
+    Lfo lfo;
 };
 struct Stereo {
     float left, right;
 };
 
-void mix_cd(Stereo* out, size_t frames, const float (&left)[2], const float (&right)[2]) {
+// `raw`, if not null: the disc's own samples, for the DSP's inputs (EXTS).
+void mix_cd(Stereo* out, size_t frames, const float (&left)[2], const float (&right)[2], Stereo* raw) {
     while (frames && g_cd.playing) {
         const uint32_t sector = g_cd.at - kFrameOffset;
         const size_t buffered_sectors = g_cd.buffer.size() / kSamplesPerSector;
@@ -371,23 +553,30 @@ void mix_cd(Stereo* out, size_t frames, const float (&left)[2], const float (&ri
             const float l = pcm[2 * i], r = pcm[2 * i + 1];
             out[i].left += l * left[0] + r * left[1];
             out[i].right += l * right[0] + r * right[1];
+            if (raw) raw[i] = {l, r};
         }
         skip_cd(count);
         frames -= count;
         out += count;
+        if (raw) raw += count;
     }
 }
 
-template <unsigned Format>
-void mix_voice(const Voice& v, Stereo* out, size_t frames) {
+// One voice over a block, its envelope's gain going from `from` to `to`
+// across it; with `Send`, also into its effects bus.
+template <unsigned Format, bool Send>
+void mix_voice_as(const Voice& v, Stereo* out, float* bus, size_t frames, float from, float to) {
     Channel& c = *v.channel;
     const auto lsa = v.lsa, lea = v.lea, step = v.step;
     const bool loop = v.loop;
-    const float gain_l = v.left, gain_r = v.right;
+    const float gain_l = v.left, gain_r = v.right, gain_send = v.send;
+    const float slope = (to - from) / static_cast<float>(frames);
     for (size_t i = 0; i < frames; ++i) {
-        const float x = c.before + (c.now - c.before) * (static_cast<float>(c.phase) / kPhaseUnits);
+        const float x = (c.before + (c.now - c.before) * (static_cast<float>(c.phase) / kPhaseUnits)) *
+                        (from + slope * static_cast<float>(i));
         out[i].left += x * gain_l;
         out[i].right += x * gain_r;
+        if constexpr (Send) bus[i] += x * gain_send;
         c.phase += step;
         while (c.phase >= kPhaseUnits) {
             c.phase -= kPhaseUnits;
@@ -395,6 +584,142 @@ void mix_voice(const Voice& v, Stereo* out, size_t frames) {
             if (c.ended) return;
         }
     }
+}
+
+template <unsigned Format>
+void mix_voice(const Voice& v, Stereo* out, float* bus, size_t frames, float from, float to) {
+    if (v.send != 0.0f) mix_voice_as<Format, true>(v, out, bus, frames, from, to);
+    else mix_voice_as<Format, false>(v, out, bus, frames, from, to);
+}
+
+// ---- the effects DSP
+int32_t sign_extend(int64_t v, unsigned bits) {
+    const unsigned shift = 64 - bits;
+    return static_cast<int32_t>(static_cast<int64_t>(static_cast<uint64_t>(v) << shift) >> shift);
+}
+int32_t saturate24(int64_t v) { return static_cast<int32_t>(std::clamp<int64_t>(v, -0x800000, 0x7FFFFF)); }
+
+// The DSP's 16-bit memory words with NOFL clear: a sign, a 4-bit exponent
+// (the copies of the sign dropped from the top, at most 11) and 11 bits of
+// mantissa below the first bit that differs from the sign.
+uint16_t dsp_pack(int32_t value) {
+    const uint32_t v = static_cast<uint32_t>(value) & 0xFFFFFFu, sign = v >> 23;
+    unsigned exponent = 0;
+    while (exponent < 11 && ((v >> (22 - exponent)) & 1u) == sign) ++exponent;
+    const uint32_t mantissa = ((v << exponent) >> 11) & 0x7FFu;
+    return static_cast<uint16_t>(sign << 15 | exponent << 11 | mantissa);
+}
+int32_t dsp_unpack(uint16_t word) {
+    const uint32_t sign = word >> 15, mantissa = word & 0x7FFu;
+    const unsigned exponent = std::min<unsigned>((word >> 11) & 15u, 11);
+    uint32_t v = sign << 23 | mantissa << 11;
+    v |= (exponent < 11 ? sign ^ 1u : sign) << 22;
+    return sign_extend(v, 24) >> exponent;
+}
+
+struct DspStep {
+    uint8_t tra, twa, ira, iwa, ysel, coef, masa, ewa, shift;
+    bool twt, xsel, iwt, table, mwt, mrd, ewt, adrl, frcl, yrl, negb, zero, bsel, nofl, adreb, nxadr;
+};
+struct Dsp {
+    DspStep steps[128];
+    int32_t coef[128];
+    uint16_t madrs[64];
+    int32_t temp[128]{}, mems[32]{}, mixs[16]{}, exts[2]{}, efreg[16]{};
+    int64_t acc = 0;
+    int32_t memory = 0;   // the last memory read, for MEMS
+    int32_t frc = 0, y = 0, adrs = 0;
+    uint32_t dec = 0;     // counts down a sample
+    uint32_t ring_base = 0, ring_mask = 0;  // in words
+} g_dsp;
+
+// The program as the registers hold it now; false if it does nothing heard
+// (no step set, or every EFSDL 0).
+bool load_dsp() {
+    bool heard = false;
+    for (unsigned n = 0; n < 16 && !heard; ++n) heard = (reg(0x2000u + 4 * n) & 0xF00u) != 0;
+    if (!heard) return false;
+    bool any = false;
+    for (unsigned s = 0; s < 128; ++s) {
+        const uint32_t base = 0x3400u + 16 * s;
+        const uint32_t i0 = reg(base), i1 = reg(base + 4), i2 = reg(base + 8), i3 = reg(base + 12);
+        any = any || (i0 | i1 | i2 | i3) != 0;
+        DspStep& d = g_dsp.steps[s];
+        d.tra = (i0 >> 8) & 0x7Fu, d.twt = (i0 >> 7) & 1u, d.twa = i0 & 0x7Fu;
+        d.xsel = (i1 >> 15) & 1u, d.ysel = (i1 >> 13) & 3u, d.ira = (i1 >> 7) & 0x3Fu, d.iwt = (i1 >> 6) & 1u,
+        d.iwa = (i1 >> 1) & 0x1Fu;
+        d.table = (i2 >> 15) & 1u, d.mwt = (i2 >> 14) & 1u, d.mrd = (i2 >> 13) & 1u, d.ewt = (i2 >> 12) & 1u,
+        d.ewa = (i2 >> 8) & 15u, d.adrl = (i2 >> 7) & 1u, d.frcl = (i2 >> 6) & 1u, d.shift = (i2 >> 4) & 3u,
+        d.yrl = (i2 >> 3) & 1u, d.negb = (i2 >> 2) & 1u, d.zero = (i2 >> 1) & 1u, d.bsel = i2 & 1u;
+        d.nofl = (i3 >> 15) & 1u, d.coef = (i3 >> 9) & 0x3Fu, d.masa = (i3 >> 2) & 0x1Fu, d.adreb = (i3 >> 1) & 1u,
+        d.nxadr = i3 & 1u;
+    }
+    if (!any) return false;
+    for (unsigned k = 0; k < 128; ++k) g_dsp.coef[k] = sign_extend(reg(0x3000u + 4 * k) >> 3, 13);
+    for (unsigned k = 0; k < 64; ++k) g_dsp.madrs[k] = static_cast<uint16_t>(reg(0x3200u + 4 * k));
+    const uint32_t ring = reg(0x2804u);
+    g_dsp.ring_base = (ring & 0xFFFu) << 10;
+    g_dsp.ring_mask = (0x2000u << ((ring >> 13) & 3u)) - 1;
+    return true;
+}
+
+// One sample of the program: MIXS and EXTS set; EFREG out.
+void run_dsp() {
+    Dsp& d = g_dsp;
+    std::fill(std::begin(d.efreg), std::end(d.efreg), 0);
+    for (unsigned s = 0; s < 128; ++s) {
+        const DspStep& p = d.steps[s];
+        int32_t input = 0;
+        if (p.ira < 0x20) input = d.mems[p.ira];
+        else if (p.ira < 0x30) input = d.mixs[p.ira - 0x20] * 16;
+        else if (p.ira < 0x32) input = d.exts[p.ira - 0x30] * 256;
+        input = sign_extend(input, 24);
+        if (p.iwt) d.mems[p.iwa] = d.memory;
+        const int32_t t = d.temp[(p.tra + d.dec) & 127u];
+        int64_t b = 0;
+        if (!p.zero) b = p.bsel ? d.acc : t;
+        if (p.negb) b = -b;
+        const int64_t x = p.xsel ? input : t;
+        int32_t y;
+        switch (p.ysel) {
+        case 0: y = d.frc; break;
+        case 1: y = d.coef[p.coef]; break;
+        case 2: y = (d.y >> 11) & 0x1FFF; break;
+        default: y = (d.y >> 4) & 0x0FFF; break;
+        }
+        y = sign_extend(y, 13);
+        if (p.yrl) d.y = input;
+        int32_t shifted;
+        switch (p.shift) {
+        case 0: shifted = saturate24(d.acc); break;
+        case 1: shifted = saturate24(d.acc * 2); break;
+        case 2: shifted = sign_extend(d.acc * 2, 24); break;
+        default: shifted = sign_extend(d.acc, 24); break;
+        }
+        d.acc = sign_extend(((x * y) >> 12) + b, 26);
+        if (p.twt) d.temp[(p.twa + d.dec) & 127u] = shifted;
+        if (p.frcl) d.frc = p.shift == 3 ? shifted & 0xFFF : (shifted >> 11) & 0x1FFF;
+        if ((p.mrd || p.mwt) && (s & 1u)) {
+            uint32_t address = d.madrs[p.masa];
+            if (!p.table) address += d.dec;
+            if (p.adreb) address += static_cast<uint32_t>(d.adrs) & 0xFFFu;
+            if (p.nxadr) ++address;
+            address &= p.table ? 0xFFFFu : d.ring_mask;
+            const uint32_t at = ((address + d.ring_base) * 2) & kRamMask;
+            if (p.mrd) {
+                const auto word = static_cast<uint16_t>(g_ram[at] | g_ram[at + 1] << 8);
+                d.memory = p.nofl ? static_cast<int16_t>(word) * 256 : dsp_unpack(word);
+            }
+            if (p.mwt) {
+                const auto word = p.nofl ? static_cast<uint16_t>(shifted >> 8) : dsp_pack(shifted);
+                g_ram[at] = static_cast<uint8_t>(word), g_ram[at + 1] = static_cast<uint8_t>(word >> 8);
+            }
+        }
+        if (p.adrl) d.adrs = p.shift == 3 ? (shifted >> 12) & 0xFFF : input >> 16;
+        if (p.ewt) d.efreg[p.ewa] += shifted >> 8;
+    }
+    --d.dec;
+    std::fill(std::begin(d.mixs), std::end(d.mixs), 0);
 }
 
 // The mix's last step (18 Wheeler's): a soft knee that approaches the 16-bit
@@ -412,27 +737,44 @@ void limit_output(float& left, float& right) {
     right *= gain;
 }
 
+// A channel heard neither directly nor by its send, or one its envelope keeps silent for good.
+bool inaudible(const Voice& v) {
+    const Channel& c = *v.channel;
+    if (v.left == 0.0f && v.right == 0.0f && v.send == 0.0f) return true;
+    return c.attenuation >= kSilent && !(c.stage == kAttack && v.envelope.attack != 0);
+}
+
+// The envelope over `frames`, and the channel off if a release ended.
+void run_envelope(const Voice& v, uint64_t frames) {
+    Channel& c = *v.channel;
+    if (advance_envelope(c, v.envelope, frames, c.index >= v.lsa || c.looped)) c.ended = true, c.now = c.before = 0;
+}
+
 void render(size_t samples, uint64_t skipped) {
     Voice live[64];
     unsigned count = 0;
     const uint32_t output = reg(0x2800);
-    // MONO: the chip leaves out every pan (the channels' and the external inputs'), both sides alike.
+    // MONO: the chip leaves out every pan (the channels', the external inputs' and the DSP's), both sides alike.
     const bool mono = (output & 0x8000u) != 0;
+    const bool dsp = load_dsp();
     for (unsigned n = 0; n < 64; ++n) {
         Channel& c = g_ch[n];
         if (!c.on || c.ended) continue;
-        const uint32_t base = n * 0x80u, pitch = reg(base + 0x18), levels = reg(base + 0x24);
+        const uint32_t base = n * 0x80u, pitch = reg(base + 0x18), levels = reg(base + 0x24), sends = reg(base + 0x20);
         int oct = static_cast<int>((pitch >> 11) & 15u);
         if (oct >= 8) oct -= 16;
         float l, r;
         pan(mono ? 0u : levels & 0x1Fu, l, r);
-        const float g = send_level((levels >> 8) & 15u) *
-                        total_level((reg(base + 0x28) >> 8) & 0xFFu);
+        const float tl = total_level((reg(base + 0x28) >> 8) & 0xFFu);
+        const float g = send_level((levels >> 8) & 15u) * tl;
         const Voice voice{&c, reg(base + 8), reg(base + 12), (reg(base) & 0x200u) != 0,
-                          (1024u + (pitch & 0x3FFu)) << (oct + 8), l * g, r * g};
+                          (1024u + (pitch & 0x3FFu)) << (oct + 8), l * g, r * g,
+                          dsp ? send_level((sends >> 4) & 15u) * tl : 0.0f, sends & 15u,
+                          envelope(reg(base + 0x10), reg(base + 0x14), pitch), lfo(reg(base + 0x1C))};
         // A silent voice (ADPCM too: its skip decodes as the mix would, whole loop turns left out) isn't mixed.
-        if (voice.left == 0.0f && voice.right == 0.0f) {
+        if (inaudible(voice)) {
             skip_channel(c, voice.lsa, voice.lea, voice.loop, voice.step, skipped + samples);
+            if (!c.ended) run_envelope(voice, skipped + samples);
             continue;
         }
         live[count++] = voice;
@@ -441,18 +783,19 @@ void render(size_t samples, uint64_t skipped) {
         for (unsigned k = 0; k < count; ++k) {
             const Voice& v = live[k];
             skip_channel(*v.channel, v.lsa, v.lea, v.loop, v.step, skipped);
+            if (!v.channel->ended) run_envelope(v, skipped);
         }
         skip_cd(skipped);
     }
     const size_t at = g_out.size();
     g_out.resize(at + samples * 2);
-    if (!count && !g_cd.playing) return;
+    if (!count && !g_cd.playing && !dsp) return;
 
     float cd_l[2]{}, cd_r[2]{};
     bool mix_disc = false;
     if (g_cd.playing) {
         const uint32_t cd_levels[] = {reg(0x2040u), reg(0x2044u)};
-        mix_disc = ((cd_levels[0] | cd_levels[1]) & 0xF00u) != 0;
+        mix_disc = dsp || ((cd_levels[0] | cd_levels[1]) & 0xF00u) != 0;
         if (mix_disc) {
             for (unsigned k = 0; k < 2; ++k) {
                 const uint32_t v = cd_levels[k];
@@ -465,6 +808,14 @@ void render(size_t samples, uint64_t skipped) {
             if (!count) return;
         }
     }
+    float fx_l[16]{}, fx_r[16]{};
+    if (dsp) {
+        for (unsigned k = 0; k < 16; ++k) {
+            const uint32_t v = reg(0x2000u + 4 * k);
+            pan(mono ? 0u : v & 0x1Fu, fx_l[k], fx_r[k]);
+            fx_l[k] *= send_level((v >> 8) & 15u), fx_r[k] *= send_level((v >> 8) & 15u);
+        }
+    }
     // DAC18B (bit 8) leaves two extra bits of mixer headroom: the sum is
     // scaled to the host's 16-bit range before the output limiter.
     const float master = send_level(output & 15u) * ((output & 0x100u) ? 0.25f : 1.0f);
@@ -472,20 +823,64 @@ void render(size_t samples, uint64_t skipped) {
     // state stay hot. Each sample still sums voices in channel order.
     constexpr size_t kBlockFrames = 128;
     Stereo mix[kBlockFrames];
+    Stereo disc[kBlockFrames];
+    float buses[16][kBlockFrames];
     for (size_t first = 0; first < samples;) {
         const size_t frames = std::min(samples - first, kBlockFrames);
         std::fill_n(mix, frames, Stereo{});
+        if (dsp) {
+            for (auto& bus : buses) std::fill_n(bus, frames, 0.0f);
+            std::fill_n(disc, frames, Stereo{});
+        }
         for (unsigned k = 0; k < count; ++k) {
             const Voice& voice = live[k];
-            if (voice.channel->ended) continue;
-            switch (voice.channel->format) {
-            case 0: mix_voice<0>(voice, mix, frames); break;
-            case 1: mix_voice<1>(voice, mix, frames); break;
-            case 2: mix_voice<2>(voice, mix, frames); break;
-            default: mix_voice<3>(voice, mix, frames); break;
+            Channel& c = *voice.channel;
+            // The envelope moves in steps of 16 samples, the gain ramped across each.
+            constexpr size_t kEnvelopeFrames = 16;
+            for (size_t done = 0; done < frames && !c.ended;) {
+                const size_t n = std::min(frames - done, kEnvelopeFrames);
+                float from = envelope_gain(c.attenuation);
+                const bool released = advance_envelope(c, voice.envelope, n, c.index >= voice.lsa || c.looped);
+                float to = released ? 0.0f : envelope_gain(c.attenuation);
+                // The LFO, for these samples: the pitch bent and the level lowered by where it is.
+                Voice bent = voice;
+                if (voice.lfo.active()) {
+                    const Lfo& l = voice.lfo;
+                    if (l.pitch_cents != 0.0f) {
+                        const float cents = l.pitch_cents * lfo_wave(l.pitch_wave, c.lfo, c.noise, true);
+                        bent.step = static_cast<uint32_t>(static_cast<double>(voice.step) * std::exp2(cents / 1200.0f));
+                    }
+                    if (l.level_db != 0.0f) {
+                        const float down = std::pow(10.0f, -l.level_db * lfo_wave(l.level_wave, c.lfo, c.noise, false) / 20.0f);
+                        from *= down, to *= down;
+                    }
+                }
+                advance_lfo(c, voice.lfo, n);
+                Stereo* into = mix + done;
+                float* bus = buses[voice.bus] + done;
+                switch (c.format) {
+                case 0: mix_voice<0>(bent, into, bus, n, from, to); break;
+                case 1: mix_voice<1>(bent, into, bus, n, from, to); break;
+                case 2: mix_voice<2>(bent, into, bus, n, from, to); break;
+                default: mix_voice<3>(bent, into, bus, n, from, to); break;
+                }
+                if (released) c.ended = true, c.now = c.before = 0;
+                done += n;
             }
         }
-        if (mix_disc && g_cd.playing) mix_cd(mix, frames, cd_l, cd_r);
+        if (mix_disc && g_cd.playing) mix_cd(mix, frames, cd_l, cd_r, dsp ? disc : nullptr);
+        if (dsp) {
+            for (size_t i = 0; i < frames; ++i) {
+                for (unsigned k = 0; k < 16; ++k)
+                    g_dsp.mixs[k] = static_cast<int32_t>(std::clamp(buses[k][i] * 16.0f, -524288.0f, 524287.0f));
+                g_dsp.exts[0] = static_cast<int32_t>(disc[i].left), g_dsp.exts[1] = static_cast<int32_t>(disc[i].right);
+                run_dsp();
+                for (unsigned k = 0; k < 16; ++k) {
+                    const auto e = static_cast<float>(std::clamp(g_dsp.efreg[k], -32768, 32767));
+                    mix[i].left += e * fx_l[k], mix[i].right += e * fx_r[k];
+                }
+            }
+        }
         int16_t* out = g_out.data() + at + first * 2;
         for (size_t i = 0; i < frames; ++i) {
             float left = mix[i].left * master, right = mix[i].right * master;
@@ -542,7 +937,7 @@ std::unique_lock<std::mutex> lock() {
 
 bool lock_wanted() { return g_lock_waiters.load(std::memory_order_relaxed) != 0; }
 
-void attach(const uint8_t* registers, const uint8_t* ram, const CdAudio* disc) {
+void attach(const uint8_t* registers, uint8_t* ram, const CdAudio* disc) {
     if (disc != g_disc) {
         if (g_cd.reading.valid()) g_cd.reading.wait();
         g_cd = Cd{};
@@ -570,10 +965,14 @@ void sync() {
 void key_execute() {
     for (unsigned n = 0; n < 64; ++n) {
         const bool kyonb = reg(n * 0x80u) & 0x4000u;
-        // A channel that played to its end is off for the chip (released), so a key on starts it
-        // again; before, only a key off first let it play once more.
-        if (kyonb && (!g_ch[n].on || g_ch[n].ended)) key_on(n);
-        else if (!kyonb && g_ch[n].on) g_ch[n] = Channel{};
+        // A channel that played to its end is off for the chip, so a key on starts it again; a
+        // releasing one starts over too. A key off releases at RR: the channel is off once silent.
+        Channel& c = g_ch[n];
+        if (kyonb && (!c.on || c.ended || c.stage == kRelease)) key_on(n);
+        else if (!kyonb && c.on) {
+            if (c.ended) c = Channel{};
+            else c.stage = kRelease;
+        }
     }
 }
 
@@ -596,8 +995,8 @@ uint32_t monitor(uint32_t offset, unsigned size) {
     Channel& c = g_ch[(reg(0x280C) >> 8) & 63u];
     uint32_t v = c.index & 0xFFFFu;
     if (offset < 0x2814) {
-        // A sounding channel is at full level. A silent one is released.
-        v = c.on && !c.ended ? 0u : (3u << 13 | 0x1FFFu);
+        // A sounding channel's envelope stage and attenuation (13 bits); one that is off, released and silent.
+        v = c.on && !c.ended ? uint32_t{c.stage} << 13 | (c.attenuation >> kEnvShift) << 3 : (3u << 13 | 0x1FFFu);
         if (c.looped) v |= 0x8000u;
         // Acknowledge LP only when the read includes the byte carrying bit 15.
         if (size > 1 || (offset & 1u)) c.looped = false;

@@ -4,7 +4,8 @@
 // The channels play from the registers the driver stand-in writes
 // (aica.cpp): the start address, the loop's start and end, the format
 // (16- and 8-bit PCM, 4-bit ADPCM and its long-stream form), loop on or off, octave and FNS, the
-// direct send level and pan, the total level; a channel starts and stops
+// direct send level and pan, the total level, the amplitude envelope, the
+// effects sends and the effects DSP; a channel starts and is released
 // when KYONEX is written, each by its own KYONB, as on the chip. CD audio
 // is the drive's: frame addresses advance 75 a second while it plays, and
 // its samples come from the dump's audio tracks.
@@ -31,13 +32,14 @@ namespace dreamcast::sound {
 constexpr unsigned kRate = 44100;  // the chip's output rate
 
 // The lock, and the chip's state under it. `registers` is the sound chip's
-// register file (64 KB, aica.cpp), `ram` its 2 MB of sound RAM.
+// register file (64 KB, aica.cpp), `ram` its 2 MB of sound RAM (the DSP
+// writes its ring buffer there).
 std::unique_lock<std::mutex> lock();
 // Another thread waits in lock(). A holder that keeps the lock from one access to the next (a
 // lifted sound CPU's thread) lets it in when it lets go, rather than taking the lock straight back.
 bool lock_wanted();
 // `disc`: CD audio's tracks and samples (cd_audio.hpp); null where there is none.
-void attach(const uint8_t* registers, const uint8_t* ram, const CdAudio* disc);
+void attach(const uint8_t* registers, uint8_t* ram, const CdAudio* disc);
 
 // With the lock held:
 void sync();          // render up to the present guest time
@@ -46,7 +48,7 @@ void key_execute();   // KYONEX written: each channel keyed on or off by its KYO
 // As of the last sync (the driver's per-frame work syncs once, then reads
 // every channel at that one moment):
 uint32_t position(unsigned channel);  // the sample a channel plays (its CA)
-bool finished(unsigned channel);      // a channel without a loop has played to its loop end
+bool finished(unsigned channel);      // a channel without a loop has played to its loop end, or a release ended
 // The chip's monitor: 0x2810 (LP bit 15, cleared by reading the high byte; SGC bits 14-13;
 // EG bits 12-0) and 0x2814 (CA) of the channel 0x280C's MSLC (bits 13-8) selects.
 uint32_t monitor(uint32_t offset, unsigned size);

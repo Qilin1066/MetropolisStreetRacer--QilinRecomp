@@ -99,8 +99,10 @@ void store_register(uint32_t off, uint32_t old, uint32_t value) {
     const uint32_t word = (off & 0x7Fu) / 4;
     const bool channels = off < 0x2000u;
     const bool key = channels && word == 0 && (value & 0x8000u);
-    const bool affects_mix = channels ? (word <= 3 || word == 6 || word == 9 || word == 10)
-                                      : (off == 0x2800u || off == 0x2040u || off == 0x2044u);
+    // (Every channel word: the envelope, the LFO and the sends too; the output, the effect
+    // mixer, the ring buffer and the DSP's program, coefficients and addresses.)
+    const bool affects_mix = channels || off == 0x2800u || off == 0x2804u || (off >= 0x2000u && off < 0x2048u) ||
+                             (off >= 0x3000u && off < 0x3C00u);
     if (key || (affects_mix && (old & 0xFFFFu) != (value & 0xFFFFu))) sound::sync();
     if (key) value &= ~0x8000u;  // KYONEX is a strobe, KYONB is retained.
     std::memcpy(g_regs + off, &value, 4);
