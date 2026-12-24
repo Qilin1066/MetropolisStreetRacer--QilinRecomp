@@ -489,6 +489,7 @@ int main() {
     off(4);
 
     // ---- the effects DSP: channel 6 sends only to MIXS 0 (IMXL 15, DISDL 0); EFSDL 15 hears EFREG 0.
+    // The AICA's step layout: TRA 14-9, TWT 8, TWA 7-1 (word 0); MASA 14-9 (word 3); step n's coefficient is COEF n.
     const auto dsp_step = [](unsigned step, uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3) {
         word(0x3400 + 16 * step, i0), word(0x3404 + 16 * step, i1), word(0x3408 + 16 * step, i2), word(0x340C + 16 * step, i3);
     };
@@ -529,13 +530,14 @@ int main() {
         const auto out = play(4);
         passed &= expect(out[2] == 0 && out[3] == 0, "EFSDL 0 leaves the DSP's output out");
     }
-    // A coefficient of one half, through TEMP a sample later (TWA 0, then TRA 1: the ring moves by one each sample).
+    // Step 0's coefficient of one half, through TEMP a sample later (TWA 5, then TRA 6: the ring moves by one each
+    // sample). COEF 1 and 3 hold a decoy, should a step take another's coefficient.
     clear_dsp();
-    word(0x3004, 0x4000);
-    dsp_step(0, 0, kInput, kZero, 1u << 9);  // COEF 1
-    dsp_step(1, 0x80, 0, kZero, 0);         // TWT to TEMP 0
-    word(0x3000, 0x7FF8);
-    dsp_step(2, 1u << 8, 0x2000, kZero, 0);  // X = TEMP[1], YSEL 1, COEF 0
+    word(0x3000, 0x4000), word(0x3004, 0x2000), word(0x300C, 0x2000);
+    dsp_step(0, 0, kInput, kZero, 1u << 9);  // (bit 9 of word 3 is MASA's, nothing here)
+    dsp_step(1, 1u << 8 | 5u << 1, 0, kZero, 0);  // TWT to TEMP 5
+    word(0x3008, 0x7FF8);
+    dsp_step(2, 6u << 9, 0x2000, kZero, 0);  // X = TEMP[6], YSEL 1: COEF 2
     dsp_step(3, 0, 0, kZero | kOut, 0);
     word(0x2000, 0xF00);
     {
@@ -547,13 +549,13 @@ int main() {
     // The memory ring: written as a float word (MWT, NOFL 0) and read back a sample later (MRD, then IWT into MEMS 0).
     clear_dsp();
     word(0x2804, 0x100);
-    word(0x3000, 0x7FF8);
-    word(0x3200, 0), word(0x3204, 1);       // MADRS 0 and 1
-    dsp_step(0, 0, kInput, kZero, 0);       // ACC = MIXS 0
-    dsp_step(1, 0, 0, kZero | 0x4000, 0);   // MWT at MADRS 0 + DEC
-    dsp_step(3, 0, 0, kZero | 0x2000, 1u << 2);  // MRD at MADRS 1 + DEC: last sample's word
-    dsp_step(5, 0, 0x40, kZero, 0);         // IWT: MEMS 0
-    dsp_step(6, 0, 0xA000, kZero, 0);       // X = MEMS 0 (IRA 0), Y = COEF 0
+    word(0x3000, 0x7FF8), word(0x3018, 0x7FF8);  // COEF 0 and 6
+    word(0x3200, 0), word(0x3200 + 4 * 33, 1);   // MADRS 0 and 33 (MASA is six bits)
+    dsp_step(0, 0, kInput, kZero, 0);            // ACC = MIXS 0
+    dsp_step(1, 0, 0, kZero | 0x4000, 0);        // MWT at MADRS 0 + DEC
+    dsp_step(3, 0, 0, kZero | 0x2000, 33u << 9); // MRD at MADRS 33 + DEC: last sample's word
+    dsp_step(5, 0, 0x40, kZero, 0);              // IWT: MEMS 0
+    dsp_step(6, 0, 0xA000, kZero, 0);            // X = MEMS 0 (IRA 0), Y = COEF 6
     dsp_step(7, 0, 0, kZero | kOut, 0);
     word(0x2000, 0xF00);
     {
@@ -561,6 +563,17 @@ int main() {
         bool delayed = true;
         for (unsigned k = 3; k < 17; ++k) delayed = delayed && std::abs(out[2 * k] - ramp[(k + 7) % 8]) <= 8;
         passed &= expect(delayed, "the memory ring keeps a float word a sample");
+    }
+    // A quiet signal (a 24-bit value under 4096, the float word's largest exponent) keeps its 11 low bits
+    // (they were cut to 11 bits below the top one, 3000 read back as 952).
+    {
+        const int16_t quiet[8] = {9, 10, 11, 12, 13, 14, 15, 9};
+        std::memcpy(g_ram + 0x9000, quiet, sizeof quiet);
+        const auto out = play(17);
+        bool kept = true;
+        for (unsigned k = 3; k < 17; ++k) kept = kept && std::abs(out[2 * k] - quiet[k % 8]) <= 1;  // (17 samples on)
+        passed &= expect(kept, "the memory ring's float word keeps a quiet signal");
+        std::memcpy(g_ram + 0x9000, ramp, sizeof ramp);
     }
     clear_dsp();
     key(6, false);

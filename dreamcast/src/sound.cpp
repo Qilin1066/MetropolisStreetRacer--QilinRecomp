@@ -44,8 +44,12 @@
 // it; the filter a state-variable one (trapezoidal), which stays exact down
 // to the chart's fraction of a hertz in floats, where a biquad's don't.
 //
-// The effects DSP (0x3000-0x45C7): COEF (128 13-bit coefficients), MADRS (64
-// addresses), MPRO (128 steps of 64 bits), run once a sample over its inputs:
+// The effects DSP (0x3000-0x45C7): COEF (128 13-bit coefficients, step n
+// multiplying by COEF n), MADRS (64 addresses), MPRO (128 steps of 64 bits,
+// four 16-bit words: TRA 14-9, TWT 8, TWA 7-1; XSEL 15, YSEL 14-13, IRA 12-7,
+// IWT 6, IWA 5-1; TABLE 15, MWT 14, MRD 13, EWT 12, EWA 11-8, ADRL 7, FRCL 6,
+// SHIFT 5-4, YRL 3, NEGB 2, ZERO 1, BSEL 0; NOFL 15, MASA 14-9, ADREB 8,
+// NXADR 7; bit 0 of the first two words unused), run once a sample over its inputs:
 // MIXS, the channels' sends (word 8: IMXL 7-4, a level as DISDL; ISEL 3-0,
 // the bus), EXTS (the CD inputs) and MEMS (its reads of a ring buffer in sound
 // RAM, RBP and RBL at 0x2804), with TEMP its own 128-word delay ring. Its 16
@@ -765,25 +769,27 @@ int32_t sign_extend(int64_t v, unsigned bits) {
 int32_t saturate24(int64_t v) { return static_cast<int32_t>(std::clamp<int64_t>(v, -0x800000, 0x7FFFFF)); }
 
 // The DSP's 16-bit memory words with NOFL clear: a sign, a 4-bit exponent
-// (the copies of the sign dropped from the top, at most 11) and 11 bits of
-// mantissa below the first bit that differs from the sign.
+// (the copies of the sign dropped from the top, at most 12) and 11 bits of
+// mantissa. Below 12 the mantissa follows the first bit that differs from
+// the sign, which is left out; at 12 (values within 11 bits) it is the value's
+// low 11 bits as they are.
 uint16_t dsp_pack(int32_t value) {
     const uint32_t v = static_cast<uint32_t>(value) & 0xFFFFFFu, sign = v >> 23;
     unsigned exponent = 0;
-    while (exponent < 11 && ((v >> (22 - exponent)) & 1u) == sign) ++exponent;
-    const uint32_t mantissa = ((v << exponent) >> 11) & 0x7FFu;
+    while (exponent < 12 && ((v >> (22 - exponent)) & 1u) == sign) ++exponent;
+    const uint32_t mantissa = exponent < 12 ? ((v << exponent) >> 11) & 0x7FFu : v & 0x7FFu;
     return static_cast<uint16_t>(sign << 15 | exponent << 11 | mantissa);
 }
 int32_t dsp_unpack(uint16_t word) {
-    const uint32_t sign = word >> 15, mantissa = word & 0x7FFu;
-    const unsigned exponent = std::min<unsigned>((word >> 11) & 15u, 11);
+    const uint32_t sign = word >> 15, mantissa = word & 0x7FFu, field = (word >> 11) & 15u;
+    const unsigned exponent = std::min<unsigned>(field, 11);
     uint32_t v = sign << 23 | mantissa << 11;
-    v |= (exponent < 11 ? sign ^ 1u : sign) << 22;
+    v |= (field < 12 ? sign ^ 1u : sign) << 22;
     return sign_extend(v, 24) >> exponent;
 }
 
 struct DspStep {
-    uint8_t tra, twa, ira, iwa, ysel, coef, masa, ewa, shift;
+    uint8_t tra, twa, ira, iwa, ysel, masa, ewa, shift;
     bool twt, xsel, iwt, table, mwt, mrd, ewt, adrl, frcl, yrl, negb, zero, bsel, nofl, adreb, nxadr;
 };
 struct Dsp {
@@ -810,14 +816,15 @@ bool load_dsp() {
         const uint32_t i0 = reg(base), i1 = reg(base + 4), i2 = reg(base + 8), i3 = reg(base + 12);
         any = any || (i0 | i1 | i2 | i3) != 0;
         DspStep& d = g_dsp.steps[s];
-        d.tra = (i0 >> 8) & 0x7Fu, d.twt = (i0 >> 7) & 1u, d.twa = i0 & 0x7Fu;
+        // (Not the Saturn's SCSP layout: TEMP's addresses sit a bit higher, and MADRS's
+        // is six bits there; the coefficient is the step's own.)
+        d.tra = (i0 >> 9) & 0x7Fu, d.twt = (i0 >> 8) & 1u, d.twa = (i0 >> 1) & 0x7Fu;
         d.xsel = (i1 >> 15) & 1u, d.ysel = (i1 >> 13) & 3u, d.ira = (i1 >> 7) & 0x3Fu, d.iwt = (i1 >> 6) & 1u,
         d.iwa = (i1 >> 1) & 0x1Fu;
         d.table = (i2 >> 15) & 1u, d.mwt = (i2 >> 14) & 1u, d.mrd = (i2 >> 13) & 1u, d.ewt = (i2 >> 12) & 1u,
         d.ewa = (i2 >> 8) & 15u, d.adrl = (i2 >> 7) & 1u, d.frcl = (i2 >> 6) & 1u, d.shift = (i2 >> 4) & 3u,
         d.yrl = (i2 >> 3) & 1u, d.negb = (i2 >> 2) & 1u, d.zero = (i2 >> 1) & 1u, d.bsel = i2 & 1u;
-        d.nofl = (i3 >> 15) & 1u, d.coef = (i3 >> 9) & 0x3Fu, d.masa = (i3 >> 2) & 0x1Fu, d.adreb = (i3 >> 1) & 1u,
-        d.nxadr = i3 & 1u;
+        d.nofl = (i3 >> 15) & 1u, d.masa = (i3 >> 9) & 0x3Fu, d.adreb = (i3 >> 8) & 1u, d.nxadr = (i3 >> 7) & 1u;
     }
     if (!any) return false;
     for (unsigned k = 0; k < 128; ++k) g_dsp.coef[k] = sign_extend(reg(0x3000u + 4 * k) >> 3, 13);
@@ -848,7 +855,7 @@ void run_dsp() {
         int32_t y;
         switch (p.ysel) {
         case 0: y = d.frc; break;
-        case 1: y = d.coef[p.coef]; break;
+        case 1: y = d.coef[s]; break;
         case 2: y = (d.y >> 11) & 0x1FFF; break;
         default: y = (d.y >> 4) & 0x0FFF; break;
         }
