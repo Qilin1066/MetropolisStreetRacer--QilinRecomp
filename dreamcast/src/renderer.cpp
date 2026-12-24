@@ -9,6 +9,7 @@
 #include "volume_tree.hpp"
 
 #include <algorithm>
+#include <array>
 #include <new>
 #include <functional>
 #include <compare>
@@ -1436,6 +1437,16 @@ struct Renderer::Impl {
         t.generation = generation, t.palette_hash = palette_hash;
         raw.resize(t.bytes);
         src.read(texture::address(tcw), raw.data(), t.bytes);
+        // A mip-mapped 16-bit texture starts with 6 padding bytes before its
+        // smallest (1x1) level. The GPU never reads them and the game doesn't
+        // always write them, so they can hold leftover data. Zero them so the
+        // texture's hash depends only on its pixels. What was there is kept
+        // for the packs named before this was so (below).
+        std::array<uint8_t, 6> unused{};
+        if (texture::mipmapped(tcw) && !texture::vq(tcw) && !texture::paletted(tcw) && raw.size() > unused.size()) {
+            std::copy_n(raw.begin(), unused.size(), unused.begin());
+            std::fill_n(raw.begin(), unused.size(), uint8_t{0});
+        }
         const uint32_t levels = texture::levels(p);
         const PackImage* replacement = nullptr;
         std::filesystem::path dump_file;
@@ -1453,8 +1464,16 @@ struct Renderer::Impl {
                     dump_file.clear();
                 }
             }
-            const PackKey pack{p.width, p.height, hash};
-            if (const auto it = pack_files.find(pack); it != pack_files.end()) {
+            PackKey pack{p.width, p.height, hash};
+            auto it = pack_files.find(pack);
+            if (it == pack_files.end() && !pack_files.empty() && unused != std::array<uint8_t, 6>{}) {
+                // A pack made before they were left out may have the name with those bytes in it.
+                std::copy(unused.begin(), unused.end(), raw.begin());
+                const PackKey old{p.width, p.height, hash_words(shape, 5, hash_bytes(raw.data(), raw.size(), 0xCBF29CE484222325ull))};
+                std::fill_n(raw.begin(), unused.size(), uint8_t{0});
+                if (const auto named = pack_files.find(old); named != pack_files.end()) pack = old, it = named;
+            }
+            if (it != pack_files.end()) {
                 t.pack = pack;
                 if (const auto ready = pack_ready.find(pack); ready != pack_ready.end()) {
                     replacement = &ready->second;
