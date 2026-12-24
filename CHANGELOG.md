@@ -11,6 +11,28 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Android: "Back up saves" and "Restore saves" in the app write and read a zip of the memory card, flash memory, earlier saves and settings, for a new phone or before uninstalling; a restore can be undone at once.
+- Android: "Restore and restart" in the settings menu opens the game again; it only closed it.
+- Building the Android app tries again when a server refuses one of its downloads.
+- Settings menu: "Quit the game" asks first; "Copy details for a report", "Save a screenshot" and "Open the data folder" on the Game page; on Android the phone's Back button opens and closes the menu instead of leaving the game.
+- F12 saves the picture as a PNG in `screenshots/` in the data folder, unless F12 is one of your controls.
+- The window opens where and as large as you left it (maximized too), always within the screen, and can't be made too small to use.
+- New on the Game page, off unless you tick them: pause when another window has the focus, when the computer sleeps, and when a playing controller is disconnected.
+- After the computer has slept the game goes on where it was; its clock used to jump ahead by the whole time.
+- The "F1 or Esc: settings" hint shows at the game's first start only.
+- Controllers: the Share button, back paddles and touch pad can be bound; steering wheels SDL has no layout for work as a controller; a `gamecontrollerdb.txt` in the data folder or beside the game is read; on Linux a controller your account may not read is named, with what to install.
+- Alt+Enter works with the keypad's Enter too, and the picture follows the window's size while you drag its edge.
+- Sound: when it keeps running dry a little more is held ready until it is calm again, so it stops crackling; changing the volume can't hold up the game; two devices of the same name can be told apart.
+- Graphics: if the best graphics card's driver won't start, the next card is used; a processor-drawn one is taken last.
+- Graphics: without enough graphics memory for the internal resolution, MSAA, SMAA or FSR you chose, the game lowers it or goes without and says so, instead of ending.
+- Graphics: AMD FSR 1 no longer reads past the picture's edges when it sharpens (a wrong line of pixels there on some cards); textures share memory, so new scenes load with fewer hitches; without vsync a G-Sync or FreeSync display keeps following the game.
+- After a start that never showed a picture, the next one leaves other programs' Vulkan overlays out; `QILIN_VULKAN_LAYERS=off` always does.
+- Crash reports say what kind of crash it was and where, and on Windows a box gives the reason when the game was started without the launcher. The log names the computer, the graphics driver, overlays and the settings you changed, and says when the game has stood still for ten seconds.
+- Short of memory, the game waits a moment for it instead of ending at once.
+- Ctrl+C, closing the console window, or signing out ends the game properly, with the save being written finished; on Linux and macOS closing the terminal it writes to no longer kills it.
+- The settings file isn't written when nothing changed; an edit you make while the game runs is kept as `.edited`; a settings file that is a link stays one.
+- The launcher is new (40): the big files can go to another folder or drive, split disc images are joined, the window speaks German, French, Spanish and Italian, and a stopped download goes on where it was. The first start after this update compiles the game once in full; later updates compile only what changed.
+- Building it yourself: a source file whose download is refused is tried again three times before the build stops.
 - Sound CPU: at the end of a run (a stop, or the game returning to the boot ROM) the sound chip is no longer unhooked from the lifted sound CPU while that CPU's thread is still running: its session lives, as the disc's CD audio does, until the process ends. The chip's hooks are also published atomically now (shared files from Toy Commander), where they were a plain struct written under that thread, a data race at exit.
 - Sound CPU (shared with 18 Wheeler): the sound driver's register writes and reads reach the sound chip at the driver's own time, not when the computer ran its thread. A timer interrupt taken late (a slow wake, a busy computer) keys its notes on at the timer's tick, and the main loop's writes land at its own clock under the cycle budget. The mixer stays 3 ms behind the present to leave room for that (the chip's `sound::sync_to` and access time, from Toy Commander's shared sound code).
 - Fixed two menu choices that would have stopped the game ("a jump or call to an address with no function"): going back from the list of rounds to practise on a race's opening screen, and opening a car's kudos records from the car model list. The recompiler now finds callbacks known only from a pointer that set the next function's arguments and run on into it, whatever their length and wherever their epilogue ends. (The crash in 0.13.0 on choosing Time Attack's city was Test Drive's, fixed in 0.13.4 and 0.13.10, #12 and #9: the two modes share that screen.)

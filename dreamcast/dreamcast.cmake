@@ -65,7 +65,7 @@ function(qilin_dreamcast_tests game title)
     add_test(NAME dreamcast_aica_reset_test COMMAND dreamcast_aica_reset_test)
 
     # The sound chip's channels as the mixer plays them, by a guest clock of the test's own.
-    add_executable(dreamcast_sound_test dreamcast/tests/sound_test.cpp dreamcast/src/sound.cpp)
+    add_executable(dreamcast_sound_test dreamcast/tests/sound_test.cpp dreamcast/src/sound.cpp host/src/short_memory.cpp)
     target_include_directories(dreamcast_sound_test PRIVATE dreamcast/src recomp/runtime host/include)
     target_link_libraries(dreamcast_sound_test PRIVATE qilin_warnings Threads::Threads)
     add_test(NAME dreamcast_sound_test COMMAND dreamcast_sound_test)

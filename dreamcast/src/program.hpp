@@ -35,8 +35,15 @@ const char* build_line();
 // ends the program, so the launcher's run log has a line to send; and an
 // exception nothing caught, on any thread, with its text (exit code 70).
 // After open_log. On iPadOS only the latter: the host's iOS side reports
-// signals (host/src/ios.cpp).
+// signals (host/src/ios.cpp). From then on, too, an allocation the system refuses is tried again
+// for a moment before it fails (qilin/host/short_memory.hpp).
 void report_crashes();
+
+// Windows: why the program is about to stop, in a box, where the player would see no message of it
+// (started by a double click: the window vanished without a word). report_crashes has it said for
+// crashes and fatal errors; for a stop whose report (rt::report) is printed, the game's main calls
+// it. Nothing elsewhere, nor under the launcher, which shows the messages itself.
+void tell_stop(const char* reason);
 
 // Windows: the process at above-normal priority (QILIN_PRIORITY=normal
 // leaves it normal), so a busy machine's other programs (a build, say) don't

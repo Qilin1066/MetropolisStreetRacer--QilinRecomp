@@ -18,8 +18,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 public final class LauncherActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT_LOG = 2, IMPORT_FOLDER = 3;
-    private Button play, choose, chooseFolder, log;
+    private static final int IMPORT = 1, EXPORT_LOG = 2, IMPORT_FOLDER = 3, BACK_UP = 4, RESTORE = 5;
+    private Button play, choose, chooseFolder, log, backUp, restore;
     private boolean copying;
     private TextView status;
     // The imported disc: a folder holding a CHD, or a GDI or CUE sheet with its tracks.
@@ -82,12 +82,48 @@ public final class LauncherActivity extends Activity {
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "msr-troubleshooting.log"), EXPORT_LOG);
         });
+        backUp = new Button(this); backUp.setText("Back up saves"); backUp.setAllCaps(false); view.addView(backUp);
+        backUp.setOnClickListener(v -> {
+            if (!saveFolder().isDirectory()) { message("No saves yet", "Start the game first."); return; }
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "msr-saves.zip"), BACK_UP);
+        });
+        restore = new Button(this); restore.setText("Restore saves"); restore.setAllCaps(false); view.addView(restore);
+        restore.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Restore saves")
+            .setMessage("Replace this device's saves and settings with those in a zip made by \"Back up saves\"?")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Choose zip", (dialog, which) -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), RESTORE)).show());
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(view); setContentView(scroll);
         update();
         // CI's check of the toolchain in an emulator (a debug APK only): see DeviceBuild.selfTest.
         // Once per launch: not again when the activity is recreated (a rotation, say).
         if (BuildConfig.DEBUG && state == null && getIntent().getBooleanExtra("qilin.selftest", false)) selfTest();
+    }
+    // What a backup holds (SaveArchive leaves some of it out), and the saves a restore replaced, for its Undo.
+    private File saveFolder() { return new File(getFilesDir(), "qilin"); }
+    private File replacedSaves() { return new File(getFilesDir(), "saves-before-restore.zip"); }
+    private void restored() {
+        if (isFinishing() || isDestroyed()) return;
+        new AlertDialog.Builder(this).setTitle("Saves restored").setMessage("The game uses them the next time it starts.")
+            .setPositiveButton("OK", null).setNegativeButton("Undo", (dialog, which) -> {
+                try (InputStream in = new FileInputStream(replacedSaves())) {
+                    SaveArchive.restore(in, getFilesDir().toPath());
+                    message("Undone", "The saves from before are back.");
+                } catch (java.io.IOException e) {
+                    message("Could not undo", Report.describe(e));
+                }
+            }).show();
+    }
+    // "Restore and restart" in the game's menu ends the game's process after writing this file
+    // (dreamcast/src/save_history.cpp): the game is opened again when this screen is back in front.
+    private boolean restartGame() {
+        File marker = new File(getFilesDir(), "restart-game");
+        if (!marker.isFile() || !marker.delete() || copying || !hasVulkan13()
+            || !discFile(this).isFile() || !DeviceBuild.ready(this)) return false;
+        startGame();
+        return true;
     }
     private void startGame() {
         // Once: a second tap before the game's screen came up started a second game activity,
@@ -110,7 +146,7 @@ public final class LauncherActivity extends Activity {
     // Back from the game (or from elsewhere): Play again, and what's there now.
     @Override protected void onResume() {
         super.onResume();
-        update();
+        if (!restartGame()) update();
     }
     private void selfTest() {
         copying = true; update();
@@ -142,6 +178,7 @@ public final class LauncherActivity extends Activity {
     }
     private void update() {
         choose.setEnabled(!copying); chooseFolder.setEnabled(!copying); log.setEnabled(!copying);
+        backUp.setEnabled(!copying); restore.setEnabled(!copying);
         // The screen stays on while a copy or a build runs (minutes): the screen going off sent the
         // app to the background, where Android may stop it part way.
         if (copying) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -201,7 +238,8 @@ public final class LauncherActivity extends Activity {
         if (copying) return;
         Uri uri = data.getData();
         copying = true; update();
-        status.setText(request == EXPORT_LOG ? "Exporting log…" : "Copying disc image…");
+        status.setText(request == EXPORT_LOG ? "Exporting log…" : request == BACK_UP ? "Backing up saves…"
+            : request == RESTORE ? "Restoring saves…" : "Copying disc image…");
         new Thread(() -> {
             try {
                 if (request == IMPORT_FOLDER) {
@@ -230,6 +268,17 @@ public final class LauncherActivity extends Activity {
                         }
                         if (DeviceBuild.installed(this)) DeviceBuild.checkDisc(this, temporary);
                     });
+                } else if (request == BACK_UP) {
+                    try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        if (out == null) throw new java.io.IOException("Cannot write the saves' file.");
+                        SaveArchive.write(saveFolder(), out);
+                    }
+                } else if (request == RESTORE) {
+                    try (OutputStream out = new FileOutputStream(replacedSaves())) { SaveArchive.write(saveFolder(), out); }
+                    try (InputStream in = getContentResolver().openInputStream(uri)) {
+                        if (in == null) throw new java.io.IOException("Cannot read the saves' file.");
+                        SaveArchive.restore(in, getFilesDir().toPath());
+                    }
                 } else if (request == EXPORT_LOG) {
                     try (OutputStream out = getContentResolver().openOutputStream(uri)) {
                         if (out == null) throw new java.io.IOException("Cannot write the log.");
@@ -243,14 +292,15 @@ public final class LauncherActivity extends Activity {
                         }
                     }
                 }
-                runOnUiThread(() -> { copying = false; update(); });
+                runOnUiThread(() -> { copying = false; update(); if (request == RESTORE) restored(); });
             } catch (Exception e) {
-                String title = request == EXPORT_LOG ? "Could not save the log" : "Could not use this disc";
+                String title = request == EXPORT_LOG ? "Could not save the log" : request == BACK_UP ? "Could not back up the saves"
+                        : request == RESTORE ? "Could not restore the saves" : "Could not use this disc";
                 String text = Report.describe(e);
                 runOnUiThread(() -> {
                     copying = false;
                     update();
-                    message(title, text + (request == EXPORT_LOG ? "" : "\n\n\"Save troubleshooting log\" saves the details."));
+                    message(title, text + (request != IMPORT && request != IMPORT_FOLDER ? "" : "\n\n\"Save troubleshooting log\" saves the details."));
                 });
             }
         }, "disc-copy").start();

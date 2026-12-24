@@ -46,6 +46,8 @@ std::string binding_text(const Binding& b);
 std::string binding_label(const Binding& b);
 // The pad buttons that can be bound, by the file's names.
 const char* pad_button_name(uint32_t bit);  // null if it isn't one
+// Settings::window_x and window_y for a window centred on its display (qilin::host::Display::Options).
+inline constexpr int kWindowCentered = INT32_MIN;
 // Keys kept for the program: Escape and F1 (the menu), F3 (frame times), F9 (a capture for a report), F11 (full screen).
 bool key_reserved(const std::string& name);
 
@@ -85,7 +87,14 @@ struct Settings {
     bool performance_overlay = false; // frame rate, 1% and 0.1% lows and frame times in a corner (F3 switches it)
     bool match_refresh = true;        // fullscreen: a refresh that's a multiple of 60 Hz when the desktop's isn't
     bool variable_refresh = false;    // a G-Sync/FreeSync/VRR display: no mode switch, no locking to the refresh
+    // The window as last left, not full screen: its size (0: 1280x960) and place.
+    unsigned window_width = 0, window_height = 0;
+    int window_x = kWindowCentered, window_y = kWindowCentered;
+    bool window_maximized = false;
+    bool pause_unfocused = false;     // parked while another window has the focus
+    bool pause_asleep = false;        // the menu open when the computer wakes
     // [controls]
+    bool pause_on_disconnect = false;  // the menu opens when a controller that plays goes away
     bool rumble = true;  // the Jump Pack's rumble on the controller
     unsigned rumble_strength = 100;  // how strong, in percent
     unsigned stick_deadzone = 0;     // a pad's left stick: this much of its travel from the centre reads as the centre, 0-50 percent
@@ -104,6 +113,8 @@ struct Settings {
     // Session state, never written to the INI. A failed recovery must not
     // let a later menu save or autosave discard the original file.
     bool save_allowed = true;
+    // No settings file was there: the game's first start.
+    bool first_start = false;
 };
 
 Settings default_settings();
@@ -136,7 +147,10 @@ std::string settings_text(const Settings& s);
 // game's messages have it all). Nor does a folder that can't be written.
 Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems = nullptr);
 // Write it back (through a temporary file, so a failure leaves the old one);
-// false if it can't be written.
+// false if it can't be written. A file that has it all already isn't touched (a folder kept in
+// step with another computer sent it anew at each visit to the menu); one somebody else changed
+// since it was read here is kept beside it as <game>.ini.edited; one that is a link is written
+// where it points. (From Road Rage's.)
 bool save_settings(const std::filesystem::path& folder, const Settings& s);
 // save_settings on the file writer's thread (qilin/host/file_writer.hpp), for the saves made in play (F3,
 // F11, the menu closing, the game's sound option): on the thread that draws and presents, the write's sync
@@ -144,6 +158,9 @@ bool save_settings(const std::filesystem::path& folder, const Settings& s);
 // (if given) runs on the writer's thread when it can't be written. A save that must be on the disk before
 // what follows (a restore asked for) waits: qilin::host::file_writer().wait(), then save_settings.
 void save_settings_soon(const std::filesystem::path& folder, const Settings& s, std::function<void()> failed = {});
+// The settings that aren't the defaults', on one line for the log and reports: "msaa = 4, vsync =
+// false", or "none". Names of the player's own devices are left out ("(set)"), the window's place too.
+std::string changed_settings(const Settings& s);
 std::filesystem::path settings_file(const std::filesystem::path& folder);
 
 }  // namespace dreamcast

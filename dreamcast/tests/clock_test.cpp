@@ -14,6 +14,7 @@
 #include "sh4.hpp"
 
 namespace {
+std::atomic<int64_t> host_time{0};  // the host clock of the sleep's check
 dreamcast::InterruptClock* deadline_clock = nullptr;
 std::atomic<unsigned> notifications{0};
 constexpr uint32_t kTmu = 0xFFD80000u, kIpra = 0xFFD00004u;
@@ -201,6 +202,41 @@ int main() {
         std::this_thread::sleep_for(5ms);
         check(notifications.load() == 2, "consumed deadlines do not wake the guest again");
         dreamcast::set_guest_clock_waker(nullptr);
+    }
+    {
+        // The computer asleep for an hour with the game running: read from two threads, the game's
+        // clock goes on where it was, never back; a pause of an hour is no gap.
+        constexpr int64_t second = 1'000'000'000, hour = 3600 * second;
+        host_time = int64_t(dreamcast::guest_ns()) + 10 * hour;
+        dreamcast::set_host_clock([] { return host_time.load(); });
+        const uint64_t base = dreamcast::guest_ns();
+        for (int i = 0; i < 100; ++i) host_time += second / 100, (void)dreamcast::guest_ns();
+        check(dreamcast::guest_ns() - base == uint64_t(second) && !dreamcast::computer_slept(), "a running second is a second");
+        host_time += 3 * second / 2;
+        check(dreamcast::guest_ns() - base == uint64_t(5 * second / 2) && !dreamcast::computer_slept(), "a stall of a second and a half counts");
+        std::atomic<bool> stop{false};
+        std::vector<std::thread> readers;
+        for (unsigned r = 0; r < 2; ++r) readers.emplace_back([&] {
+            uint64_t before = dreamcast::guest_ns();
+            while (!stop.load()) {
+                const uint64_t now = dreamcast::guest_ns();
+                if (now < before || now - base > uint64_t(4 * second)) ++failures;
+                before = now;
+            }
+        });
+        std::this_thread::sleep_for(2ms);
+        host_time += hour;
+        std::this_thread::sleep_for(5ms);
+        stop = true;
+        for (auto& reader : readers) reader.join();
+        const uint64_t awake = dreamcast::guest_ns() - base;
+        check(awake >= uint64_t(5 * second / 2) && awake < uint64_t(3 * second), "an hour's sleep is left out of the game's clock");
+        check(dreamcast::computer_slept() && !dreamcast::computer_slept(), "and told once");
+        dreamcast::pause_guest_time(true);
+        host_time += hour;
+        dreamcast::pause_guest_time(false);
+        check(dreamcast::guest_ns() - base == awake && !dreamcast::computer_slept(), "an hour's pause is a pause");
+        dreamcast::set_host_clock(nullptr);
     }
     std::printf("clock_test: %u failures\n", failures.load());
     return failures.load() ? 1 : 0;

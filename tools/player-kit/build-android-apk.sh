@@ -62,8 +62,16 @@ build_apk() {
     fi
     cp "$build/_deps/sdl3-src/android-project/gradlew" "$project/"
     chmod +x "$project/gradlew"
-    (cd "$project" && ./gradlew --no-daemon --max-workers 2 -PqilinVersion="$version" -PqilinVersionCode="$code" \
-        -PqilinNdk="$ANDROID_NDK" -PqilinAbi="$abi" "$@")
+    # Up to three times, a minute apart, when a server refused or dropped a download (Maven Central's
+    # 429, say); any other error stops at once.
+    for try in 1 2 3; do
+        if (cd "$project" && ./gradlew --no-daemon --max-workers 2 -PqilinVersion="$version" -PqilinVersionCode="$code" \
+            -PqilinNdk="$ANDROID_NDK" -PqilinAbi="$abi" "$@") 2>&1 | tee "$stage/gradle.log"; then return 0; fi
+        [ "$try" != 3 ] && grep -qE 'status code (429|5[0-9][0-9])|response code: (429|5[0-9][0-9])|[Tt]imed out|Connection reset|Could not (GET|HEAD) ' \
+            "$stage/gradle.log" || return 1
+        echo "a download was refused: gradle again in a minute"
+        sleep 60
+    done
 }
 
 build_apk arm64-v8a "$DEVICE_ZIG" assembleRelease

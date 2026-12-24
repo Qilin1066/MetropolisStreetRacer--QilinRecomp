@@ -23,7 +23,7 @@ FSR 1's and SMAA's files are single files, not libraries: CMake downloads each f
 
 Unlike the libraries, these glyphs are committed: `tools/make_romfont.py` generates `shinobi/src/romfont_glyphs.inc` from the pinned file (the developer downloads it; the script checks its hash), as `tools/build_shaders.py` does the shaders. The generated file is a derivative of Unifont and keeps its licence, stated at its top.
 
-`dreamcast/` and `host/` come from Toy Commander--QilinRecomp (same owner, GPL-3.0, merged up to commit `0c4789e`); the present pass's SMAA and FSR from Grabbed by the Ghoulies--QilinRecomp (same owner, GPL-3.0).
+`dreamcast/` and `host/` come from Toy Commander--QilinRecomp (same owner, merged up to commit `0c4789e`); the present pass's SMAA and FSR from Grabbed by the Ghoulies--QilinRecomp (same owner).
 
 ## In the downloads
 

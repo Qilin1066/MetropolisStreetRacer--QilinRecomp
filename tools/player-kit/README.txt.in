@@ -83,6 +83,13 @@ The F1 menu saves its settings there in @GAME@.ini. Copy the whole download
 folder to carry your settings and saves with it. The disc image must still
 be available; choose it again if its path changes.
 
+The big files can go to another folder or drive: More, Room on the disk,
+"Keep them in another folder..." (D:\Games, say).
+That moves build-cache, now and from then on, into a
+"QilinRecomp files" folder there, copied and checked before the old ones go.
+Your saves and settings stay where they are. The game itself is built in
+this folder (work), so unpack the download on the drive you want it on.
+
 The switch from AppData starts fresh once: choose your disc again and set
 your preferences. Old AppData files are left alone. Subsequent updates and
 recompilation keep the portable settings and saves. QILIN_SAVE_DIR still
@@ -91,6 +98,13 @@ overrides the data folder.
 Settings and memory-card saves are kept in %LOCALAPPDATA%\qilin\@GAME@, with
 the disc you chose and the build's cache of compiled files (build-cache).
 The game's log is there too: @GAME@.log, and @GAME@.old.log the run before.
+
+The big files can go to another folder or drive: More, Room on the disk,
+"Keep them in another folder..." (D:\Games, say).
+That moves build-cache, now and from then on, into a
+"QilinRecomp files" folder there, copied and checked before the old ones go.
+Your saves and settings stay where they are. The game itself is built in
+this folder (work), so unpack the download on the drive you want it on.
 @END@
 
 

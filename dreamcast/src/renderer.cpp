@@ -964,7 +964,36 @@ struct Renderer::Impl {
     // The frame buffer's image (created, or created again larger). The old
     // one may still be on the display: it is retired against the next
     // render's fence, without waiting for the display or idling the GPU.
+    // Without the graphics memory for it, the multisampling goes first, then the resolution, by
+    // halves (the game ended there): so until another is asked for, said once (take_refusal).
     Target& target(uint32_t key, float width, uint32_t height) {
+        for (;;) {
+            if (Target* const t = try_target(key, width, height)) return *t;
+            if (samples > 1) {
+                samples_most = samples / 2;
+                set_msaa(asked_samples);
+                refusal = samples > 1 ? "Anti-aliasing is lowered to MSAA " + std::to_string(samples) + "x" : std::string("MSAA is off");
+            } else if (scale > 1) {
+                scale_most = std::max(scale / 2, 1u);
+                scale = scale_most;
+                refusal = "The internal resolution is lowered to " + std::to_string(scale) + "x";
+            } else {
+                qilin::host::die("the graphics card has no memory left, even for the game's own resolution: close other programs");
+            }
+            refusal += ": the graphics card has no memory left for more";
+            std::fprintf(stderr, QILIN_APP ": %s\n", refusal.c_str());
+        }
+    }
+    uint32_t asked_scale = 0, scale_most = UINT32_MAX;     // set_scale's, and the most there is memory for
+    unsigned asked_samples = 1, samples_most = UINT32_MAX;  // set_msaa's
+    std::string refusal;
+
+    void set_scale(uint32_t wanted) {
+        if (wanted != asked_scale) asked_scale = wanted, scale_most = UINT32_MAX;
+        scale = std::min(wanted, scale_most);
+    }
+
+    Target* try_target(uint32_t key, float width, uint32_t height) {
         Target& t = targets[key];
         // Its height only ever grown: renders of one frame may see it a line
         // taller or shorter (Toy Racer's last line is inside one part's clip
@@ -976,13 +1005,17 @@ struct Renderer::Impl {
         const uint32_t w = aspect::extent(double(width) * scale, max_w),
                        h = std::max(aspect::extent(double(height) * scale, max_h), t.scale == scale ? t.colour.height : 0u);
         if (!t.colour.image || t.colour.width != w || t.colour.height != h || t.scale != scale) {
-            const Image replacement = Image::create(gpu, w, h, kColourFormat,
+            Image replacement;
+            if (!Image::try_create(replacement, gpu, w, h, kColourFormat,
                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                (sorting ? VkImageUsageFlags(VK_IMAGE_USAGE_STORAGE_BIT) : VkImageUsageFlags(0)));
+                (sorting ? VkImageUsageFlags(VK_IMAGE_USAGE_STORAGE_BIT) : VkImageUsageFlags(0))))
+                return nullptr;
             // Keep the previous picture available when only its height grew.
             if (t.colour.width != w || t.scale != scale) t.revision = 0;
-            retired_target = t.colour;
+            // (One already retired for this picture: this one is of a size refused since, never drawn.)
+            if (retired_target.image) t.colour.destroy(gpu);
+            else retired_target = t.colour;
             t.colour = replacement;
             t.scale = scale;
             ++remade;
@@ -994,22 +1027,24 @@ struct Renderer::Impl {
             wait();  // only this renderer's work uses them
             const uint32_t grown_w = std::max(w, depth.width), grown_h = std::max(h, depth.height);
             depth.destroy(gpu);
-            depth = Image::create(gpu, grown_w, grown_h, depth_format,
-                                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, 1, samples);
+            if (!Image::try_create(depth, gpu, grown_w, grown_h, depth_format,
+                                   VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, 1, samples))
+                return nullptr;
         }
         if (samples > 1 && (!multisampled.image || multisampled.width < w || multisampled.height < h)) {
             wait();
             ++remade;
             const uint32_t grown_w = std::max(w, multisampled.width), grown_h = std::max(h, multisampled.height);
             multisampled.destroy(gpu);
-            multisampled = Image::create(gpu, grown_w, grown_h, kColourFormat,
-                                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | ((sorting && (sort_sample_counts & samples)) ? VK_IMAGE_USAGE_SAMPLED_BIT : VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT), 1, samples);
+            if (!Image::try_create(multisampled, gpu, grown_w, grown_h, kColourFormat,
+                                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | ((sorting && (sort_sample_counts & samples)) ? VK_IMAGE_USAGE_SAMPLED_BIT : VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT), 1, samples))
+                return nullptr;
         }
-        return t;
+        return &t;
     }
 
     void wait() {
-        check(vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        qilin::host::wait_fence(gpu.device, fence, "a picture");
         collect_timestamps();
     }
 
@@ -1126,7 +1161,13 @@ struct Renderer::Impl {
                 }
             }
         }
-        if (!saver.joinable()) saver = std::thread([this] { save_loop(); });
+        if (!saver.joinable()) {
+            try {
+                saver = std::thread([this] { save_loop(); });
+            } catch (const std::system_error&) {
+                // (None to be had: the pipelines are still written at the end.)
+            }
+        }
         return given;
     }
     void save_loop() {
@@ -1524,7 +1565,8 @@ struct Renderer::Impl {
         }
         const bool new_image = !t.image.image;
         if (new_image) {
-            t.image = Image::create(gpu, width, height, kColourFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, image_levels);
+            constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            t.image = Image::create(gpu, width, height, kColourFormat, usage, image_levels, 1, true);
             if (fresh) ++stats.textures;
         }
         if (replacement) queue_upload(t.image, replacement->pixels.data(), new_image);
@@ -2506,7 +2548,8 @@ struct Renderer::Impl {
     // the depth buffer and the multisampled image are made again for it; the
     // pictures already drawn stay.
     void set_msaa(unsigned count) {
-        const uint32_t n = gpu.samples_up_to(count);  // a count the device takes (not every one below its most)
+        if (count != asked_samples) asked_samples = count, samples_most = UINT32_MAX;
+        const uint32_t n = gpu.samples_up_to(std::min(count, samples_most));  // a count the device takes (not every one below its most)
         if (n == samples) return;
         wait();  // only this renderer's work uses them
         for (auto& [k, p] : pipelines) vkDestroyPipeline(gpu.device, p, nullptr);
@@ -2665,7 +2708,8 @@ Picture Renderer::draw(const Source& source) {
 }
 void Renderer::set_anisotropy(unsigned level) { impl_->set_anisotropy(level); }
 void Renderer::set_msaa(unsigned samples) { impl_->set_msaa(samples); }
-void Renderer::set_scale(uint32_t scale) { impl_->scale = std::max(scale, 1u); }
+void Renderer::set_scale(uint32_t scale) { impl_->set_scale(std::max(scale, 1u)); }
+std::string Renderer::take_refusal() { return std::exchange(impl_->refusal, {}); }
 void Renderer::set_texture_packs(const std::filesystem::path& load, const std::filesystem::path& dump) { impl_->set_texture_packs(load, dump); }
 void Renderer::reload_texture_packs() { impl_->set_texture_packs(impl_->pack_load, impl_->pack_dump, true); }
 void Renderer::wait_texture_packs() {

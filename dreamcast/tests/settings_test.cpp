@@ -64,7 +64,10 @@ bool same(const tc::Settings& a, const tc::Settings& b) {
         a.texture_packs != b.texture_packs || a.dump_textures != b.dump_textures ||
         a.rumble_strength != b.rumble_strength || a.volume != b.volume || a.mute_unfocused != b.mute_unfocused ||
         a.sound_device != b.sound_device || a.stick_deadzone != b.stick_deadzone || a.low_latency != b.low_latency || a.smaa != b.smaa || a.fsr != b.fsr ||
-        a.sharpness != b.sharpness || a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.frame_rate != b.frame_rate)
+        a.sharpness != b.sharpness || a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.frame_rate != b.frame_rate ||
+        a.window_width != b.window_width || a.window_height != b.window_height || a.window_x != b.window_x || a.window_y != b.window_y ||
+        a.window_maximized != b.window_maximized || a.pause_unfocused != b.pause_unfocused || a.pause_asleep != b.pause_asleep ||
+        a.pause_on_disconnect != b.pause_on_disconnect)
         return false;
     for (unsigned c = 0; c < tc::kControlCount; ++c)
         if (a.controls[c] != b.controls[c]) return false;
@@ -275,10 +278,21 @@ int main() {
         s.draw_distance = 16;
         s.anisotropy = 8, s.msaa = 8, s.texture_packs = false, s.dump_textures = true, s.rumble_strength = 40, s.volume = 65, s.mute_unfocused = true;
         s.low_latency = false, s.sound_device = "Speakers (Realtek Audio)", s.aspect_w = 16, s.aspect_h = 10, s.frame_rate = 144;
-        s.controls[tc::kCtlL] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
+        s.controls[tc::kCtlL] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}, {Binding::kPad, host::kPadTouchpad, {}},
+                                    {Binding::kPad, host::kPadP4, {}}};
+        s.window_width = 1600, s.window_height = 900, s.window_x = -1200, s.window_y = 40, s.window_maximized = true;
+        s.pause_unfocused = s.pause_asleep = s.pause_on_disconnect = true;
         tc::Settings back;
         std::string e;
         check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "every setting reads back as written");
+    }
+    check(error_of("[display]\nwindow_x = left\n").find("window_x is center") != std::string::npos &&
+              error_of("[display]\nwindow_width = 20\n").find("from 200 to 9999") != std::string::npos, "a window's place and size that aren't");
+    {
+        tc::Settings s = d;
+        check(tc::changed_settings(s) == "none", "the defaults: nothing changed");
+        s.msaa = 4, s.sound_device = "Someone's headset", s.window_x = 5;
+        check(tc::changed_settings(s) == "msaa = 4, sound_device = (set)", "what changed, without the device's name or the window's place");
     }
     check(error_of("[display]\nlook = vhs\n").find("look is plain or crt") != std::string::npos, "an unknown look");
     check(error_of("[display]\nscanlines = 101\n").find("from 0 to 100") != std::string::npos, "scanlines out of range");
@@ -304,6 +318,7 @@ int main() {
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         const tc::Settings s = tc::load_settings(dir);
+        check(s.first_start && !tc::load_settings(dir).first_start, "the first start is told from the next");
         check(same(s, d) && std::filesystem::exists(dir / (QILIN_APP ".ini")), "a missing file is written with the defaults");
         tc::Settings changed = s;
         changed.look = host::Look::crt;
@@ -313,6 +328,32 @@ int main() {
             check(tc::save_settings(dir, changed) && tc::load_settings(dir).volume == i, "repeated settings replacement");
         }
         const auto file = tc::settings_file(dir);
+        {
+            // Unchanged: not written again. Changed by someone else meanwhile: that copy is kept.
+            const auto stamp = std::filesystem::last_write_time(file) - std::chrono::hours(1);
+            std::filesystem::last_write_time(file, stamp);
+            check(tc::save_settings(dir, changed) && std::filesystem::last_write_time(file) == stamp, "nothing changed: the file isn't written");
+            auto edited = file;
+            edited += ".edited";
+            check(!std::filesystem::exists(edited), "nor taken for an edit");
+            const std::string by_hand = "[display]\nmsaa = 8\n";
+            std::ofstream(file, std::ios::binary) << by_hand;
+            changed.volume = 77;
+            std::string kept;
+            bool missing = false;
+            check(tc::save_settings(dir, changed) && qilin::settings_io::read_text(edited, kept, missing) && kept == by_hand &&
+                      tc::load_settings(dir).volume == 77,
+                  "an edit made while the game runs is kept beside the file");
+            std::error_code ec;
+            const auto real = dir / "elsewhere.ini";
+            std::filesystem::rename(file, real);
+            std::filesystem::create_symlink(real, file, ec);  // (Windows: not without the right to)
+            if (!ec) {
+                changed.volume = 78;
+                check(tc::save_settings(dir, changed) && std::filesystem::is_symlink(file) && tc::load_settings(dir).volume == 78,
+                      "a settings file that is a link is written where it points");
+            }
+        }
         std::filesystem::remove(file);
         std::filesystem::create_directory(file);
         std::vector<std::string> problems;

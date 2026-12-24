@@ -439,6 +439,8 @@ int run(int argc, char** argv) {
             qilin::host::ios::show_fatal("The game reached something this port doesn't do yet.");
 #elif defined(__ANDROID__)
             show_android("The game reached something this port doesn't do yet, and has stopped.");
+#else
+            dreamcast::program::tell_stop("The game reached something this port doesn't do yet.");
 #endif
             return 2;
         } catch (const msr::StartGame& start) {

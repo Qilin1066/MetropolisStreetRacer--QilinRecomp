@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compiles the APK's Java against the Android platform and runs its plain-Java
-# test (tests/LauncherTextTest.java) on this computer's JDK, no device needed:
+# tests (tests/) on this computer's JDK, no device needed:
 #   tools/player-kit/android/check-java.sh
 # Needs javac and java (JDK 17) on PATH, or JAVA_HOME set, and ANDROID_HOME
 # with platforms;android-35. The SDL activity and gradle's BuildConfig, which
@@ -31,3 +31,4 @@ printf 'package io.github.qilin1066.msr;\npublic final class BuildConfig { publi
 classes="$scratch/out:$jar"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) classes="$(cygpath -m "$scratch/out");$(cygpath -m "$jar")" ;; esac  # Git Bash: a Windows java
 "${bin}java" -cp "$classes" io.github.qilin1066.msr.LauncherTextTest
+"${bin}java" -cp "$classes" io.github.qilin1066.msr.SaveArchiveTest

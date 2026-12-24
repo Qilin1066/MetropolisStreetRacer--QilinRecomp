@@ -105,9 +105,34 @@ endfunction()
 # domain). Its own CMake project is added by hand (SOURCE_SUBDIR points
 # nowhere) so its test programs stay out of the build.
 include(FetchContent)
+# (Downloaded here, not by FetchContent, whose own tries stop at the first refusal by the server:
+# tried again after these pauses in seconds, as host/host.cmake's files are.)
+set(chdr_url https://github.com/rtissera/libchdr/archive/93d8c239ff0d4e8d7722985992649fce12d2463b.tar.gz)
+set(chdr_sha256 f38fb1b3e907c8927271a57ad6e3c02347eaa2d5803f910880b4b3c3021b3657)
+set(chdr_archive ${CMAKE_BINARY_DIR}/third_party/libchdr.tar.gz)
+if(NOT FETCHCONTENT_SOURCE_DIR_LIBCHDR AND NOT EXISTS ${chdr_archive})
+    foreach(pause 5 15 45 last)
+        file(DOWNLOAD ${chdr_url} ${chdr_archive}.partial TLS_VERIFY ON INACTIVITY_TIMEOUT 60 TIMEOUT 300 STATUS chdr_status)
+        list(GET chdr_status 0 chdr_code)
+        if(chdr_code EQUAL 0)
+            file(SHA256 ${chdr_archive}.partial chdr_got)
+            if(chdr_got STREQUAL chdr_sha256)
+                file(RENAME ${chdr_archive}.partial ${chdr_archive})
+                break()
+            endif()
+            set(chdr_status "it isn't the pinned file: SHA-256 ${chdr_got}")
+        endif()
+        file(REMOVE ${chdr_archive}.partial)
+        if(pause STREQUAL "last")
+            message(FATAL_ERROR "can't download ${chdr_url}: ${chdr_status}")
+        endif()
+        message(STATUS "can't download ${chdr_url} (${chdr_status}): again in ${pause} s")
+        execute_process(COMMAND ${CMAKE_COMMAND} -E sleep ${pause})
+    endforeach()
+endif()
 FetchContent_Declare(libchdr
-    URL https://github.com/rtissera/libchdr/archive/93d8c239ff0d4e8d7722985992649fce12d2463b.tar.gz
-    URL_HASH SHA256=f38fb1b3e907c8927271a57ad6e3c02347eaa2d5803f910880b4b3c3021b3657
+    URL ${chdr_archive}
+    URL_HASH SHA256=${chdr_sha256}
     SOURCE_SUBDIR no-cmake)
 FetchContent_MakeAvailable(libchdr)
 set(qilin_saved_shared ${BUILD_SHARED_LIBS})

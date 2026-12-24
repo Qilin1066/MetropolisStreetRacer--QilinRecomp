@@ -5,6 +5,10 @@
 #include <mutex>
 #include <thread>
 
+#if defined(__linux__)
+#include <time.h>
+#endif
+
 namespace dreamcast {
 
 namespace {
@@ -15,11 +19,33 @@ std::atomic<int64_t> g_paused_at{-1};    // when the current pause began, or -1
 std::atomic<uint64_t> g_sequence{0};  // even: a coherent clock state
 std::atomic<void (*)()> g_wake{nullptr};
 std::mutex g_writer;                // serialise concurrent pause/resume requests
-int64_t since_start() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - g_start).count(); }
+std::atomic<int64_t (*)()> g_host_clock{nullptr};
+// The newest host reading, to within kNote; -1: none yet (a start-up of seconds is no gap).
+std::atomic<int64_t> g_seen{-1};
+std::atomic<unsigned> g_gaps{0};
+constexpr int64_t kNote = 50'000'000, kGap = 2'000'000'000;
+int64_t since_start() {
+    if (int64_t (*const clock)() = g_host_clock.load(std::memory_order_acquire)) return clock();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - g_start).count();
+}
 struct ClockReading {
     uint64_t ns;
     bool paused;
 };
+
+// The gap between the newest reading and now goes to the time spent paused, but for a little: a
+// reading up to kNote newer than the one noted may have been handed out, and time never goes back.
+// (Nobody is woken for it: a deadline's waiter reads the clock again when its wait ends.)
+void leave_out_gap() {
+    const std::lock_guard lock(g_writer);
+    const int64_t seen = g_seen.load(), now = since_start();
+    if (g_paused_at.load() >= 0 || seen < 0 || now - seen < kGap) return;  // (another reader has done it)
+    g_sequence.fetch_add(1);
+    g_paused_total.fetch_add(now - seen - 2 * kNote);
+    g_seen.store(now);
+    g_sequence.fetch_add(1);
+    g_gaps.fetch_add(1);
+}
 
 ClockReading read_guest_clock() {
     // The sound CPU reads this concurrently with the window pausing/resuming.
@@ -35,7 +61,16 @@ ClockReading read_guest_clock() {
         }
         const int64_t at = g_paused_at.load();
         const int64_t total = g_paused_total.load();
+        // (Read before the clock: a reading taken before a gap and used after it isn't one.)
+        int64_t seen = g_seen.load();
         const int64_t now = at >= 0 ? at : since_start();
+        if (at < 0 && g_sequence.load() == sequence) {
+            if (seen >= 0 && now - seen >= kGap) {
+                leave_out_gap();
+                continue;
+            }
+            if (now - seen >= kNote || seen < 0) g_seen.compare_exchange_strong(seen, now);
+        }
         if (g_sequence.load() == sequence) return {static_cast<uint64_t>(now - total), at >= 0};
     }
 }
@@ -52,6 +87,31 @@ std::optional<uint64_t> running_guest_ns() {
 
 bool guest_clock_paused() { return g_paused_at.load() >= 0; }
 
+bool computer_slept() {
+    static std::atomic<unsigned> told{0};
+    const unsigned gaps = g_gaps.load();
+    bool slept = told.exchange(gaps) != gaps;
+#if defined(__linux__)
+    // Its steady clock stands still while it sleeps: no gap to see there; another one counts on.
+    timespec steady{}, boot{};
+    if (clock_gettime(CLOCK_MONOTONIC, &steady) == 0 && clock_gettime(CLOCK_BOOTTIME, &boot) == 0) {
+        static std::atomic<int64_t> ahead{-1};
+        const int64_t now = (int64_t(boot.tv_sec) - steady.tv_sec) * 1000 + (int64_t(boot.tv_nsec) - steady.tv_nsec) / 1'000'000;
+        const int64_t before = ahead.exchange(now);
+        slept |= before >= 0 && now - before >= 2000;
+    }
+#endif
+    return slept;
+}
+
+void set_host_clock(int64_t (*clock)()) {
+    const std::lock_guard lock(g_writer);
+    g_sequence.fetch_add(1);
+    g_host_clock.store(clock);
+    g_seen.store(-1);
+    g_sequence.fetch_add(1);
+}
+
 void set_guest_clock_waker(void (*wake)()) { g_wake.store(wake); }
 
 void pause_guest_time(bool paused) {
@@ -63,7 +123,9 @@ void pause_guest_time(bool paused) {
         if (paused) {
             g_paused_at.store(since_start());
         } else {
-            g_paused_total.fetch_add(since_start() - at);
+            const int64_t now = since_start();
+            g_paused_total.fetch_add(now - at);
+            g_seen.store(now);  // (however long the pause was, it was no gap)
             g_paused_at.store(-1);
         }
         g_sequence.fetch_add(1);

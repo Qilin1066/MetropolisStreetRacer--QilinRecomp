@@ -10,6 +10,7 @@
 // (Look at the picture hides the menu until any key or button); the
 // internal resolution and the graphics device wait for the next start.
 //
+// F12 saves the picture as a PNG in the data folder's screenshots/ (unless F12 is a control).
 // F3 switches the frame times, top left. F9 captures the next frames shown
 // for a report: the pictures as PNG, the log and the settings, in one tar in
 // the data folder's captures/ (from Mario Kart: Double Dash!!'s and Ridge
@@ -60,6 +61,8 @@ public:
     bool quit_requested() const { return quit_; }
     // Said in the hint's place for a while, and in the menu (the settings file's mistakes at start).
     void notify(const std::string& text, uint64_t ms = 20000);
+    // Opens the menu for the player, saying why (the game parks at its next vertical blank).
+    void open_for(const std::string& why);
     // A port can register one game-specific settings tab before opening the window.
     static void set_extra_tab(const char* title, void (*draw)());
     void set_restore_note(const std::string& text) { restore_note_ = text; }
@@ -121,6 +124,10 @@ private:
     void bind(const Binding& b);
     bool take_capture_frame();
     void finish_capture(bool exiting = false);
+    bool key_bound(const char* name) const;
+    void screenshot();             // F12
+    std::string report_details() const;
+    void open_data_folder();
 
     qilin::host::Display& display_;
     Settings& s_;
@@ -141,6 +148,9 @@ private:
     bool wait_release_ = false;  // after a pad button was taken: gamepad navigation back once it's let go
     bool history_loaded_ = false;
     std::vector<SaveBackup> save_history_;
+    std::vector<std::string> refused_pads_;  // controllers this account may not read (Linux)
+    uint64_t refused_asked_ = 0;
+    std::string about_note_;     // said under the About page's buttons
     std::string note_;           // said under the table (what moved where)
     bool restore_pending_ = false;
     std::string restore_note_;   // said under the previous saves (why a restore wasn't done)

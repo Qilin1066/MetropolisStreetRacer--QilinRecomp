@@ -124,6 +124,9 @@ public:
     // list's per-pixel sort are as before. Nothing to do while unchanged.
     void set_msaa(unsigned samples);
     void set_scale(uint32_t scale);
+    // What was lowered since the last call because the graphics card had no memory for it, in words
+    // for the player; empty: nothing. It stays so until another scale or sample count is set.
+    std::string take_refusal();
     // The translucent list in auto-sort mode is sorted for each pixel where
     // the device can (fragment-shader atomics), else triangle by triangle
     // (by their mean depth): off, triangle by triangle everywhere (tests: the

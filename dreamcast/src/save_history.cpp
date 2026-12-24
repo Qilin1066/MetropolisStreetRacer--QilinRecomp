@@ -25,12 +25,17 @@
 #include <io.h>
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
+#endif
+#if defined(__ANDROID__)
+#include <SDL3/SDL_system.h>
 #endif
 
 #include "system.hpp"
 #include "qilin/host/file_store.hpp"
 #include "qilin/host/file_writer.hpp"
+#include "qilin/host/short_memory.hpp"
 #if defined(QILIN_IOS)
 #include "qilin/host/ios.hpp"
 #endif
@@ -146,7 +151,7 @@ void SaveWriter::post(const uint8_t* data, size_t n) {
             const std::lock_guard all(g_writers_m);
             g_writers.push_back(this);
             try {
-                std::thread([this] { run(); }).detach();  // runs until the process ends
+                qilin::host::needed_thread([this] { run(); }).detach();  // runs until the process ends
             } catch (...) {
                 // No worker can drain a registered writer if thread creation fails.
                 g_writers.pop_back();
@@ -696,7 +701,7 @@ void set_command_line(int argc, char** argv) {
 void restart_program(std::string& error) {
     error.clear();
     std::fflush(nullptr);
-#if !defined(QILIN_IOS)
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
     const auto restart_failed = [&](const std::error_code& reason) {
         error = "The restore is queued. Close and reopen the game to apply it.";
         if (reason) error += " Automatic restart failed (" + reason.message() + ").";
@@ -706,6 +711,19 @@ void restart_program(std::string& error) {
     // An app can't start itself again: the restore is done when the player
     // opens it again (the request is written already).
     qilin::host::ios::tell(QILIN_APP_TITLE, "The save is restored when the game starts again. It closes now: open it again from the Home Screen.");
+    std::fflush(nullptr);
+    std::_Exit(0);  // guest threads are parked on host threads: no static destructors
+#elif defined(__ANDROID__)
+    // Nor can an Android app start its process again: execvp of its arguments failed, and the restore
+    // waited for a start by hand. The game's process ends, and the launcher, in its own process, sees
+    // this file when it comes back in front and opens the game again. (From Billy Hatcher's.)
+    if (const char* files = SDL_GetAndroidInternalStoragePath(); files && *files) {
+        const std::string marker = std::string(files) + "/restart-game";
+        if (std::FILE* f = std::fopen(marker.c_str(), "w")) {
+            std::fputs("a save restore\n", f);
+            std::fclose(f);
+        }
+    }
     std::fflush(nullptr);
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #elif defined(_WIN32)
@@ -752,6 +770,10 @@ void restart_program(std::string& error) {
     std::vector<char*> argv;
     for (std::string& a : g_args) argv.push_back(a.data());
     argv.push_back(nullptr);
+    // Only the standard streams go on: the data folder's lock, the disc, the sound's and the
+    // graphics' devices stayed open in the program started in this one's place.
+    for (int fd = 3; fd < 1024; ++fd)
+        if (const int flags = fcntl(fd, F_GETFD); flags >= 0) fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
     execvp(argv[0], argv.data());  // returns only on failure
     restart_failed({errno, std::generic_category()});
 #endif

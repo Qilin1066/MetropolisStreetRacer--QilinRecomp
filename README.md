@@ -45,7 +45,7 @@ The boot filename in `IP.BIN` can use a different case or include an ISO version
 ### Play
 
 - **Controller and keyboard** — any gamepad, with the Jump Pack as rumble and its strength adjustable; every control rebindable in the game
-- **Settings menu in the game** — F1, Esc or Back + Start
+- **Settings menu in the game** — F1, Esc or Back + Start; F12 saves a screenshot
 - **Save history** — a copy of the memory card is kept before each save, and the menu puts an earlier one back
 - **Windows, Linux and macOS** — on x86-64 and ARM64 (a Raspberry Pi 4 or 5 included), with a launcher that builds the game from your disc; and the iPad, built and installed from the Mac
 - **Bug reports in one key** — F9 captures the next pictures, the log and the settings into one file
@@ -92,6 +92,8 @@ Each release also has `MetropolisStreetRacer--QilinRecomp-X.Y.Z-android.apk`, fo
 2. Open **Metropolis Street Racer** and choose your disc: **Choose game (CHD file)** for a `.chd`, or **Choose a GDI or CUE folder** for a folder holding the `.gdi` or `.cue` and its track files. It's copied into the app (only the sheet and the tracks it names), so the device needs room for the image, and more for the build. Changing to another disc keeps the current copy until the new one is complete, unless there's only room for one.
 3. Tap **Build game** and keep the app on screen until it says **Ready to play** (the screen stays on meanwhile): the app recompiles and compiles the game on the device, which takes a while. Then **Play**. Connect a game controller (or a keyboard) to play: there are no touch controls.
 
+**Back up saves** writes your saves and settings to a zip where you choose, and **Restore saves** reads it back: Android deletes them with the app when it is uninstalled.
+
 If something goes wrong, **Save troubleshooting log** saves the game's logs and the build's in one file to send with a report.
 
 The APK is built by `.github/workflows/android-apk.yml` (`tools/player-kit/build-android-apk.sh`, the app in `tools/player-kit/android/`, whose Java `tools/player-kit/android/check-java.sh` checks without a device), which also runs the app's on-device toolchain check in an x86_64 Android emulator before each release (a self-test build of the app for that emulator, with x86_64 tools: the ARM64 APK's own compiler isn't run there).
@@ -117,7 +119,7 @@ build-game/msr path/to/game.cue                            # or the extracted fo
 
 A controller, or the keyboard, is the pad on port A. Keys: Z X A S for A B X Y, Return for Start, I J K L for the d-pad, arrows for the stick, Q and W for the triggers; all can be rebound.
 
-- **F1** or **Esc** (controller: Back + Start): settings. **F3**: frame times. **F9**: capture the next frames for a bug report (with the log and the settings, one `.tar` in `captures` in the data folder: send it). **F11** or **Alt+Enter**: full screen.
+- **F1** or **Esc** (controller: Back + Start): settings. **F3**: frame times. **F12**: save a screenshot. **F9**: capture the next frames for a bug report (with the log and the settings, one `.tar` in `captures` in the data folder: send it). **F11** or **Alt+Enter**: full screen.
 - The menu sets resolution, the aspect ratio (wider than 4:3, races and the attract demo show more of the world, with the HUD's corner pieces at the screen's corners; the menus stay 4:3), the frame rate in races (`original` 30, a number up to 1000, the display's refresh or unlimited, with the cars' physics kept at the original's step), anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode (this USA disc's text is English whatever the language).
 - `msr.ini`, the memory card, flash memory, F9's captures and the log (`msr.log`, and `msr.old.log` the run before) live in `%LOCALAPPDATA%\qilin\msr`, `~/Library/Application Support/qilin/msr` or `$XDG_DATA_HOME/qilin/msr` (default `~/.local/share/qilin/msr`); `MSR_SAVE_DIR` overrides, and `QILIN_SAVE_DIR` when `MSR_SAVE_DIR` isn't set.
 - The game's own Clock Settings and Time Zone Select screens come up at every start: its races follow the time of day. Both start at the computer's own time and time zone.
@@ -213,7 +215,7 @@ Releases are tagged `vX.Y.Z` on GitHub, and every release is recorded in [`CHANG
 
 ## Licence
 
-All rights reserved. No license is granted for this project's own code or documentation. Previously released versions remain subject to the licenses under which they were distributed. Third-party libraries (zlib, MIT, Apache-2.0) and the GNU Unifont glyphs standing in for the boot ROM's font are listed with their licences in [`THIRD_PARTY.md`](THIRD_PARTY.md).
+All rights reserved. No licence is granted for this project's own code or documentation: nobody may use, copy, change or distribute it without the owner's explicit written permission ([LICENSE](LICENSE)). Previously released versions remain subject to the licenses under which they were distributed. Third-party libraries (zlib, MIT, Apache-2.0) and the GNU Unifont glyphs standing in for the boot ROM's font are listed with their licences in [`THIRD_PARTY.md`](THIRD_PARTY.md).
 
 The game itself is Sega's and Bizarre Creations' and is not covered by anything here: you need your own copy, and nothing built from it may be shared.
 

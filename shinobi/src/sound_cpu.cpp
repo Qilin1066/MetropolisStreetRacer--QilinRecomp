@@ -64,6 +64,7 @@
 #include "sha256.hpp"
 #include "sound.hpp"
 #include "sound_wait.hpp"
+#include "qilin/host/short_memory.hpp"
 #include "system.hpp"
 
 namespace qilin::arm_rt {
@@ -645,7 +646,7 @@ void access_reset(bool write, uint32_t& v, unsigned shift, uint32_t mask) {
     g_level = 0;
     g_generation.fetch_add(1, std::memory_order_release);
     if (!(g_reset & kResetBit) && !g_worker_started) {
-        std::thread(run).detach();
+        qilin::host::needed_thread(run).detach();
         g_worker_started = true;
     }
     g_wake.notify_one();

@@ -80,6 +80,7 @@
 #include "path.hpp"
 #include "qilin/host/audio.hpp"
 #include "qilin/host/crash_stack.hpp"
+#include "qilin/host/short_memory.hpp"
 #include "system.hpp"
 
 namespace dreamcast::sound {
@@ -1330,7 +1331,7 @@ void start() {
         g_wav_header_due = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         g_capturing.store(true, std::memory_order_relaxed);
     }
-    std::thread([capture = g_wav != nullptr] {
+    qilin::host::needed_thread([capture = g_wav != nullptr] {
         qilin::host::keep_crash_stack();  // (a crash here is reported, a used-up stack too)
         // The mixer wakes every 5 ms and does little: above the game's threads (on Windows the "Pro Audio"
         // class), so a busy machine doesn't keep it waiting past the 150 ms the chip's output may queue (its

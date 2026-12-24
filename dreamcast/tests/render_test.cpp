@@ -1156,6 +1156,28 @@ int renderer() {
         expect(r.read_back(r.picture(0x123456)).empty(), "renderer: no readback for an unknown framebuffer");
         r.draw(src);
         expect(r.read_back() == px, "renderer: the first picture again, multisampling off");
+        // No graphics memory (pretended) for a larger picture, or for the multisampled one: drawn
+        // without, the player told once, and the same picture as before.
+        (void)r.take_refusal();
+        qilin::host::Image::refuse_for_test(0, 1);
+        r.set_scale(2);
+        const auto lowered = r.draw(src);
+        expect(lowered.scale == 1 && r.read_back() == px && !r.take_refusal().empty() && r.take_refusal().empty(),
+               "renderer: without the memory for 2x it draws at 1x, and says so once");
+        r.set_scale(2);
+        expect(r.draw(src).scale == 1 && r.take_refusal().empty(), "renderer: and doesn't try again at each picture");
+        r.set_scale(1);
+        r.draw(src);
+        if (display.gpu().max_samples > 1) {
+            qilin::host::Image::refuse_for_test(0, 1);  // (the depth buffer, made anew for the samples)
+            r.set_msaa(2);
+            r.draw(src);
+            expect(r.msaa() == 1 && r.read_back() == px && !r.take_refusal().empty(), "renderer: nor for MSAA: without it");
+        }
+        qilin::host::Image::refuse_for_test(0, 0);
+        r.set_msaa(1);
+        r.draw(src);
+        expect(r.read_back() == px, "renderer: the first picture once more");
     }
 
     {
