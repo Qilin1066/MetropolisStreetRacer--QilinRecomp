@@ -1163,9 +1163,21 @@ void block_dc(bool on) {
     g_dc_left = g_dc_right = DcBlock{};
 }
 
-void sync() {
+namespace {
+// The calling thread's access time (set_access_time), and the mixer's hold (hold_back).
+thread_local uint64_t t_access_time = kNow;
+std::atomic<uint32_t> g_hold_back{0};
+}  // namespace
+
+void set_access_time(uint64_t sample) { t_access_time = sample; }
+
+void hold_back(uint32_t samples) { g_hold_back.store(std::min<uint32_t>(samples, kRate / 10), std::memory_order_relaxed); }
+
+void sync() { sync_to(t_access_time); }
+
+void sync_to(uint64_t sample) {
     if (!g_regs) return;
-    const uint64_t target = samples_at(guest_ns(), kRate);
+    const uint64_t target = std::min(sample, samples_at(guest_ns(), kRate));
     if (target <= g_rendered) return;
     const uint64_t elapsed = target - g_rendered;
     // A capture keeps everything: it is the record of what the chip played, and a mixer held up (by a busy
@@ -1347,7 +1359,8 @@ void start() {
                 // thread (a message ring out of place): reported here, where
                 // nothing above would catch it.
                 try {
-                    sync();
+                    const uint64_t present = samples_at(guest_ns(), kRate), hold = g_hold_back.load(std::memory_order_relaxed);
+                    sync_to(present > hold ? present - hold : 0);
                     if (g_tick) g_tick();
                 } catch (const rt::Stop& s) {
                     for (std::FILE* out : {stderr, rt::log_file()}) {  // (and into the log file)

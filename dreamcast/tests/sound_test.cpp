@@ -5,7 +5,8 @@
 // MONO bit, pan and levels, and the monitor's loop flag; the amplitude
 // envelope (attack, decays, release, key-rate scaling, LPSLNK, the monitor's
 // stage and level), the filter and its envelope, the LFO's level and the effects DSP (sends, coefficients, TEMP's ring,
-// the memory ring's float words, the effect mixer's level and pan); ADPCM's 15-bit difference and the output's DC blocking.
+// the memory ring's float words, the effect mixer's level and pan); ADPCM's 15-bit difference and the output's DC blocking;
+// a thread's access time (sync_to).
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -604,6 +605,47 @@ int main() {
         passed &= expect(out[2 * 26] < -24576, "the next F at the largest step takes it on down by the same");
     }
     stop(20);
+
+    // A thread's access time (a lifted sound CPU's own clock, sync_to): a key on stamped 40 samples
+    // into 100 not yet rendered starts the sound at sample 40, not at the present; one stamped at a
+    // sample already rendered lands at the first one not yet; a stamp past the present renders only
+    // up to the present.
+    const int16_t stamped[4] = {9000, -9000, 7000, -7000};
+    std::memcpy(g_ram + 0x9000, stamped, sizeof stamped);
+    set_up(22, [] { Voice v; v.address = 0x9000; v.lea = 4; return v; }());
+    play(0);
+    {
+        const uint64_t from = g_samples;
+        advance(100);
+        sound::set_access_time(from + 40);
+        key(22, true);
+        sound::set_access_time(sound::kNow);
+        const auto out = play(0);
+        passed &= expect(out.size() == 200, "the samples up to the present are all rendered after a stamped access");
+        bool silent = true;
+        for (unsigned k = 0; k < 40 && out.size() == 200; ++k) silent = silent && out[2 * k] == 0 && out[2 * k + 1] == 0;
+        passed &= expect(silent && out.size() == 200 && out[2 * 40] == stamped[0] && out[2 * 42] == stamped[1],
+                         "a key on stamped 40 samples back starts the sound at that sample");
+    }
+    stop(22);
+    play(10);
+    {
+        sound::set_access_time(g_samples - 5);
+        key(22, true);
+        sound::set_access_time(sound::kNow);
+        const auto out = play(4);
+        passed &= expect(out.size() == 8 && out[0] == stamped[0] && out[2 * 2] == stamped[1],
+                         "a key on stamped at a sample already rendered starts at the first one not yet");
+    }
+    stop(22);
+    {
+        advance(30);
+        std::vector<int16_t> out;
+        auto held = sound::lock();
+        sound::sync_to(g_samples + 1000);
+        sound::take_samples(out);
+        passed &= expect(out.size() == 60, "sync_to a sample past the present renders only up to the present");
+    }
 
     // The output's DC blocking (start() turns it on): a sound sitting 8000 off zero with an
     // 11 kHz square of 4000 on it comes out as the square alone, at its level, within half a second.

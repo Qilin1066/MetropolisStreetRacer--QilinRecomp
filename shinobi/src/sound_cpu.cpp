@@ -106,6 +106,7 @@ uint64_t g_sample = 0;       // the last sample the sample-interval bit was set 
 uint32_t g_level = 0;        // INTREQ: the level of the interrupt being taken
 bool g_in_service = false;   // between taking an interrupt and INTCLEAR
 uint64_t g_deliverable = 0;  // the sample of the last SCIEB store that enabled a source
+uint64_t g_cleared_at = 0;   // the sample of the ARM's last INTCLEAR (its access time)
 std::atomic<bool> g_dma_reported{false};
 // An ARM access and a reset write must not overlap. Reset goes through the
 // register hook before AICA takes its mixer lock. A register access holds
@@ -450,6 +451,36 @@ void budget_waited(uint64_t now) {
     g_arm_clock = now * g_cycles_per_sample;
 }
 
+// The chip's sample the ARM's register accesses happen at (dreamcast::sound::set_access_time), so
+// that the chip renders up to it rather than to whenever the host ran the ARM's thread: in an
+// interrupt's handler the interrupt's own sample (a timer's wrap) and the handler's cycles since;
+// in the main loop the ARM's clock under the cycle budget; without a budget the present. (The
+// ARM's thread only.) The chip renders no further than the present, and nothing again: a stamp
+// already rendered lands at the first sample not yet, as every access did before.
+uint64_t g_fiq_sample = kNever;  // the sample of the interrupt being handled, or kNever
+uint64_t g_fiq_cycles = 0;       // arm::g_cycles as it was taken
+uint64_t access_sample() {
+    if (g_fiq_sample != kNever)
+        return g_fiq_sample + (g_cycles_per_sample ? (arm::g_cycles - g_fiq_cycles) / g_cycles_per_sample : 0);
+    if (g_cycles_per_sample) return (g_arm_clock + (arm::g_cycles - g_cycles_seen)) / g_cycles_per_sample;
+    return dreamcast::sound::kNow;
+}
+struct InHandler {
+    explicit InHandler(uint64_t at) { g_fiq_sample = at, g_fiq_cycles = arm::g_cycles; }
+    ~InHandler() { g_fiq_sample = kNever; }
+    InHandler(const InHandler&) = delete;
+    InHandler& operator=(const InHandler&) = delete;
+};
+struct AccessTime {
+    AccessTime() { dreamcast::sound::set_access_time(access_sample()); }
+    ~AccessTime() { dreamcast::sound::set_access_time(dreamcast::sound::kNow); }
+    AccessTime(const AccessTime&) = delete;
+    AccessTime& operator=(const AccessTime&) = delete;
+};
+// How far the mixer stays behind the present (dreamcast::sound::hold_back): room for a handler
+// taken up to 3 ms late (the host's wake, a preempted thread) to key its channels at the wrap.
+constexpr uint32_t kHoldBack = 132;
+
 void poll(arm::Context& c) {
     if (dreamcast::sound::lock_wanted()) release_ram();
     if (g_stats_on) ++g_stats.polls, report_stats();
@@ -474,7 +505,7 @@ void poll(arm::Context& c) {
     for (;;) {
         unsigned level = 8;
         int64_t sleep_ns = 0, until = 0;
-        uint64_t seen = 0, seen_ram = 0, at_ns = kNever;
+        uint64_t seen = 0, seen_ram = 0, at_ns = kNever, fiq_at = 0;
         bool idle = waiting, to_wait = false, for_interrupt = false, last = false;
         {
             const std::lock_guard held(g_lock);
@@ -487,6 +518,13 @@ void poll(arm::Context& c) {
             else if (budget) ahead = budget_ahead(now);
             if (!masked && due(level)) {
                 g_level = level, g_in_service = true;
+                // When the interrupt came due: the earliest wrap of an enabled timer pending (another
+                // source's moment isn't kept: now), not before its source was enabled or the last
+                // handler's INTCLEAR.
+                fiq_at = now;
+                for (unsigned k = 0; k < 3; ++k)
+                    if ((g_scipd & g_scieb & (1u << (6 + k))) && g_timer[k].wrapped < fiq_at) fiq_at = g_timer[k].wrapped;
+                fiq_at = std::max({fiq_at, g_deliverable, std::min(g_cleared_at, now)});
                 if (g_stats_on) {
                     const unsigned source = static_cast<unsigned>(std::countr_zero(g_scipd & g_scieb & 0x7FFu));
                     if (source >= 6 && source <= 8 && g_timer[source - 6].wrapped != kNever && now >= g_timer[source - 6].wrapped) {
@@ -538,6 +576,7 @@ void poll(arm::Context& c) {
         if (level != 8) {
             progress();
             if (g_stats_on) ++g_stats.fiqs;
+            const InHandler in_handler(fiq_at);
             take_fiq(c);
             return;
         }
@@ -680,7 +719,10 @@ bool access(uint32_t off, bool write, uint32_t& v, unsigned size) {
         g_mcipd &= ~v;
         notify_main_cpu();
     } else if (off == kIntClear) {
-        if (v & 1u) g_in_service = false, g_level = 0;
+        if (v & 1u) {
+            g_in_service = false, g_level = 0;
+            if (from_arm) g_cleared_at = std::min(access_sample(), now);
+        }
     }
     if (!from_arm) signal_sound_cpu();
     return true;
@@ -695,6 +737,7 @@ uint32_t reg_read(uint32_t off, unsigned n) {
     release_ram();
     const BusHold held;
     check_reset();
+    const AccessTime at;
     const uint32_t v = rt::bus_read(0x00700000u + off, n);
     if (g_last_read[off] != v) {
         g_last_read[off] = v;
@@ -714,6 +757,7 @@ void reg_write(uint32_t off, uint32_t v, unsigned n) {
     release_ram();
     const BusHold held;
     check_reset();
+    const AccessTime at;
     rt::bus_write(0x00700000u + off, v, n);
     if (!changes) return;
     progress();
@@ -831,12 +875,14 @@ Session::Session(std::optional<std::size_t> driver_size) {
     arm::g_reg_write = reg_write;
     arm::g_poll = poll;
     dreamcast::set_sound_cpu({access, sound_ram_written});
+    dreamcast::sound::hold_back(kHoldBack);
 }
 
 Session::~Session() {
     // The worker is process-lifetime (it waits for the next reset release);
     // unhooking stops the chip from reaching it.
     dreamcast::set_sound_cpu({});
+    dreamcast::sound::hold_back(0);
 }
 
 }  // namespace shinobi::sound_cpu

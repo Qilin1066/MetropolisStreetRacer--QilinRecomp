@@ -42,7 +42,20 @@ bool lock_wanted();
 void attach(const uint8_t* registers, uint8_t* ram, const CdAudio* disc);
 
 // With the lock held:
-void sync();          // render up to the present guest time
+void sync();          // render up to the present guest time (or the calling thread's access time, below)
+// Render up to `sample` (at kRate from guest time 0), or to the present if that comes first. Nothing
+// is rendered again: a change made at a sample already rendered lands at the first one not yet.
+void sync_to(uint64_t sample);
+// The calling thread's accesses to the chip as of `sample`: sync() on this thread is then
+// sync_to(sample) until it is set back to kNow. A lifted sound CPU sets its own clock here, so a
+// timer interrupt's handler taken late keys a channel on at the timer's wrap, not when the host
+// woke its thread. (No lock needed: the time is the calling thread's.)
+constexpr uint64_t kNow = UINT64_MAX;
+void set_access_time(uint64_t sample);
+// The mixer thread renders only up to `samples` before the present (0, as it starts: up to the
+// present), which leaves that much room for a sound CPU's accesses stamped in the past to land at
+// their own sample. At most 100 ms. Another thread's sync() still renders to the present.
+void hold_back(uint32_t samples);
 void take_samples(std::vector<int16_t>& block);  // move out the rendered stereo frames
 void key_execute();   // KYONEX written: each channel keyed on or off by its KYONB
 // As of the last sync (the driver's per-frame work syncs once, then reads
