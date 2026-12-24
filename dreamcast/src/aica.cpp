@@ -1,5 +1,6 @@
 #include "aica.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -440,7 +441,15 @@ uint32_t ram_read(uint32_t a, unsigned n) {
 }
 // The registers are 32-bit words on the G2 bus, of which the chip uses the
 // low 16 bits. The sound CPU can read individual bytes and halfwords too.
-SoundCpu g_cpu{};
+// The lifted sound CPU's hooks (set_sound_cpu). Each is read once per access, and atomically:
+// the sound CPU's own thread reaches these registers through the bus while another thread
+// hooks or unhooks it (a port's exit), and a plain struct copied there was a data race, in
+// which a check could see a hook that the call then found null.
+std::atomic<bool (*)(uint32_t, bool, uint32_t&, unsigned)> g_cpu_access{nullptr};
+std::atomic<void (*)()> g_cpu_ram_written{nullptr};
+void notify_ram_written() {
+    if (void (*const written)() = g_cpu_ram_written.load(std::memory_order_acquire)) written();
+}
 
 void ram_write(uint32_t a, uint32_t v, unsigned n) {
     const uint32_t off = a - kRamLo;
@@ -450,16 +459,16 @@ void ram_write(uint32_t a, uint32_t v, unsigned n) {
         std::memcpy(g_ram + off, &v, n);
         if (off == kFlag && v != 0 && g_driver_started) take_commands();
     }
-    if (g_cpu.ram_written) g_cpu.ram_written();
+    notify_ram_written();
 }
 void ram_block(uint32_t a, const uint8_t* data, unsigned n) {
     write_sound_ram_dma(a, {data, n}, {});
 }
 
 uint32_t reg_read(uint32_t a, unsigned n) {
-    if (g_cpu.access) {
+    if (const auto hook = g_cpu_access.load(std::memory_order_acquire)) {
         uint32_t v = 0;
-        if (g_cpu.access(a - kRegLo, false, v, n)) return v;
+        if (hook(a - kRegLo, false, v, n)) return v;
     }
     if ((n != 1 && n != 2 && n != 4) || (a & (n - 1u))) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     auto held = sound::lock();
@@ -504,7 +513,7 @@ void start_driver() {
 }
 
 void reg_write(uint32_t a, uint32_t v, unsigned n) {
-    if (g_cpu.access && g_cpu.access(a - kRegLo, true, v, n)) return;
+    if (const auto hook = g_cpu_access.load(std::memory_order_acquire); hook && hook(a - kRegLo, true, v, n)) return;
     if ((n != 1 && n != 2 && n != 4) || (a & (n - 1u))) throw rt::Stop{rt::Stop::Unsupported, 0, a};
     auto held = sound::lock();
     const uint32_t off = (a - kRegLo) & ~3u;
@@ -549,7 +558,7 @@ void write_sound_ram_dma(uint32_t address, std::span<const uint8_t> first, std::
         const size_t end = off + first.size() + second.size();
         if (g_driver_started && off <= kFlag && kFlag + 4 <= end && rd32(kFlag) != 0) take_commands();
     }
-    if (g_cpu.ram_written) g_cpu.ram_written();
+    notify_ram_written();
 }
 
 bool read_sound_ram_dma(uint32_t address, std::span<uint8_t> first, std::span<uint8_t> second) {
@@ -566,6 +575,9 @@ bool read_sound_ram_dma(uint32_t address, std::span<uint8_t> first, std::span<ui
 
 uint8_t* sound_ram() { return g_ram; }
 uint8_t* sound_registers() { return g_regs; }
-void set_sound_cpu(const SoundCpu& cpu) { g_cpu = cpu; }
+void set_sound_cpu(const SoundCpu& cpu) {
+    g_cpu_ram_written.store(cpu.ram_written, std::memory_order_release);
+    g_cpu_access.store(cpu.access, std::memory_order_release);
+}
 
 }  // namespace dreamcast

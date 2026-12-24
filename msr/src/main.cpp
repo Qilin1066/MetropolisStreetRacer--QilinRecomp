@@ -359,7 +359,9 @@ int run(int argc, char** argv) {
     // The driver runs lifted, not through the AUDIO64 stand-in. The game loads it from the disc
     // (SOUND/MANATEE.DRV) itself: not checked at the reset's release, as a driver a boot program
     // carries is.
-    const shinobi::sound_cpu::Session sound_cpu(std::nullopt);
+    // Static, as the disc audio: run returns with the sound CPU's thread still going, and the
+    // chip stays hooked to it to the end (rt::end), not unhooked under that thread.
+    static const shinobi::sound_cpu::Session sound_cpu(std::nullopt);
     // CD audio from the disc image (a folder of extracted files has none).
     static std::optional<shinobi::DiscAudio> disc_audio;  // static, as the disc: the sound thread reads it to the end
     if (const qilin::GdRom* image = disc.drive->image()) disc_audio.emplace(*image);

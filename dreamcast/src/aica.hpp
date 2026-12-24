@@ -32,6 +32,8 @@ uint8_t* sound_registers();
 // through to the common sound-chip implementation. `ram_written` (may be
 // null) is called after each SH-4 store or DMA to sound RAM, outside the
 // sound lock, so a sound CPU waiting for a command can wake at once.
+// set_sound_cpu may be called while other threads use the chip: each access
+// sees the old hooks or the new ones.
 struct SoundCpu {
     bool (*access)(uint32_t offset, bool write, uint32_t& value, unsigned size) = nullptr;
     void (*ram_written)() = nullptr;

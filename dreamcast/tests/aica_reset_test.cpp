@@ -1,5 +1,7 @@
+#include <atomic>
 #include <cstdio>
 #include <mutex>
+#include <thread>
 
 #include "aica.hpp"
 #include "bus.hpp"
@@ -14,6 +16,17 @@ qilin::rt::Device ram{}, registers{};
 std::mutex sound_lock;
 unsigned syncs = 0;
 uint8_t pan_at_sync = 0, cd_gain_at_sync = 0;
+
+// The lifted sound CPU's hooks (set_sound_cpu), for the test of them: one register of its own.
+constexpr uint32_t kCpuRegister = 0x2D04u;
+constexpr uint32_t kCpuValue = 0x5Au;
+std::atomic<unsigned> ram_writes_seen{0};
+bool cpu_access(uint32_t offset, bool write, uint32_t& value, unsigned) {
+    if (offset != kCpuRegister) return false;
+    if (!write) value = kCpuValue;
+    return true;
+}
+void cpu_ram_written() { ram_writes_seen.fetch_add(1, std::memory_order_relaxed); }
 
 bool expect(bool condition, const char* message) {
     if (!condition) std::fprintf(stderr, "aica_reset_test: %s\n", message);
@@ -107,5 +120,34 @@ int main() {
     registers.write(kMciPd, 0x40u, 4);
     registers.write(kMciRe, 0x20u, 4);
     passed &= expect(registers.read(kMciPd, 4) == 0 && !sound_line, "the SH-4 cannot raise the sound CPU's interrupts");
+
+    // The lifted sound CPU's hooks: its register reads its value, a store to sound RAM tells it,
+    // and once unhooked the chip's own register is back and RAM stores aren't passed on.
+    const uint32_t chip_value = registers.read(kRegs + kCpuRegister, 4);
+    dreamcast::set_sound_cpu({cpu_access, cpu_ram_written});
+    passed &= expect(registers.read(kRegs + kCpuRegister, 4) == kCpuValue, "a hooked sound CPU answers its own register");
+    write(kRam + 0x100000u, 1);
+    passed &= expect(ram_writes_seen.load() == 1, "a store to sound RAM is passed to the hooked sound CPU");
+    dreamcast::set_sound_cpu({});
+    passed &= expect(registers.read(kRegs + kCpuRegister, 4) == chip_value, "an unhooked sound CPU's register is the chip's again");
+    write(kRam + 0x100000u, 2);
+    passed &= expect(ram_writes_seen.load() == 1, "an unhooked sound CPU isn't told of stores");
+    // Hooked and unhooked on another thread while this one reads (a port's exit, with the sound
+    // CPU's thread still running): each read is one or the other, never a call through a null hook.
+    std::atomic<bool> stop{false};
+    std::thread toggler([&stop] {
+        for (unsigned i = 0; !stop.load(std::memory_order_relaxed); ++i)
+            dreamcast::set_sound_cpu(i & 1u ? dreamcast::SoundCpu{} : dreamcast::SoundCpu{cpu_access, cpu_ram_written});
+    });
+    bool each_read_whole = true;
+    for (unsigned i = 0; i < 20000; ++i) {
+        const uint32_t v = registers.read(kRegs + kCpuRegister, 4);
+        each_read_whole &= v == kCpuValue || v == chip_value;
+        write(kRam + 0x100000u, i);
+    }
+    stop = true;
+    toggler.join();
+    dreamcast::set_sound_cpu({});
+    passed &= expect(each_read_whole, "reads while the sound CPU is hooked and unhooked see one of the two");
     return passed ? 0 : 1;
 }
