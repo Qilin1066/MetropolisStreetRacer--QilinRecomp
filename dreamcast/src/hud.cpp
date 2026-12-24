@@ -172,6 +172,14 @@ std::optional<Rect> adjustment_frame_bounds(const ta::Scene& scene, const Rect& 
     return safe;
 }
 
+std::optional<Rect> AdjustmentPage::frame(bool page_bit, const ta::Scene& scene, const Rect& limits, float max_inset,
+                                          float minimum_depth) {
+    if (!page_bit && !shown_) return std::nullopt;
+    const auto safe = adjustment_frame_bounds(scene, limits, max_inset, minimum_depth);
+    shown_ = safe.has_value();
+    return safe;
+}
+
 std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports, unsigned width,
                              unsigned height, float widening) {
     std::vector<Placement> result;
