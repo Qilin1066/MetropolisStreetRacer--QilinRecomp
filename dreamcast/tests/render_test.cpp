@@ -1170,7 +1170,9 @@ int renderer() {
         r.draw(src);
         if (display.gpu().max_samples > 1) {
             qilin::host::Image::refuse_for_test(0, 1);  // (the depth buffer, made anew for the samples)
-            r.set_msaa(2);
+            // The fewest samples the device has (not every one has 2): below them there is only none.
+            const auto& gpu = display.gpu();
+            r.set_msaa(gpu.samples_up_to(2) > 1 ? 2 : gpu.samples_up_to(4) > 1 ? 4 : 8);
             r.draw(src);
             expect(r.msaa() == 1 && r.read_back() == px && !r.take_refusal().empty(), "renderer: nor for MSAA: without it");
         }
