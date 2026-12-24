@@ -728,10 +728,12 @@ std::vector<Cfg::Kind> Cfg::claims() const {
 }
 
 // Is a function explored on trial good enough to keep on weak evidence?
-bool Cfg::acceptable(const Function& f, const std::vector<Kind>& kinds) const {
+bool Cfg::acceptable(const Function& f, const std::vector<Kind>& kinds, bool pointed) const {
     if (!f.clean() || f.insns.empty()) return false;
-    // Running into the next function is kept only as the compiler's tail call: its epilogue done.
-    if (f.falls_into && !(starts_.contains(f.falls_into) && epilogue_before(f.falls_into))) return false;
+    // Running into the next function is kept only as the compiler's tail call: its epilogue done,
+    // or, where a pointer names this one, the caller's frame as it was.
+    if (f.falls_into && !(starts_.contains(f.falls_into) && (epilogue_before(f.falls_into) || (pointed && enters_next_as_called(f)))))
+        return false;
     const uint32_t base = boot_.base();
     const auto free_or = [&](uint32_t a, uint32_t n, Kind also) {
         for (uint32_t i = 0; i < n; ++i) {
@@ -779,6 +781,52 @@ bool Cfg::epilogue_before(uint32_t t) const {
         if (!pop) return false;
     }
     return false;
+}
+
+bool Cfg::enters_next_as_called(const Function& f) const {
+    // One straight run up to the next function (calls return into it).
+    if (!f.falls_into || f.falls_into <= f.start || !f.tails.empty() || !f.itails.empty() || !f.jtabs.empty() ||
+        f.insns.size() * 2 != f.falls_into - f.start)
+        return false;
+    int stack = 0, fp_saves = 0;     // bytes pushed; floating-point registers pushed
+    bool pr_saved = false, pr_lost = false;
+    uint16_t changed = 0;            // of r8-r14, the caller's: written and not popped since
+    for (const uint32_t pc : f.insns) {
+        const Insn in = insn(pc);
+        const uint32_t flags = sh4::spec(in.op).flags;
+        if (flags & sh4::kBranch) {
+            if (!(flags & sh4::kCall) || !pr_saved) return false;  // a call would lose the caller's PR
+            pr_lost = true;
+            continue;
+        }
+        const bool on_stack = in.n() == 15;
+        if (in.op == Op::sts_l_pr && on_stack) {
+            if (pr_saved || pr_lost) return false;
+            pr_saved = true, stack += 4;
+        } else if (in.op == Op::lds_l_pr && on_stack) {
+            if (!pr_saved) return false;
+            pr_saved = pr_lost = false, stack -= 4;
+        } else if (in.op == Op::lds_pr || in.op == Op::lds_l_pr) {
+            return false;
+        } else if (in.op == Op::mov_l_store_dec && on_stack) {
+            stack += 4;
+        } else if (in.op == Op::mov_l_load_inc && in.m() == 15 && !on_stack) {
+            stack -= 4;
+            changed &= static_cast<uint16_t>(~(1u << in.n()));
+        } else if (in.op == Op::fmov_store_dec && on_stack) {
+            ++fp_saves;
+        } else if (in.op == Op::fmov_load_inc && in.m() == 15) {
+            --fp_saves;
+        } else if (in.op == Op::add_imm && on_stack) {
+            stack -= static_cast<int8_t>(in.word & 0xFF);
+        } else {
+            const uint16_t writes = sh4::gpr_writes(in);
+            if (writes & 0x8000u) return false;
+            changed |= static_cast<uint16_t>(writes & 0x7F00u);
+        }
+        if (stack < 0 || fp_saves < 0) return false;
+    }
+    return stack == 0 && fp_saves == 0 && !pr_saved && !pr_lost && changed == 0;
 }
 
 bool Cfg::hidden_entry(uint32_t t) const {
@@ -1012,7 +1060,7 @@ bool Cfg::seed_literals() {
             continue;
         if (!tried_.insert(c).second) continue;
         const Function trial = explore(c, bound_of(c));
-        if (!acceptable(trial, kinds) || !targets_acceptable(trial, kinds)) {
+        if (!acceptable(trial, kinds, true) || !targets_acceptable(trial, kinds)) {
             rejected_.push_back(c);
             continue;
         }
@@ -1103,14 +1151,23 @@ bool Cfg::seed_data_pointers() {
         // Not after `bra`, `braf` or `jmp` and its slot: the compiler pads a
         // label inside a function the same way (18 Wheeler's 0x8C12E0F4 `bra`
         // and the loop at 0x8C12E100).
-        uint32_t nops = 0;
+        // Zeros pad too, up to a function's 32-byte boundary (18 Wheeler's 0x8C076E60, after a
+        // function nothing calls and its pool); zeros are data as often, so only there.
+        uint32_t nops = 0, zeros = 0;
         uint16_t before = 0;
         for (uint32_t w = first; w + 2 <= e; w += 2) {
             const uint16_t word = boot_.u16(w);
             if (word == 0x0009) {
-                ++nops;
+                ++nops, zeros = 0;
                 continue;
             }
+            if (word == 0x0000) {
+                ++zeros, nops = 0;
+                before = word;
+                continue;
+            }
+            if (zeros >= 2 && (w & 31) == 0 && !uses_unset_address(w)) boundaries.insert(w);
+            zeros = 0;
             const bool jump = (before & 0xF000) == 0xA000 || (before & 0xF0FF) == 0x0023 || (before & 0xF0FF) == 0x402B;
             if (nops >= 2 && (w & 3) == 0 && !jump) boundaries.insert(w);
             nops = 0;
@@ -1133,7 +1190,7 @@ bool Cfg::seed_data_pointers() {
         if (starts_.contains(c) || kinds[c - base] != Kind::Unknown) continue;
         if (!tried_.insert(c).second) continue;
         const Function trial = explore(c, bound_of(c));
-        if (!acceptable(trial, kinds) || !targets_acceptable(trial, kinds)) {
+        if (!acceptable(trial, kinds, true) || !targets_acceptable(trial, kinds)) {
             rejected_.push_back(c);
             continue;
         }
@@ -1173,7 +1230,9 @@ std::string Cfg::trial(uint32_t a) const {
     if (!starts_.contains(a) && kinds[a - boot_.base()] == Kind::Code)
         s += splittable(a) ? "its function can be split here without a change\n" : "its function can't be split here\n";
     if (!starts_.contains(a))
-        s += acceptable(f, kinds) && targets_acceptable(f, kinds) ? "would be accepted\n" : "would be rejected\n";
+        s += !targets_acceptable(f, kinds) || !acceptable(f, kinds, true) ? "would be rejected\n"
+             : acceptable(f, kinds, false)                                ? "would be accepted\n"
+                                                                          : "would be accepted where a pointer names it\n";
     return s;
 }
 
