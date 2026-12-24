@@ -438,20 +438,23 @@ uint32_t ram_read(uint32_t a, unsigned n) {
     std::memcpy(&v, g_ram + off, n);
     return v;
 }
+// The registers are 32-bit words on the G2 bus, of which the chip uses the
+// low 16 bits. The sound CPU can read individual bytes and halfwords too.
+SoundCpu g_cpu{};
+
 void ram_write(uint32_t a, uint32_t v, unsigned n) {
     const uint32_t off = a - kRamLo;
     if (off + n > kRamBytes) throw rt::Stop{rt::Stop::Unsupported, 0, a};
-    auto held = sound::lock();
-    std::memcpy(g_ram + off, &v, n);
-    if (off == kFlag && v != 0 && g_driver_started) take_commands();
+    {
+        auto held = sound::lock();
+        std::memcpy(g_ram + off, &v, n);
+        if (off == kFlag && v != 0 && g_driver_started) take_commands();
+    }
+    if (g_cpu.ram_written) g_cpu.ram_written();
 }
 void ram_block(uint32_t a, const uint8_t* data, unsigned n) {
     write_sound_ram_dma(a, {data, n}, {});
 }
-
-// The registers are 32-bit words on the G2 bus, of which the chip uses the
-// low 16 bits. The sound CPU can read individual bytes and halfwords too.
-SoundCpu g_cpu{};
 
 uint32_t reg_read(uint32_t a, unsigned n) {
     if (g_cpu.access) {
@@ -538,12 +541,15 @@ void write_sound_ram_dma(uint32_t address, std::span<const uint8_t> first, std::
     const uint32_t off = address - kRamLo;
     if (off >= kRamBytes || first.size() > kRamBytes - off || second.size() > kRamBytes - off - first.size())
         throw rt::Stop{rt::Stop::Unsupported, 0, address};
-    auto held = sound::lock();
-    sound::sync();  // samples before a DMA refill still use the old ring contents
-    if (!first.empty()) std::memcpy(g_ram + off, first.data(), first.size());
-    if (!second.empty()) std::memcpy(g_ram + off + first.size(), second.data(), second.size());
-    const size_t end = off + first.size() + second.size();
-    if (g_driver_started && off <= kFlag && kFlag + 4 <= end && rd32(kFlag) != 0) take_commands();
+    {
+        auto held = sound::lock();
+        sound::sync();  // samples before a DMA refill still use the old ring contents
+        if (!first.empty()) std::memcpy(g_ram + off, first.data(), first.size());
+        if (!second.empty()) std::memcpy(g_ram + off + first.size(), second.data(), second.size());
+        const size_t end = off + first.size() + second.size();
+        if (g_driver_started && off <= kFlag && kFlag + 4 <= end && rd32(kFlag) != 0) take_commands();
+    }
+    if (g_cpu.ram_written) g_cpu.ram_written();
 }
 
 bool read_sound_ram_dma(uint32_t address, std::span<uint8_t> first, std::span<uint8_t> second) {

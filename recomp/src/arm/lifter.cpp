@@ -311,6 +311,25 @@ std::string ArmLifter::emit(const ArmFunction& f) const {
     const bool starts_lower = !f.insns.empty() && *f.insns.begin() != f.start;
     if (starts_lower) out += std::format("    goto {};\n", label(f.start));
     uint32_t expected = starts_lower ? 0xFFFFFFFFu : f.start;
+    // The straight runs: each starts at the function's first instruction, a label, a gap, or after
+    // an instruction that can jump (taken or not), and is counted at its start (QILIN_ARM_CYCLES)
+    // for the runtime's cycle budget. A run is only ever entered at its start, so what is counted
+    // ran (an instruction skipped by its condition is still fetched).
+    const auto run_starts = [&](uint32_t pc, uint32_t previous, bool first) {
+        if (first || pc != previous + 4 || f.labels.contains(pc) || (starts_lower && pc == f.start)) return true;
+        const Insn p = decode(image_.u32(previous));
+        return !p.valid() || p.writes_pc() || f.tables.contains(previous);
+    };
+    std::map<uint32_t, unsigned> runs;  // a run's first instruction -> its length
+    {
+        uint32_t previous = 0, head = 0;
+        bool first = true;
+        for (const uint32_t pc : f.insns) {
+            if (run_starts(pc, previous, first)) head = pc, runs[head] = 0;
+            ++runs[head];
+            previous = pc, first = false;
+        }
+    }
     for (const uint32_t pc : f.insns) {
         if (pc != expected && expected != 0xFFFFFFFFu)
             out += std::format("    rt::stop(rt::Stop::Undefined, {}, 0);  // ran on past reached code\n", hex(expected));
@@ -318,6 +337,7 @@ std::string ArmLifter::emit(const ArmFunction& f) const {
             out += std::format("{}:\n", label(pc));
             if (f.loops.contains(pc)) out += "    QILIN_ARM_POLL();\n";
         }
+        if (const auto counted = runs.find(pc); counted != runs.end()) out += std::format("    QILIN_ARM_CYCLES({});\n", counted->second);
         expected = pc + 4;
         const Insn in = decode(image_.u32(pc));
         std::string body;

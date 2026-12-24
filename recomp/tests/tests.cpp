@@ -2542,6 +2542,31 @@ void test_arm_lifter_jumps() {
             CHECK(stored.contains("rt::str(a, c.r[0]); a += 4; rt::str(a, base + 8); a += 4; c.r[1] = base + 8;"));
         }
     }
+    // The cycle budget's counts: each straight run is counted once at its start, a run ending at
+    // a label (the loop's head, after its poll) or after a branch, taken or not.
+    {
+        qilin::arm::Image loop;
+        const uint32_t loop_words[] = {0xEA000006u, 0xE1A0F00Eu, 0xE1A0F00Eu, 0xE1A0F00Eu, 0xE1A0F00Eu, 0xE1A0F00Eu,
+                                       0xE1A0F00Eu, 0xE1A0F00Eu,
+                                       0xE3A00004u,  // 20 mov r0, #4
+                                       0xE2500001u,  // 24 subs r0, r0, #1 (the loop's head)
+                                       0xE1A00000u,  // 28 nop
+                                       0x1AFFFFFCu,  // 2c bne 0x24
+                                       0xE1A00000u,  // 30 nop
+                                       0xE1A0F00Eu}; // 34 mov pc, lr
+        for (const uint32_t w : loop_words)
+            for (int k = 0; k < 4; ++k) loop.bytes.push_back(static_cast<uint8_t>(w >> (8 * k)));
+        qilin::arm::ArmLifter loop_lifter(loop);
+        loop_lifter.run();
+        std::string looped;
+        for (const auto& [start, fn] : loop_lifter.functions())
+            if (fn.insns.contains(0x24)) looped = loop_lifter.emit(fn);
+        CHECK(looped.contains("L_000024:\n    QILIN_ARM_POLL();\n    QILIN_ARM_CYCLES(3);\n"));
+        CHECK(looped.contains("QILIN_ARM_CYCLES(2);\n    {"));  // 30-34, after the bne
+        size_t counts = 0;
+        for (size_t at = looped.find("QILIN_ARM_CYCLES("); at != std::string::npos; at = looped.find("QILIN_ARM_CYCLES(", at + 1)) ++counts;
+        CHECK(counts == 3 || counts == 4);  // with the function's b 0x20 inside it, or 0x20 its own start
+    }
 }
 
 // The font served in place of the boot ROM's: the scaling, and the layout the game's library reads.

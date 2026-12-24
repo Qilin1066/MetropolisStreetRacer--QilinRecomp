@@ -31,6 +31,7 @@ unsigned tmu_interrupts = 0;
 std::atomic<unsigned> arm_starts{0};
 std::atomic<bool> resume_old_driver{false};
 std::atomic<unsigned> handler_fiqs{0};  // the timer driver's (below)
+std::atomic<uint64_t> scan_turns{0};    // the scanning driver's (below)
 constexpr uint32_t kResetReg = 0x00702C00u, kResetRam = 0x00800200u;
 constexpr uint32_t kStatus = 0x00702810, kPosition = 0x00702814;
 constexpr uint32_t kSlot = 0x00700080;  // channel 1
@@ -461,6 +462,33 @@ void timer_reload_from_handler() {
     bus_write(kResetReg, 1, 1);
 }
 
+// The fourth start runs a driver that goes round as fast as it can, 512 cycles a turn: one turn
+// a sample at the chip's 22.5792 MHz. With the chip's time stopped it goes no further than its
+// budget lets it (the 20 ms it may catch up and the 1 ms it may run ahead, and the host's
+// lateness), and goes on at a turn a sample as the time moves on.
+void cycle_budget() {
+    using qilin::rt::bus_write;
+    using namespace std::chrono_literals;
+    constexpr uint32_t scieb = 0x0070289C;
+    bus_write(scieb, 0, 2);  // no timer interrupts: only the budget decides
+    play_to_sample(dreamcast::samples_at(guest_time, dreamcast::sound::kRate) + 2000);
+    bus_write(kResetReg, 0, 1);
+    wait_for([] { return arm_starts.load() == 4; }, "the scanning driver did not start");
+    wait_for([] { return scan_turns.load() >= 900; }, "the cycle budget held the scan below the chip's pace");
+    std::this_thread::sleep_for(30ms);
+    const uint64_t first = scan_turns.load();
+    // 882 + 44 turns, and a margin for the host's lateness (the waits end early by 1.5 times it).
+    expect(first <= 926 + 300, "the scan ran faster than the chip's clock allows");
+    std::this_thread::sleep_for(20ms);
+    // (A few more, at most, where the host's lateness grows meanwhile and a wait ends too soon to take.)
+    expect(scan_turns.load() <= first + 20, "the scan went on with the chip's time stopped");
+    play_to_sample(dreamcast::samples_at(guest_time, dreamcast::sound::kRate) + 441);  // 10 ms
+    wait_for([&] { return scan_turns.load() >= first + 441 - 300; }, "the scan didn't go on as the chip's time did");
+    std::this_thread::sleep_for(30ms);
+    expect(scan_turns.load() <= first + 441 + 300, "the scan ran ahead of the chip's time");
+    bus_write(kResetReg, 1, 1);
+}
+
 void sh4_timers() {
     using qilin::rt::bus_write;
     constexpr uint32_t tstr = 0xFFD80004, tcor = tstr + 4, tcnt = tcor + 4, tcr = tcnt + 4;
@@ -552,10 +580,20 @@ void arm_000000(arm_rt::Context& c) {
         arm_rt::st(0x200, 0, 4);
     } else if (start == 1) {
         arm_rt::st(0x200, arm_rt::ld(0x200, 4) + 1, 4);
-    } else {
+    } else if (start == 2) {
         // The timer driver: FIQ on, and a main loop that only waits.
         c.control &= ~arm_rt::kFiqDisable;
         for (;;) QILIN_ARM_POLL();
+    } else {
+        // The scanning driver: FIQ on, and a main loop that goes round without waiting, a
+        // sample's worth of the chip's cycles a turn (127 instructions and a store: 512).
+        c.control &= ~arm_rt::kFiqDisable;
+        for (uint32_t turn = 1;; ++turn) {
+            QILIN_ARM_POLL();
+            QILIN_ARM_CYCLES(127);
+            arm_rt::st(0x300, turn, 4);  // a store that changes something: it isn't waiting
+            scan_turns.fetch_add(1);
+        }
     }
     for (;;) (void)arm_rt::ld(0x200, 4);
 }
@@ -625,5 +663,6 @@ int main() {
     sound_dma();
     restart_sound_cpu();
     timer_reload_from_handler();
+    cycle_budget();
     qilin::rt::end(0);  // process-lifetime sound worker, as in the game
 }

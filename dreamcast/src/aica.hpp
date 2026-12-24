@@ -29,9 +29,12 @@ uint8_t* sound_registers();
 
 // The lifted sound CPU handles its reset, timers and interrupt controller.
 // Return true for a register handled by the CPU. Other registers fall
-// through to the common sound-chip implementation.
+// through to the common sound-chip implementation. `ram_written` (may be
+// null) is called after each SH-4 store or DMA to sound RAM, outside the
+// sound lock, so a sound CPU waiting for a command can wake at once.
 struct SoundCpu {
-    bool (*access)(uint32_t offset, bool write, uint32_t& value, unsigned size);
+    bool (*access)(uint32_t offset, bool write, uint32_t& value, unsigned size) = nullptr;
+    void (*ram_written)() = nullptr;
 };
 void set_sound_cpu(const SoundCpu& cpu);
 

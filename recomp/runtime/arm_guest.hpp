@@ -43,7 +43,19 @@ inline void (*g_reg_write)(uint32_t offset, uint32_t v, unsigned size) = nullptr
 inline uint32_t g_pc = 0;  // the instruction of the access, for reports (set by the lifted code before each)
 constexpr uint32_t kRamMask = 0x1FFFFFu, kRegBase = 0x800000u, kRegEnd = 0x810000u;
 
+// ---- the cycles the chip's ARM7 would have taken ----
+// Counted by the lifted code (QILIN_ARM_CYCLES at each straight run of instructions) and by each
+// data access below, for the runtime's budget (shinobi/src/sound_cpu.cpp): the ARM7DI runs at
+// 22.5792 MHz with no cache, so each instruction is fetched from sound RAM, and the AICA manual
+// gives sound RAM's random read and write cycle as 4 of those clocks. An instruction or a data
+// access is counted at that cycle, the least it can take: the chip is never faster than this.
+// The ARM's thread only.
+inline uint64_t g_cycles = 0;
+constexpr uint64_t kInsnCycles = 4, kAccessCycles = 4;
+#define QILIN_ARM_CYCLES(n) (::qilin::arm_rt::g_cycles += uint64_t{n} * ::qilin::arm_rt::kInsnCycles)
+
 inline uint32_t ld(uint32_t a, unsigned n) {
+    g_cycles += kAccessCycles;
     if (a < kRegBase) {
         const uint32_t offset = a & kRamMask;
         if (n > kRamMask + 1 - offset) {
@@ -60,6 +72,7 @@ inline uint32_t ld(uint32_t a, unsigned n) {
     stop(Stop::Memory, g_pc, a);
 }
 inline void st(uint32_t a, uint32_t v, unsigned n) {
+    g_cycles += kAccessCycles;
     if (a < kRegBase) {
         const uint32_t offset = a & kRamMask;
         if (n > kRamMask + 1 - offset) {
