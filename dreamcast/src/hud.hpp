@@ -59,6 +59,18 @@ bool adjustment_frame(const ta::Scene& scene, const Rect& safe, float tile = 0,
                       float minimum_depth = -std::numeric_limits<float>::infinity());
 // Recover the thin-line frame from the submitted picture while the next input is already being applied.
 std::optional<Rect> adjustment_frame_bounds(const ta::Scene& scene, const Rect& limits, float max_inset, float minimum_depth);
+// The adjustment page told from the scenes themselves. A game can raise its page
+// bit while it updates the page and clear it again as it draws it (Toy
+// Commander: 0x8C030FBA), so a render started between the two finds the bit
+// clear though the scene drawn is still the page's. Once the bit has been seen
+// with the frame, the page is on screen for as long as the scenes hold the frame.
+class AdjustmentPage {
+public:
+    std::optional<Rect> frame(bool page_bit, const ta::Scene& scene, const Rect& limits, float max_inset, float minimum_depth);
+
+private:
+    bool shown_ = false;
+};
 float frame_coordinate(float value, float low, float high, float tile, float scale, float ui);
 
 }  // namespace dreamcast::hud

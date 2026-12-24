@@ -706,6 +706,60 @@ void test_cfg() {
               with_args.at(B + 0x14).falls_into == B + 0x1C);
     }
 
+    // Callbacks known only from a pointer that set the next function's arguments and run into it:
+    // X after a call, its epilogue followed by loads from memory (the game's 0x8C0657D4 into
+    // 0x8C06581C); W with no frame, too long for an entry stub (0x8C06DA60 into 0x8C06DA74). One
+    // that arrives with the stack moved, r8 changed or PR lost isn't a function.
+    {
+        const auto run_into = [&](std::initializer_list<uint16_t> callback) {
+            std::vector<uint16_t> words = {
+                /* 00 main */ 0xD102,  // mov.l 0x0c,r1     (Y)
+                /* 02 */ 0x410B,       // jsr @r1
+                /* 04 */ 0x0009,       // nop
+                /* 06 */ 0xD402,       // mov.l 0x10,r4     (the callback: handed on)
+                /* 08 */ 0x000B,       // rts
+                /* 0a */ 0x0009,       // nop
+                /* 0c */ 0, 0x8C01, 0x0018, 0x8C01,
+                /* 14 */ 0xFFFF, 0xFFFF,
+            };
+            words.insert(words.end(), callback);
+            const uint32_t next = static_cast<uint32_t>(words.size() * 2);
+            words[6] = static_cast<uint16_t>(next);
+            words.insert(words.end(), {uint16_t{0xE002}, uint16_t{0x000B}, uint16_t{0x0009}});  // Y: mov #2,r0 ; rts ; nop
+            const BootFile image = program_of(words);
+            Cfg into(image);
+            into.run();
+            const auto& found = into.functions();
+            return found.size() == 3 && found.contains(B + 0x18) && found.at(B + 0x18).origin == Origin::Literal &&
+                   found.at(B + 0x18).falls_into == B + next;
+        };
+        // sts.l pr,@-r15 ; mov.l @r4,r2 ; jsr @r2 ; mov #0,r4 ; lds.l @r15+,pr ; mov.l @r5,r4
+        CHECK(run_into({0x4F22, 0x6242, 0x420B, 0xE400, 0x4F26, 0x6452}));
+        // Ten instructions, no frame.
+        CHECK(run_into({0xE302, 0xE548, 0x6242, 0x2522, 0x7504, 0x2532, 0x7504, 0x2522, 0x6533, 0x6423}));
+        CHECK(!run_into({0x2F86, 0xE302, 0xE548, 0x6242, 0x2522, 0x7504, 0x2532, 0x7504, 0x2522, 0x6533}));  // mov.l r8,@-r15
+        CHECK(!run_into({0xE802, 0xE548, 0x6242, 0x2522, 0x7504, 0x2532, 0x7504, 0x2522, 0x6533, 0x6423}));  // mov #2,r8
+        CHECK(!run_into({0x6242, 0x420B, 0xE400, 0xE302, 0xE548, 0x7504, 0x7504, 0x6533, 0x6423}));          // a call, PR lost
+    }
+    // Zero padding up to a function's 32-byte boundary inside unclaimed data (18 Wheeler's
+    // 0x8C076E60), known only from a pointer to it; zeros anywhere else are data.
+    {
+        const auto after_zeros = [&](size_t at) {
+            std::vector<uint16_t> words = {0x000B, 0x0009, 0xFFFF, 0xFFFF};
+            words.resize(at / 2, 0);
+            words.insert(words.end(), {uint16_t{0xE000}, uint16_t{0x000B}, uint16_t{0x0009}, uint16_t{0xFFFF}});  // F: mov #0,r0 ; rts ; nop
+            words.insert(words.end(), {static_cast<uint16_t>(at), uint16_t{0x8C01}});
+            const BootFile image = program_of(words);
+            Cfg zeros(image);
+            zeros.run();
+            const auto& found = zeros.functions();
+            return found.contains(B + static_cast<uint32_t>(at)) &&
+                   found.at(B + static_cast<uint32_t>(at)).origin == Origin::DataPointer;
+        };
+        CHECK(after_zeros(0x20));
+        CHECK(!after_zeros(0x18));
+    }
+
     // A literal the code reads through is a pointer to data, not a function, however cleanly the
     // bytes there decode (18 Wheeler's European disc had seven such functions):
     // mov.l L,r1 ; mov.l @r1,r1 ; rts ; nop ; L: 0x8C010010 ; (0c) 0xFFFF 0xFFFF ; (10) rts ; nop

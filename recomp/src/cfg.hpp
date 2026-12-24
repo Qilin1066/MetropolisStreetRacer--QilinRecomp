@@ -205,7 +205,8 @@ private:
     bool explore_all();
     void claim(const Function& f, std::vector<Kind>& kinds) const;
     std::vector<Kind> claims() const;
-    bool acceptable(const Function& f, const std::vector<Kind>& kinds) const;
+    // `pointed`: a pointer names it (a literal, or a longword in data), not only its place.
+    bool acceptable(const Function& f, const std::vector<Kind>& kinds, bool pointed = false) const;
     // A literal pointing at a few unclaimed instructions that branch or fall straight into known
     // code: one of several entry stubs (`bra common; mov #n,r4`, the task entries at 0x8C131908,
     // and `mov #7,r4` falling into the common code). Accepting it makes the code it goes into a
@@ -231,6 +232,12 @@ private:
     bool splittable(uint32_t t) const;
     // `lds.l @r15+,pr` then only pops of saved registers, ending just before `t`.
     bool epilogue_before(uint32_t t) const;
+    // Does `f` run straight into the next function with everything as its own caller left it: the
+    // stack where it was, PR restored after any calls, r8-r14 kept? Then it is a function that
+    // sets the next one's arguments and tail-calls it by falling in, whatever comes after its
+    // epilogue (Metropolis Street Racer's 0x8C0657D4: calls, `lds.l @r15+,pr`, two loads from
+    // memory into r4 and r5) and however long it is (0x8C06DA60, with no frame at all).
+    bool enters_next_as_called(const Function& f) const;
     bool seed_literals();
     bool uses_unset_address(uint32_t start) const;
     bool seed_stubs();

@@ -422,6 +422,11 @@ void Menu::bind(const Binding& b) {
 void Menu::tick() {
     if (!ok_) return;
     take_written_files();
+    // SDL's ImGui backend otherwise shows its cursor again every NewFrame,
+    // including when the only overlay is the startup hint or frame times.
+    auto& flags = ImGui::GetIO().ConfigFlags;
+    if (display_.cursor_hidden()) flags |= ImGuiConfigFlags_NoMouseCursorChange;
+    else flags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     if (opening_ && parked_) {
         opening_ = false, open_ = true, hint_ = false;
         // close() clears ImGui's focus, and ImGui focuses a window by itself only when it is new or missed a frame:

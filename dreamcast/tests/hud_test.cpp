@@ -129,6 +129,24 @@ int main() {
     check(hud::adjustment_frame_bounds(mixed_edges, {0, 0, 639, 479}, 50, full.minimum_depth) == hud::Rect{0, 16, 640, 448},
           "with all four preview edges present, a zero horizontal inset and nonzero vertical inset are valid");
 
+    // Issue #6: the game clears its page bit when it draws the page and raises it at the next
+    // update; a render started in between must not lose the preview for a picture.
+    {
+        const hud::Rect limits{0, 0, 639, 479}, mixed{0, 16, 640, 448};
+        hud::AdjustmentPage page;
+        check(!page.frame(false, mixed_edges, limits, 50, full.minimum_depth), "a frame on a page never announced is not the preview");
+        check(page.frame(true, mixed_edges, limits, 50, full.minimum_depth) == mixed, "the page bit and the frame open the preview");
+        check(page.frame(false, mixed_edges, limits, 50, full.minimum_depth) == mixed &&
+                  page.frame(false, zero_edges, limits, 50, full.minimum_depth) == zero_preview.safe[0],
+              "the preview stays while its frame is drawn, though the page bit is clear");
+        check(!page.frame(false, ta::Scene{}, limits, 50, full.minimum_depth) &&
+                  !page.frame(false, mixed_edges, limits, 50, full.minimum_depth),
+              "a scene without the frame closes the preview until the page bit is seen again");
+        check(!page.frame(true, ta::Scene{}, limits, 50, full.minimum_depth) &&
+                  !page.frame(false, mixed_edges, limits, 50, full.minimum_depth),
+              "the page bit without the frame does not open the preview");
+    }
+
     const auto p = hud::place(scene, full, 640, 480, 2);
     check(p[0] == p[1] && p[0].player == 0, "gauge and needle move as one group");
     for (unsigned k : {2u, 4u, 5u}) check(p[k].player == -1, "menu controls, fades and world stay unchanged");
