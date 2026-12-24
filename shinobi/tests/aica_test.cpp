@@ -22,6 +22,7 @@
 #include "sh4.hpp"
 #include "sound.hpp"
 #include "sound_cpu.hpp"
+#include "sound_wait.hpp"
 #include "system.hpp"
 
 namespace {
@@ -465,7 +466,8 @@ void timer_reload_from_handler() {
 // The fourth start runs a driver that goes round as fast as it can, 512 cycles a turn: one turn
 // a sample at the chip's 22.5792 MHz. With the chip's time stopped it goes no further than its
 // budget lets it (the 20 ms it may catch up and the 1 ms it may run ahead, and the host's
-// lateness), and goes on at a turn a sample as the time moves on.
+// lateness), and goes on at a turn a sample as the time moves on. It starts from the chip's time,
+// not with the lead the earlier drivers' polls-free loops built up.
 void cycle_budget() {
     using qilin::rt::bus_write;
     using namespace std::chrono_literals;
@@ -474,19 +476,88 @@ void cycle_budget() {
     play_to_sample(dreamcast::samples_at(guest_time, dreamcast::sound::kRate) + 2000);
     bus_write(kResetReg, 0, 1);
     wait_for([] { return arm_starts.load() == 4; }, "the scanning driver did not start");
-    wait_for([] { return scan_turns.load() >= 900; }, "the cycle budget held the scan below the chip's pace");
+    // A start is at the chip's time: the 44 turns it may run ahead, not the 2000 samples since
+    // the last driver's time.
+    wait_for([] { return scan_turns.load() >= 40; }, "the cycle budget held the new driver back");
     std::this_thread::sleep_for(30ms);
     const uint64_t first = scan_turns.load();
-    // 882 + 44 turns, and a margin for the host's lateness (the waits end early by 1.5 times it).
-    expect(first <= 926 + 300, "the scan ran faster than the chip's clock allows");
-    std::this_thread::sleep_for(20ms);
-    // (A few more, at most, where the host's lateness grows meanwhile and a wait ends too soon to take.)
-    expect(scan_turns.load() <= first + 20, "the scan went on with the chip's time stopped");
+    expect(first <= 44 + 2, "a new driver ran past the chip's time");
+    // Held for longer than 256 of the budget's rounds: they don't count as the driver idling (an
+    // idle wait's end gave the ARM's lead away, and the scan went on 44 turns each time).
+    std::this_thread::sleep_for(400ms);
+    expect(scan_turns.load() <= first + 2, "the scan went on with the chip's time stopped");
     play_to_sample(dreamcast::samples_at(guest_time, dreamcast::sound::kRate) + 441);  // 10 ms
     wait_for([&] { return scan_turns.load() >= first + 441 - 300; }, "the scan didn't go on as the chip's time did");
     std::this_thread::sleep_for(30ms);
-    expect(scan_turns.load() <= first + 441 + 300, "the scan ran ahead of the chip's time");
+    const uint64_t second = scan_turns.load();
+    expect(second <= first + 441 + 300, "the scan ran ahead of the chip's time");
+    // Fallen 2000 samples behind (a preempted thread), the ARM catches up 882 of them (20 ms),
+    // and the 44 it may run ahead.
+    play_to_sample(dreamcast::samples_at(guest_time, dreamcast::sound::kRate) + 2000);
+    wait_for([&] { return scan_turns.load() >= second + 900; }, "the cycle budget held the scan below the chip's pace");
+    std::this_thread::sleep_for(30ms);
+    expect(scan_turns.load() <= second + 926 + 300, "the scan caught up more than 20 ms");
     bus_write(kResetReg, 1, 1);
+}
+
+// The sound CPU's waits (sound_wait.hpp), on whichever OS this runs: a sleep that times out, one a
+// signal from another thread ends, one a signal of the other kind doesn't, and the early wake.
+void sound_waits() {
+    namespace sw = shinobi::sound_wait;
+    using namespace std::chrono_literals;
+    using host_clock = std::chrono::steady_clock;
+    const auto since = [](host_clock::time_point from) { return host_clock::now() - from; };
+
+    // The early wake is bounded: however late the host is, an idle wait for an interrupt a
+    // millisecond away is still a sleep (a lateness above about 0.65 ms once left none).
+    sw::Lateness late;
+    for (int i = 0; i < 2000; ++i) late.taken(100'000, 100'000 + 3'000'000);
+    expect(late.early() == sw::Lateness::kMaxEarly, "the early wake isn't bounded");
+    expect(sw::sleep_before(1'000'000, late.early()) >= sw::kMinSleep, "a wait a millisecond long wasn't slept");
+    expect(sw::sleep_before(5'000'000, 0) == sw::kMaxSleep && sw::sleep_before(sw::kMinSleep - 1, 0) == 0,
+           "a sleep isn't held between kMinSleep and kMaxSleep");
+    // It follows the wakes' 90th percentile: a host whose wakes come on a 0.5 ms grid (Windows'),
+    // and one that's always 60 us late.
+    sw::Lateness grid, steady;
+    for (int i = 0; i < 4000; ++i) grid.taken(0, 10'000 + (i * 7919) % 500'000), steady.taken(0, 60'000);
+    expect(grid.estimate() > 400'000 && grid.estimate() < 500'000, "the lateness estimate missed a 0.5 ms grid's 90th percentile");
+    expect(steady.estimate() > 50'000 && steady.estimate() < 80'000, "the lateness estimate missed a steady host's");
+    for (int i = 0; i < 4000; ++i) grid.taken(0, 0);
+    expect(grid.estimate() == 0, "the lateness estimate didn't come down");
+
+    sw::Waits waits;
+    auto start = host_clock::now();
+    expect(waits.sleep_for(20'000'000, 0, std::nullopt) && since(start) >= 19ms, "a sleep with no signal didn't last");
+    // A signal before the sleep (after its count was read), or one while not asleep, doesn't end a
+    // later sleep, but one since the count was read does.
+    waits.signal(sw::Waits::kRegisters);
+    start = host_clock::now();
+    expect(!waits.sleep_for(10'000'000'000, 0, std::nullopt) && since(start) < 5s, "a signal already given didn't end the sleep");
+    start = host_clock::now();
+    expect(waits.sleep_for(20'000'000, waits.count(sw::Waits::kRegisters), std::nullopt) && since(start) >= 19ms,
+           "a signal from before the count was read ended the sleep");
+    // Signals from another thread while asleep: a register store wakes both kinds of sleep; a
+    // sound RAM store only the one that waits for it.
+    for (const bool ram : {false, true}) {
+        const uint64_t seen = waits.count(sw::Waits::kRegisters), seen_ram = waits.count(sw::Waits::kRam);
+        std::thread other([&] {
+            std::this_thread::sleep_for(20ms);
+            waits.signal(ram ? sw::Waits::kRam : sw::Waits::kRegisters);
+        });
+        start = host_clock::now();
+        const bool timed_out = waits.sleep_for(10'000'000'000, seen, seen_ram);
+        other.join();
+        expect(!timed_out && since(start) < 5s, "a signal from another thread didn't wake the sleep");
+    }
+    const uint64_t seen = waits.count(sw::Waits::kRegisters);
+    std::thread other([&] {
+        std::this_thread::sleep_for(5ms);
+        waits.signal(sw::Waits::kRam);
+    });
+    start = host_clock::now();
+    const bool timed_out = waits.sleep_for(60'000'000, seen, std::nullopt);
+    other.join();
+    expect(timed_out && since(start) >= 59ms, "a sound RAM store woke a sleep for register stores only");
 }
 
 void sh4_timers() {
@@ -664,5 +735,6 @@ int main() {
     restart_sound_cpu();
     timer_reload_from_handler();
     cycle_budget();
+    sound_waits();
     qilin::rt::end(0);  // process-lifetime sound worker, as in the game
 }

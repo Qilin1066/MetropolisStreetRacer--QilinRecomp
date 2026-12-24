@@ -26,30 +26,22 @@
 // (no sound RAM store that changes a value, other than into the frames of the calls its main loop
 // makes; no register store that changes one or does something; no register read that differs from
 // the last), until the next timer wrap or sample interrupt, or an SH-4 store to these registers,
-// wakes it, waking early by the host's usual lateness and polling the rest. A timer reload in the interrupt's handler
-// counts from the wrap, as the chip's handler runs within a sample of it, so a late wake or a
+// wakes it. A wait for an interrupt the sound CPU takes (an enabled source) wakes early by the
+// host's lateness (a 90th percentile, at most 0.4 ms) and waits the rest out awake without
+// running the driver, so the interrupt is taken at its sample, not up to the host timer's step
+// late (sound_wait.hpp). A timer reload in the interrupt's handler counts from the wrap, as the chip's handler runs within a sample of it, so a late wake or a
 // preempted thread doesn't stretch the driver's tick.
 //
 // The cycle budget: the driver runs no faster than the chip's ARM7 could. Each poll adds the
 // cycles the lifted code has counted since the last (arm_guest.hpp: an instruction or a data
 // access at sound RAM's 4-clock cycle, at 22.5792 MHz, 512 a sample) to the ARM's own clock; once
 // that is a millisecond ahead of the chip's samples the thread sleeps until they catch up, or
-// until the next timer wrap or sample interrupt, whichever is first. The interrupts are still
+// until the next interrupt (woken early as above), whichever is first. The interrupts are still
 // taken at their samples (a poll takes a due one whatever the budget), so the timers and FIQ keep
 // their timing; only a loop that goes round faster than the chip could (the drivers' rounds of
 // the 64 channels) is slowed to the chip's pace. An ARM clock fallen behind (a late wake, a
 // preempted thread) catches up by at most 20 ms. QILIN_SOUND_CPU_MHZ sets the clock (0: no budget).
 #include "sound_cpu.hpp"
-
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -63,6 +55,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 
 #include "aica.hpp"
 #include "arm_guest.hpp"
@@ -70,6 +63,7 @@
 #include "pvr.hpp"
 #include "sha256.hpp"
 #include "sound.hpp"
+#include "sound_wait.hpp"
 #include "system.hpp"
 
 namespace qilin::arm_rt {
@@ -209,15 +203,30 @@ void tick(uint64_t now) {
     }
 }
 
+// The samples from `now` to a timer's next wrap.
+uint64_t samples_to_wrap(const Timer& t, uint64_t now) {
+    const uint64_t per = uint64_t{1} << t.prescale;
+    return (0x100u - t.count) * per - (now & (per - 1));
+}
+
 // The samples until the next interrupt the chip raises by itself: a timer's wrap, or the next
-// sample's while the sound CPU takes that one.
+// sample's while the sound CPU takes that one. (A driver may poll a timer's pending bit without
+// its interrupt enabled.)
 uint64_t samples_to_next_event(uint64_t now) {
     if ((g_scieb & kSampleInterval) && !(g_scipd & kSampleInterval)) return 1;
     uint64_t best = UINT64_MAX;
-    for (const Timer& t : g_timer) {
-        const uint64_t per = uint64_t{1} << t.prescale;
-        const uint64_t into = now & (per - 1);
-        best = std::min(best, (0x100u - t.count) * per - into);
+    for (const Timer& t : g_timer) best = std::min(best, samples_to_wrap(t, now));
+    return best;
+}
+
+// The samples until the next interrupt the sound CPU would take: an enabled source's timer wrap or
+// sample, one not pending already, or kNever.
+uint64_t samples_to_interrupt(uint64_t now) {
+    uint64_t best = kNever;
+    if ((g_scieb & kSampleInterval) && !(g_scipd & kSampleInterval)) best = 1;
+    for (unsigned k = 0; k < 3; ++k) {
+        const uint32_t bit = 1u << (6 + k);
+        if ((g_scieb & bit) && !(g_scipd & bit)) best = std::min(best, samples_to_wrap(g_timer[k], now));
     }
     return best;
 }
@@ -301,12 +310,19 @@ bool has_effect(uint32_t off, unsigned n) {
            (off >= 0x2880u && off < 0x3000u);
 }
 
+namespace sw = shinobi::sound_wait;
+// The host's lateness waking from a timed sleep (the ARM's thread only): a wait for an interrupt
+// wakes this early and waits the rest out awake.
+sw::Lateness g_lateness;
+
 // QILIN_SOUND_STATS: the driver's polls, accesses and interrupts every 10 s of guest time (the
 // ARM's thread only: its own counts, no locks).
 struct Stats {
     uint64_t polls = 0, ram = 0, registers = 0, fiqs = 0, sleeps = 0, asleep_ns = 0;
     uint64_t budget_ns = 0, cycles = 0;  // the cycle budget's share of the time asleep; the ARM's cycles
     uint64_t timer_fiqs = 0, timer_delay = 0, timer_delay_max = 0;  // samples from a timer's wrap to its FIQ
+    uint64_t timer_delays[7] = {};  // how many FIQs were that late: 0, 1, 2-3, 4-7, 8-15, 16-31, 32 or more samples
+    uint64_t awake_ns = 0;          // the time the rest of a wait was waited out awake
     uint64_t ram_changes = 0, register_writes = 0, read_changes = 0;  // what kept it from sleeping
     uint64_t from = 0;  // the guest time counted from
 };
@@ -348,16 +364,20 @@ void report_stats() {
     }
     char busiest[96];
     report_busiest(busiest, sizeof busiest);
+    const auto share = [](uint64_t part, uint64_t whole) { return whole ? double(part) / double(whole) * 100.0 : 0.0; };
+    const uint64_t* const d = g_stats.timer_delays;
+    const uint64_t n = g_stats.timer_fiqs;
     rt::log("sound CPU: %.0f polls, %.0f sound RAM and %.0f register accesses, %.0f FIQs and %.0f sleeps a second, "
-            "asleep %.0f%% (%.0f%% of it the cycle budget's, %.1f M ARM cycles a second; a timer's FIQ %.1f samples after "
-            "its wrap, %.0f at most); %.0f changing RAM stores, %.0f changing register stores and %.0f changed register "
-            "reads a second, most at %s; SCIEB %03X, MCIEB %03X",
+            "asleep %.0f%% (%.0f%% of it the cycle budget's) and waiting awake %.1f%%, %.1f M ARM cycles a second; a "
+            "timer's FIQ %.1f samples after its wrap, %.0f at most (0: %.0f%%, 1: %.0f%%, 2-3: %.0f%%, 4-7: %.0f%%, "
+            "8-15: %.0f%%, 16-31: %.0f%%, more: %.0f%%), the host's lateness %.0f us; %.0f changing RAM stores, %.0f "
+            "changing register stores and %.0f changed register reads a second, most at %s; SCIEB %03X, MCIEB %03X",
             double(g_stats.polls) / s, double(g_stats.ram) / s, double(g_stats.registers) / s, double(g_stats.fiqs) / s,
-            double(g_stats.sleeps) / s, double(g_stats.asleep_ns) / 1e9 / s * 100.0,
-            g_stats.asleep_ns ? double(g_stats.budget_ns) / double(g_stats.asleep_ns) * 100.0 : 0.0,
-            double(arm::g_cycles - g_stats.cycles) / 1e6 / s,
-            g_stats.timer_fiqs ? double(g_stats.timer_delay) / double(g_stats.timer_fiqs) : 0.0, double(g_stats.timer_delay_max),
-            double(g_stats.ram_changes) / s,
+            double(g_stats.sleeps) / s, double(g_stats.asleep_ns) / 1e9 / s * 100.0, share(g_stats.budget_ns, g_stats.asleep_ns),
+            double(g_stats.awake_ns) / 1e9 / s * 100.0, double(arm::g_cycles - g_stats.cycles) / 1e6 / s,
+            n ? double(g_stats.timer_delay) / double(n) : 0.0, double(g_stats.timer_delay_max), share(d[0], n), share(d[1], n),
+            share(d[2], n), share(d[3], n), share(d[4], n), share(d[5], n), share(d[6], n),
+            double(g_lateness.estimate()) / 1e3, double(g_stats.ram_changes) / s,
             double(g_stats.register_writes) / s, double(g_stats.read_changes) / s, busiest, scieb, mcieb);
     g_stats = Stats{};
     g_stats.from = now;
@@ -366,79 +386,37 @@ void report_stats() {
 
 // ---- the waits ----
 // What wakes them: an SH-4 store to the sound CPU's registers, a reset; an idle wait also an SH-4
-// store to sound RAM (aica.cpp's SoundCpu::ram_written). A wait is at most kMaxSleep.
-constexpr int64_t kMaxSleep = 1'000'000, kMinSleep = 50'000;  // ns
-std::atomic<uint64_t> g_signals{0};      // SH-4 register stores and resets
-std::atomic<uint64_t> g_ram_signals{0};  // SH-4 sound RAM stores
-// 0 awake; kWakeOnRegisters asleep until a register store; kWakeOnRam until any store.
-constexpr int kWakeOnRegisters = 1, kWakeOnRam = 2;
-std::atomic<int> g_sleeping{0};
-#if defined(_WIN32)
-HANDLE g_signal_event = nullptr;  // auto-reset; made by the first Session
-#else
-std::mutex g_sleep_lock;
-std::condition_variable g_sleep_wake;
-#endif
+// store to sound RAM (aica.cpp's SoundCpu::ram_written). A sleep is at most kMaxSleep
+// (sound_wait.hpp).
+using sw::kMaxSleep;
+using sw::kMinSleep;
+sw::Waits g_waits;
 
-// Wakes the sleeper if it waits for this kind of store: only the first store of a burst signals.
-void wake_sleeper(int kind) {
-    int sleeping = g_sleeping.load();
-    if (sleeping < kind || !g_sleeping.compare_exchange_strong(sleeping, 0)) return;
-#if defined(_WIN32)
-    SetEvent(g_signal_event);
-#else
-    { const std::lock_guard held(g_sleep_lock); }
-    g_sleep_wake.notify_one();
-#endif
-}
-
-void signal_sound_cpu() {
-    g_signals.fetch_add(1);
-    wake_sleeper(kWakeOnRegisters);
-}
+void signal_sound_cpu() { g_waits.signal(sw::Waits::kRegisters); }
 
 // An SH-4 store to sound RAM (or a DMA into it), after it is made. The ARM's own stores aren't
 // signals (they reach here through the bus with QILIN_TRACE_BUS).
 void sound_ram_written() {
     if (g_active_generation) return;
-    g_ram_signals.fetch_add(1);
-    wake_sleeper(kWakeOnRam);
+    g_waits.signal(sw::Waits::kRam);
 }
 
-// Sleeps for `ns` unless signalled after `seen` (and with `seen_ram`, a sound RAM store after it)
-// was read; true if the whole time passed.
-bool sleep_for(int64_t ns, uint64_t seen, std::optional<uint64_t> seen_ram) {
-    const auto signalled = [&] { return g_signals.load() != seen || (seen_ram && g_ram_signals.load() != *seen_ram); };
-    g_sleeping.store(seen_ram ? kWakeOnRam : kWakeOnRegisters);
-    bool timed_out = false;
-    if (!signalled()) {
-#if defined(_WIN32)
-        // The system's default timer ticks every 15.6 ms; the high-resolution one (Windows 10
-        // 1803 on) about every 0.5 ms.
-        static thread_local HANDLE timer = [] {
-            HANDLE t = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002u /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
-            return t ? t : CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
-        }();
-        LARGE_INTEGER due;
-        due.QuadPart = -static_cast<LONGLONG>(ns / 100);
-        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
-            HANDLE handles[2] = {g_signal_event, timer};
-            timed_out = WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1;
-        } else {
-            timed_out = WaitForSingleObject(g_signal_event, 1) == WAIT_TIMEOUT;
-        }
-#else
-        std::unique_lock held(g_sleep_lock);
-        timed_out = !g_sleep_wake.wait_for(held, std::chrono::nanoseconds(ns), signalled);
-#endif
+// The guest time at which guest time was last found stopped (the settings menu; a test's frozen
+// clock) during an awake wait, or kNever. Until it moves on, a wait sleeps and nothing is waited
+// out awake: that would spin a core while nothing can come due.
+uint64_t g_stalled_at = kNever;
+
+// The rest of a wait, waited out awake without running the driver: until guest time `at_ns`, a
+// signal, or the host's time for it (`until` ns) and a margin. False if guest time didn't get
+// there in that time, because it stopped.
+bool wait_awake(uint64_t at_ns, int64_t until, uint64_t seen, std::optional<uint64_t> seen_ram) {
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::nanoseconds(until + 200'000);
+    for (;;) {
+        if (dreamcast::guest_ns() >= at_ns || g_waits.signalled(seen, seen_ram)) return true;
+        if (std::chrono::steady_clock::now() > give_up) return false;
+        std::this_thread::yield();
     }
-    g_sleeping.store(0);
-    return timed_out;
 }
-
-// The host's lateness waking from a timed wait, a running average (ns): waits end this much
-// early, and the rest is polled.
-int64_t g_lateness = 200'000;
 
 // The first guest nanosecond of a sample.
 uint64_t ns_at(uint64_t sample) {
@@ -485,18 +463,28 @@ void poll(arm::Context& c) {
     if (masked && !budget) return;
     if (main_loop && !masked) g_frame_top = std::max(g_frame_top, sp);
     // Round again after a budget's sleep: the ARM goes on only once the chip's samples have
-    // caught it up (or an interrupt is due).
+    // caught it up (or an interrupt is due). An idle wait for an interrupt rounds too, until it is
+    // taken: a sleep that ends early, then the rest awake.
+    bool waiting = false;  // an idle wait under way
+    // The poll counts once toward idling, not once a round: a driver held by its budget while the
+    // chip's time stands still (the settings menu) would otherwise turn idle every 256 rounds. The
+    // idle wait's end then gave the ARM's lead away, and it ran another millisecond of the chip's
+    // cycles every quarter of a second, with the chip stopped.
+    bool counted = false;
     for (;;) {
         unsigned level = 8;
-        int64_t sleep_ns = 0;
-        uint64_t seen = 0, seen_ram = 0;
-        bool idle = false, budget_held = false;
+        int64_t sleep_ns = 0, until = 0;
+        uint64_t seen = 0, seen_ram = 0, at_ns = kNever;
+        bool idle = waiting, to_wait = false, for_interrupt = false, last = false;
         {
             const std::lock_guard held(g_lock);
             check_reset();
             const uint64_t now_ns = dreamcast::guest_ns(), now = dreamcast::samples_at(now_ns, kRate);
             tick(now);
-            const uint64_t ahead = budget ? budget_ahead(now) : 0;
+            // (Through an idle wait the ARM's clock is the chip's: it was waiting all that time.)
+            uint64_t ahead = 0;
+            if (budget && waiting) budget_waited(now);
+            else if (budget) ahead = budget_ahead(now);
             if (!masked && due(level)) {
                 g_level = level, g_in_service = true;
                 if (g_stats_on) {
@@ -505,26 +493,46 @@ void poll(arm::Context& c) {
                         const uint64_t delay = now - g_timer[source - 6].wrapped;
                         ++g_stats.timer_fiqs, g_stats.timer_delay += delay;
                         g_stats.timer_delay_max = std::max(g_stats.timer_delay_max, delay);
+                        ++g_stats.timer_delays[std::min<std::size_t>(std::bit_width(delay), std::size(g_stats.timer_delays) - 1)];
                     }
                 }
-            } else if (idle = !masked && ++g_idle >= kIdlePolls; idle || ahead >= kAheadSamples) {
-                uint64_t next = masked ? kNever : samples_to_next_event(now);
-                budget_held = !idle;
-                if (idle) {
+            } else {
+                if (!idle && !masked && !std::exchange(counted, true) && ++g_idle >= kIdlePolls) {
+                    idle = true;
                     g_idle = 0;
                     g_frame_top = main_loop ? sp : 0;
-                } else {
-                    // The budget: until the chip's samples catch the ARM up, or the next interrupt.
-                    // This wait doesn't wake early to poll the rest, as an idle one does: that
-                    // would be time spent running the driver ahead of the chip, or a core spent
-                    // spinning. A late wake leaves the ARM to catch up, and the interrupt to be
-                    // taken that much later (its timer's reload still counts from the wrap).
-                    next = std::min(next, ahead);
                 }
-                const uint64_t at_ns = next >= kNever - now ? kNever : ns_at(now + next);
-                const int64_t until = at_ns - now_ns > uint64_t(kMaxSleep) * 2 ? kMaxSleep * 2 : int64_t(at_ns - now_ns);
-                sleep_ns = std::min(idle ? until - g_lateness - g_lateness / 2 : until, kMaxSleep);
-                seen = g_signals.load(), seen_ram = g_ram_signals.load();
+                if (idle || ahead >= kAheadSamples) {
+                    to_wait = true;
+                    // An idle wait: until the next event (a timer wrap the driver may poll for, or
+                    // an interrupt). The budget's: until the chip's samples catch the ARM up, or the
+                    // next interrupt. A wait for an interrupt sleeps until the host's lateness before
+                    // it and waits the rest out awake, without running the driver: the interrupt is
+                    // then taken within a few microseconds of its sample, not up to the host timer's
+                    // step after it (half a millisecond on Windows). The early wake is bounded, so
+                    // the time spent awake is too.
+                    // (None can be taken before the one in service ends with INTCLEAR.)
+                    const uint64_t irq = masked || g_in_service ? kNever : samples_to_interrupt(now);
+                    const uint64_t next = idle ? samples_to_next_event(now) : std::min(irq, ahead);
+                    // Guest time stopped (the settings menu): nothing comes due, so nothing is
+                    // waited out awake, and the sleeps are whole.
+                    const bool stalled = now_ns == g_stalled_at;
+                    const auto ns_until = [&](uint64_t samples) {
+                        const uint64_t at = samples >= kNever - now ? kNever : ns_at(now + samples);
+                        return at == kNever || at - now_ns > uint64_t(kMaxSleep) * 2 ? kMaxSleep * 2 : int64_t(at - now_ns);
+                    };
+                    const int64_t early = g_lateness.early();
+                    // A wait whose own end comes first (the ARM caught up, a timer the driver may
+                    // poll) but lies within the early wake of an interrupt is a wait for the
+                    // interrupt: woken at its own end, as late as the host is, it would have passed it.
+                    for_interrupt = !stalled && irq != kNever && ns_until(irq) <= ns_until(next) + early;
+                    const uint64_t target = for_interrupt ? irq : next;
+                    at_ns = target >= kNever - now ? kNever : ns_at(now + target);
+                    until = ns_until(target);
+                    sleep_ns = stalled ? kMaxSleep : sw::sleep_before(until, for_interrupt ? early : 0);
+                    last = for_interrupt && until - early <= kMaxSleep;  // this wait reaches the interrupt
+                    seen = g_waits.count(sw::Waits::kRegisters), seen_ram = g_waits.count(sw::Waits::kRam);
+                }
             }
         }
         if (level != 8) {
@@ -533,32 +541,39 @@ void poll(arm::Context& c) {
             take_fiq(c);
             return;
         }
-        if (sleep_ns < kMinSleep) {
-            if (idle || !budget_held) return;
-            // Over its budget, and within kMinSleep of the next interrupt: that is waited out
-            // here, not spent running the driver ahead of the chip.
-            release_ram();
-            std::this_thread::yield();
-            continue;
-        }
+        if (!to_wait) return;
         release_ram();
-        const auto start = std::chrono::steady_clock::now();
         // An idle wait also ends at an SH-4 store to sound RAM (a command the driver waits for);
         // the budget's doesn't, as the chip would still be going round its loop.
-        const bool timed_out = sleep_for(sleep_ns, seen, idle ? std::optional<uint64_t>(seen_ram) : std::nullopt);
-        const int64_t slept = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
-        if (timed_out) {
-            g_lateness += (std::clamp<int64_t>(slept - sleep_ns, 0, 4'000'000) - g_lateness) / 8;
-        }
-        if (g_stats_on) {
-            ++g_stats.sleeps, g_stats.asleep_ns += static_cast<uint64_t>(slept);
-            if (!idle) g_stats.budget_ns += static_cast<uint64_t>(slept);
+        const std::optional<uint64_t> ram = idle ? std::optional<uint64_t>(seen_ram) : std::nullopt;
+        const auto start = std::chrono::steady_clock::now();
+        bool reached = true;
+        if (sleep_ns) {
+            reached = g_waits.sleep_for(sleep_ns, seen, ram);
+            const int64_t slept = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+            if (reached) g_lateness.taken(sleep_ns, slept);
+            if (g_stats_on) {
+                ++g_stats.sleeps, g_stats.asleep_ns += static_cast<uint64_t>(slept);
+                if (!idle) g_stats.budget_ns += static_cast<uint64_t>(slept);
+            }
+        } else {
+            if (!wait_awake(at_ns, until, seen, ram)) g_stalled_at = dreamcast::guest_ns();
+            reached = !g_waits.signalled(seen, ram);
+            if (g_stats_on) {
+                g_stats.awake_ns += static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+            }
         }
         check_reset();
-        if (idle) {
+        if (!idle) continue;
+        // The driver goes on after a store, an event it may poll for, or a sleep that stopped
+        // short of the interrupt (so it is never held more than about a millisecond); otherwise
+        // the wait goes on to the interrupt.
+        if (!reached || !(sleep_ns ? last : for_interrupt)) {
             if (g_cycles_per_sample) budget_waited(samples_now());
             return;
         }
+        waiting = true;
     }
 }
 
@@ -713,6 +728,9 @@ void execute() {
     progress();
     g_frame_top = 0;
     g_context = &c;
+    // A new start's clock is the chip's: it doesn't inherit a lead the last driver built up, nor
+    // that driver's cycles since its last poll (it was held by them until the chip caught up).
+    if (g_cycles_per_sample) budget_waited(samples_now());
     arm::g_pc = 0;
     try {
         qilin::armgen::arm_000000(c);
@@ -809,9 +827,6 @@ Session::Session(std::optional<std::size_t> driver_size) {
             progress();
         };
     }
-#if defined(_WIN32)
-    if (!g_signal_event) g_signal_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-#endif
     arm::g_reg_read = reg_read;
     arm::g_reg_write = reg_write;
     arm::g_poll = poll;
