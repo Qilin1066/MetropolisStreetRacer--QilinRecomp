@@ -17,7 +17,29 @@
 // The driver's FIQ handler (0x244 in Metropolis Street Racer's MANATEE.DRV) reads INTREQ, switches on
 // the level (2: timer A, 5: the SH-4's interrupt), acknowledges in SCIRE and
 // ends with INTCLEAR.
+//
+// SCIPD/MCIPD bit 10 is the one-sample interval: set at every sample. Bit 4, the end of the
+// chip's own DMA (0x2880-0x288C, sound RAM to and from its registers), never comes: the port
+// doesn't run that DMA, and says so the first time a driver starts it.
+//
+// The driver's thread sleeps while the driver only waits: when its polls stop changing anything
+// (no sound RAM store that changes a value, other than into the frames of the calls its main loop
+// makes; no register store that changes one or does something; no register read that differs from
+// the last), until the next timer wrap or sample interrupt, or an SH-4 store to these registers,
+// wakes it, waking early by the host's usual lateness and polling the rest. A timer reload in the interrupt's handler
+// counts from the wrap, as the chip's handler runs within a sample of it, so a late wake or a
+// preempted thread doesn't stretch the driver's tick.
 #include "sound_cpu.hpp"
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -60,18 +82,26 @@ constexpr uint64_t kRate = 44100;
 constexpr uint32_t kTimer = 0x2890u, kSciEb = 0x289Cu, kSciPd = 0x28A0u, kSciRe = 0x28A4u, kSciLv = 0x28A8u;
 constexpr uint32_t kMciEb = 0x28B4u, kMciPd = 0x28B8u, kMciRe = 0x28BCu, kIntReq = 0x2D00u, kIntClear = 0x2D04u;
 constexpr uint32_t kReset = 0x2C00u, kResetBit = 1u;
-constexpr uint32_t kFromSh4 = 1u << 5;
+constexpr uint32_t kDmaHi = 0x288Cu, kDmaStart = 1u;  // the chip's DMA: DEXE, 0x288C bit 0
+constexpr uint32_t kFromSh4 = 1u << 5, kSampleInterval = 1u << 10;
 constexpr uint32_t kFiqReturn = 0xFFFFFFF0u;  // where the FIQ handler "returns" to: no code is there
+constexpr uint64_t kNever = UINT64_MAX;
 
 std::mutex g_lock;  // the registers below, shared by the SH-4's thread and the sound CPU's
-std::condition_variable g_wake;
+std::condition_variable g_wake;  // the worker's wait for a reset release
 struct Timer {
     uint32_t count = 0, prescale = 0;
     uint64_t at = 0;  // the sample the count was taken at
+    // The sample of its first wrap since its count was last written, or kNever.
+    uint64_t wrapped = kNever;
+    bool owed = false;  // a wrap a late reload found: its interrupt outlasts the handler's acknowledgement
 } g_timer[3];
 uint32_t g_scieb = 0, g_scipd = 0, g_scilv[3] = {}, g_mcieb = 0, g_mcipd = 0;
+uint64_t g_sample = 0;       // the last sample the sample-interval bit was set for
 uint32_t g_level = 0;        // INTREQ: the level of the interrupt being taken
 bool g_in_service = false;   // between taking an interrupt and INTCLEAR
+uint64_t g_deliverable = 0;  // the sample of the last SCIEB store that enabled a source
+std::atomic<bool> g_dma_reported{false};
 // An ARM access and a reset write must not overlap. Reset goes through the
 // register hook before AICA takes its mixer lock. A register access holds
 // this for the whole bus access; a sound RAM access holds the mixer's lock
@@ -140,27 +170,38 @@ void notify_main_cpu() {
     else dreamcast::clear_external_event(1);
 }
 
-// The timers brought up to `now`: each wrap sets its pending bit.
+void raise(uint32_t bit) {
+    g_scipd |= bit;
+    const bool newly_pending = !(g_mcipd & bit);
+    g_mcipd |= bit;
+    if (newly_pending && (g_mcieb & bit)) notify_main_cpu();
+}
+
+// The timers brought up to `now`: each wrap sets its pending bit. Each sample sets bit 10.
 void tick(uint64_t now) {
     for (unsigned k = 0; k < 3; ++k) {
         Timer& t = g_timer[k];
-        const uint64_t ticks = (now >> t.prescale) - (t.at >> t.prescale);
+        if (now <= t.at) continue;
+        const uint64_t from = t.at >> t.prescale, ticks = (now >> t.prescale) - from;
         t.at = now;
         if (!ticks) continue;
         const uint64_t total = t.count + ticks;
         if (total > 0xFFu) {
-            const uint32_t bit = 1u << (6 + k);
-            g_scipd |= bit;
-            const bool newly_pending = !(g_mcipd & bit);
-            g_mcipd |= bit;
-            if (newly_pending && (g_mcieb & bit)) notify_main_cpu();
+            if (t.wrapped == kNever) t.wrapped = (from + (0x100u - t.count)) << t.prescale;
+            raise(1u << (6 + k));
         }
         t.count = static_cast<uint32_t>(total & 0xFFu);
     }
+    if (now > g_sample) {
+        g_sample = now;
+        raise(kSampleInterval);
+    }
 }
 
-// The samples until a timer next wraps.
-uint64_t samples_to_next_wrap(uint64_t now) {
+// The samples until the next interrupt the chip raises by itself: a timer's wrap, or the next
+// sample's while the sound CPU takes that one.
+uint64_t samples_to_next_event(uint64_t now) {
+    if ((g_scieb & kSampleInterval) && !(g_scipd & kSampleInterval)) return 1;
     uint64_t best = UINT64_MAX;
     for (const Timer& t : g_timer) {
         const uint64_t per = uint64_t{1} << t.prescale;
@@ -168,6 +209,31 @@ uint64_t samples_to_next_wrap(uint64_t now) {
         best = std::min(best, (0x100u - t.count) * per - into);
     }
     return best;
+}
+
+// A timer's count written. The sound CPU's reload of a timer that has wrapped, from the handler
+// of the interrupt it is taking, counts from the wrap (or from when the interrupt could first be
+// taken, if later: its enable): the chip's handler gets there within a sample, and the port's,
+// behind a late wake or a preempted thread, would otherwise lose the time between and slow the
+// driver's tick.
+// A reload so late that it has wrapped again since raises the interrupt again, as the chip would
+// have by now, and keeps it past the handler's acknowledgement of the one it is taking.
+void write_count(Timer& t, uint32_t value, bool from_handler, uint64_t now) {
+    const uint64_t wrapped = t.wrapped;
+    t.wrapped = kNever;
+    t.owed = false;
+    t.count = value & 0xFFu;
+    const uint32_t prescale = value >> 8;
+    if (from_handler && wrapped != kNever && prescale == t.prescale) {
+        const uint64_t from = std::max(wrapped, g_deliverable);
+        if (from < now) {
+            t.at = from;
+            tick(now);
+            t.owed = t.wrapped != kNever;
+            return;
+        }
+    }
+    t.prescale = prescale;
 }
 
 unsigned level_of(unsigned source) {
@@ -195,12 +261,40 @@ void take_fiq(arm::Context& c) {
     if (c.ret != kFiqReturn) arm::stop(arm::Stop::BadReturn, 0x1Cu, c.ret);
 }
 
-unsigned g_idle = 0;  // polls in a row that found nothing to do
+// Polls in a row that changed nothing: no sound RAM store that changed a value outside the
+// stack's dead part, no register store that changed one or has an effect, no register read that
+// differed from that register's last (the ARM's thread only).
+unsigned g_idle = 0;
+constexpr unsigned kIdlePolls = 256;
+uint32_t g_last_read[0x10000];  // each register offset's last value read by the sound CPU
+// The highest stack pointer at a poll since the last sleep (outside FIQ and IRQ: the main loop's
+// head, once it has come round): the stack below it, down to the stack pointer of the store, is
+// the frames of the calls the loop makes, dead each time it comes round however their contents
+// change from one call to the next. (64 bytes under the stack pointer: a push's stores come
+// before its new stack pointer.)
+uint32_t g_frame_top = 0;
+const arm::Context* g_context = nullptr;  // the running driver's
+bool in_dead_frames(uint32_t off) {
+    if (!g_context) return false;
+    const uint32_t mode = g_context->control & 0x1Fu;
+    if (mode == arm::kFiq || mode == arm::kIrq) return false;
+    return off < g_frame_top && off + 64u >= (g_context->r[13] & arm::kRamMask);
+}
+void progress() { g_idle = 0; }
+
+// A register store with an effect beyond the value it leaves: a channel's word 0 (KYONEX), the
+// MIDI output buffer (0x280C's low byte; its high byte, MSLC, only selects the monitored
+// channel), the DMA, timers and interrupts, the reset and the clock.
+bool has_effect(uint32_t off, unsigned n) {
+    return (off < 0x2000u && (off & 0x7Cu) == 0) || (off <= 0x280Cu && off + n > 0x280Cu) ||
+           (off >= 0x2880u && off < 0x3000u);
+}
 
 // QILIN_SOUND_STATS: the driver's polls, accesses and interrupts every 10 s of guest time (the
 // ARM's thread only: its own counts, no locks).
 struct Stats {
-    uint64_t polls = 0, ram = 0, registers = 0, fiqs = 0, sleeps = 0;
+    uint64_t polls = 0, ram = 0, registers = 0, fiqs = 0, sleeps = 0, asleep_ns = 0;
+    uint64_t ram_changes = 0, register_writes = 0, read_changes = 0;  // what kept it from sleeping
     uint64_t from = 0;  // the guest time counted from
 };
 Stats g_stats;
@@ -208,16 +302,109 @@ const bool g_stats_on = [] {
     const char* e = std::getenv("QILIN_SOUND_STATS");
     return e && *e && *e != '0';
 }();
+// With the stats: where in the driver (its instruction, a word each) the accesses that kept it
+// awake were, for the report's busiest three.
+uint32_t* const g_busy_at = g_stats_on ? new uint32_t[(arm::kRamMask + 1) / 4]() : nullptr;
+void count_busy() {
+    if (g_busy_at) ++g_busy_at[(arm::g_pc & arm::kRamMask) / 4];
+}
+void report_busiest(char* out, std::size_t n) {
+    uint32_t best[3] = {}, count[3] = {};
+    for (uint32_t i = 0; i < (arm::kRamMask + 1) / 4; ++i) {
+        const uint32_t k = g_busy_at[i];
+        if (!k) continue;
+        g_busy_at[i] = 0;
+        for (unsigned j = 0; j < 3; ++j) {
+            if (k <= count[j]) continue;
+            for (unsigned m = 2; m > j; --m) best[m] = best[m - 1], count[m] = count[m - 1];
+            best[j] = i * 4, count[j] = k;
+            break;
+        }
+    }
+    std::snprintf(out, n, "%06X (%u), %06X (%u), %06X (%u)", best[0], count[0], best[1], count[1], best[2], count[2]);
+}
 void report_stats() {
     const uint64_t now = dreamcast::guest_ns();
     if (!g_stats.from) g_stats.from = now;
     if (now - g_stats.from < 10'000'000'000u) return;
     const double s = double(now - g_stats.from) / 1e9;
-    rt::log("sound CPU: %.0f polls, %.0f sound RAM and %.0f register accesses, %.0f FIQs and %.0f sleeps a second",
+    uint32_t scieb = 0, mcieb = 0;
+    {
+        const std::lock_guard held(g_lock);
+        scieb = g_scieb, mcieb = g_mcieb;
+    }
+    char busiest[96];
+    report_busiest(busiest, sizeof busiest);
+    rt::log("sound CPU: %.0f polls, %.0f sound RAM and %.0f register accesses, %.0f FIQs and %.0f sleeps a second, "
+            "asleep %.0f%%; %.0f changing RAM stores, %.0f changing register stores and %.0f changed register reads a "
+            "second, most at %s; SCIEB %03X, MCIEB %03X",
             double(g_stats.polls) / s, double(g_stats.ram) / s, double(g_stats.registers) / s, double(g_stats.fiqs) / s,
-            double(g_stats.sleeps) / s);
+            double(g_stats.sleeps) / s, double(g_stats.asleep_ns) / 1e9 / s * 100.0, double(g_stats.ram_changes) / s,
+            double(g_stats.register_writes) / s, double(g_stats.read_changes) / s, busiest, scieb, mcieb);
     g_stats = Stats{};
     g_stats.from = now;
+}
+
+// ---- the idle wait ----
+// What wakes it: an SH-4 store to the sound CPU's registers, a reset. A store to sound RAM
+// doesn't (the chip's RAM is the chip's code's), so a wait is at most kMaxSleep.
+constexpr int64_t kMaxSleep = 1'000'000, kMinSleep = 50'000;  // ns
+std::atomic<uint64_t> g_signals{0};
+std::atomic<bool> g_sleeping{false};
+#if defined(_WIN32)
+HANDLE g_signal_event = nullptr;  // auto-reset; made by the first Session
+#else
+std::mutex g_sleep_lock;
+std::condition_variable g_sleep_wake;
+#endif
+
+void signal_sound_cpu() {
+    g_signals.fetch_add(1);
+    if (!g_sleeping.load()) return;
+#if defined(_WIN32)
+    SetEvent(g_signal_event);
+#else
+    { const std::lock_guard held(g_sleep_lock); }
+    g_sleep_wake.notify_one();
+#endif
+}
+
+// Sleeps for `ns` unless signalled after `seen` was read; true if the whole time passed.
+bool sleep_for(int64_t ns, uint64_t seen) {
+    g_sleeping.store(true);
+    bool timed_out = false;
+    if (g_signals.load() == seen) {
+#if defined(_WIN32)
+        // The system's default timer ticks every 15.6 ms; the high-resolution one (Windows 10
+        // 1803 on) about every 0.5 ms.
+        static thread_local HANDLE timer = [] {
+            HANDLE t = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002u /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+            return t ? t : CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        }();
+        LARGE_INTEGER due;
+        due.QuadPart = -static_cast<LONGLONG>(ns / 100);
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+            HANDLE handles[2] = {g_signal_event, timer};
+            timed_out = WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1;
+        } else {
+            timed_out = WaitForSingleObject(g_signal_event, 1) == WAIT_TIMEOUT;
+        }
+#else
+        std::unique_lock held(g_sleep_lock);
+        timed_out = !g_sleep_wake.wait_for(held, std::chrono::nanoseconds(ns), [seen] { return g_signals.load() != seen; });
+#endif
+    }
+    g_sleeping.store(false);
+    return timed_out;
+}
+
+// The host's lateness waking from a timed wait, a running average (ns): waits end this much
+// early, and the rest is polled.
+int64_t g_lateness = 200'000;
+
+// The first guest nanosecond of a sample.
+uint64_t ns_at(uint64_t sample) {
+    return sample / kRate * 1'000'000'000u + ((sample % kRate) * 1'000'000'000u + kRate - 1) / kRate;
 }
 
 void poll(arm::Context& c) {
@@ -225,32 +412,45 @@ void poll(arm::Context& c) {
     if (g_stats_on) ++g_stats.polls, report_stats();
     check_reset();
     if (c.control & arm::kFiqDisable) return;
-    unsigned level = 0;
+    const uint32_t mode = c.control & 0x1Fu, sp = c.r[13] & arm::kRamMask;
+    const bool main_loop = mode != arm::kFiq && mode != arm::kIrq;
+    if (main_loop) g_frame_top = std::max(g_frame_top, sp);
+    unsigned level = 8;
+    int64_t sleep_ns = 0;
+    uint64_t seen = 0;
     {
-        std::unique_lock held(g_lock);
+        const std::lock_guard held(g_lock);
         check_reset();
-        const uint64_t now = samples_now();
+        const uint64_t now_ns = dreamcast::guest_ns(), now = dreamcast::samples_at(now_ns, kRate);
         tick(now);
         if (due(level)) {
             g_level = level, g_in_service = true;
-        } else {
-            level = 8;
-            if (++g_idle >= 256) {
-                g_idle = 0;
-                const uint64_t ns = std::min<uint64_t>(samples_to_next_wrap(now) * 1'000'000'000u / kRate, 1'000'000u);
-                if (g_ram_hold.owns_lock()) g_ram_hold.unlock();
-                // A write can raise an interrupt or bring a timer deadline forward.
-                g_wake.wait_for(held, std::chrono::nanoseconds(ns));
-                if (g_stats_on) ++g_stats.sleeps;
-            }
+        } else if (++g_idle >= kIdlePolls) {
+            g_idle = 0;
+            g_frame_top = main_loop ? sp : 0;
+            const uint64_t next = samples_to_next_event(now);
+            const uint64_t at_ns = next >= kNever - now ? kNever : ns_at(now + next);
+            const int64_t until = at_ns - now_ns > uint64_t(kMaxSleep) * 2 ? kMaxSleep * 2 : int64_t(at_ns - now_ns);
+            sleep_ns = std::min(until - g_lateness - g_lateness / 2, kMaxSleep);
+            seen = g_signals.load();
         }
     }
     if (level != 8) {
-        g_idle = 0;
+        progress();
         if (g_stats_on) ++g_stats.fiqs;
         take_fiq(c);
         return;
     }
+    if (sleep_ns < kMinSleep) return;
+    release_ram();
+    const auto start = std::chrono::steady_clock::now();
+    const bool timed_out = sleep_for(sleep_ns, seen);
+    const int64_t slept = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+    if (timed_out) {
+        g_lateness += (std::clamp<int64_t>(slept - sleep_ns, 0, 4'000'000) - g_lateness) / 8;
+    }
+    if (g_stats_on) ++g_stats.sleeps, g_stats.asleep_ns += static_cast<uint64_t>(slept);
+    check_reset();
 }
 
 void run();
@@ -286,12 +486,17 @@ void access_reset(bool write, uint32_t& v, unsigned shift, uint32_t mask) {
         g_worker_started = true;
     }
     g_wake.notify_one();
+    signal_sound_cpu();
 }
 
 // The registers both sides see; anything else is the chip's register file.
 bool access(uint32_t off, bool write, uint32_t& v, unsigned size) {
     const uint32_t lane = off & 3u;
     off &= ~3u;
+    if (write && off == kDmaHi && lane == 0 && (v & kDmaStart) && !g_dma_reported.exchange(true)) {
+        rt::log("%s: the sound chip's DMA was started (0x2880-0x288C: %08X); the port doesn't run it, nor raise its end "
+                "interrupt", rt::app_name(), v);
+    }
     const bool ours = (off >= kTimer && off <= kMciRe) || off == kIntReq || off == kIntClear || off == kReset;
     if (!ours) return false;
     if ((size != 4 && size != 2 && size != 1) || (lane & (size - 1))) throw rt::Stop{rt::Stop::Unsupported, 0, off + lane};
@@ -302,7 +507,8 @@ bool access(uint32_t off, bool write, uint32_t& v, unsigned size) {
         return true;
     }
     std::lock_guard held(g_lock);
-    tick(samples_now());
+    const uint64_t now = samples_now();
+    tick(now);
     if (!write) {
         if (off >= kTimer && off < kSciEb) {
             const Timer& t = g_timer[(off - kTimer) / 4];
@@ -319,15 +525,25 @@ bool access(uint32_t off, bool write, uint32_t& v, unsigned size) {
     }
     v = (v << shift) & mask;
     const auto merge = [&](uint32_t previous, uint32_t valid) { return ((previous & ~mask) | v) & valid; };
+    const bool from_arm = g_active_generation != 0;
     if (off >= kTimer && off < kSciEb) {
         Timer& t = g_timer[(off - kTimer) / 4];
         const uint32_t value = merge(t.prescale << 8 | t.count, 0x7FFu);
-        t.count = value & 0xFFu;
-        t.prescale = value >> 8;
-    } else if (off == kSciEb) g_scieb = merge(g_scieb, 0x7FFu);
-    else if (off == kSciPd) g_scipd |= v & kFromSh4;  // only the SH-4's interrupt can be raised by writing
-    else if (off == kSciRe) g_scipd &= ~v;
-    else if (off >= kSciLv && off < kMciEb) {
+        // (A store to the prescale's byte alone leaves the count as it runs.)
+        if (mask & 0xFFu) write_count(t, value, from_arm && g_in_service, now);
+        else t.prescale = value >> 8;
+    } else if (off == kSciEb) {
+        const uint32_t previous = g_scieb;
+        g_scieb = merge(g_scieb, 0x7FFu);
+        if (g_scieb & ~previous) g_deliverable = now;
+    } else if (off == kSciPd) g_scipd |= v & kFromSh4;  // only the SH-4's interrupt can be raised by writing
+    else if (off == kSciRe) {
+        g_scipd &= ~v;
+        for (unsigned k = 0; k < 3; ++k) {
+            const uint32_t bit = 1u << (6 + k);
+            if ((v & bit) && g_timer[k].owed) g_timer[k].owed = false, g_scipd |= bit;
+        }
+    } else if (off >= kSciLv && off < kMciEb) {
         uint32_t& level = g_scilv[(off - kSciLv) / 4];
         level = merge(level, 0xFFu);
     } else if (off == kMciEb) {
@@ -342,7 +558,7 @@ bool access(uint32_t off, bool write, uint32_t& v, unsigned size) {
     } else if (off == kIntClear) {
         if (v & 1u) g_in_service = false, g_level = 0;
     }
-    g_wake.notify_one();
+    if (!from_arm) signal_sound_cpu();
     return true;
 }
 
@@ -355,24 +571,39 @@ uint32_t reg_read(uint32_t off, unsigned n) {
     release_ram();
     const BusHold held;
     check_reset();
-    return rt::bus_read(0x00700000u + off, n);
+    const uint32_t v = rt::bus_read(0x00700000u + off, n);
+    if (g_last_read[off] != v) {
+        g_last_read[off] = v;
+        progress();
+        if (g_stats_on) ++g_stats.read_changes, count_busy();
+    }
+    return v;
 }
 void reg_write(uint32_t off, uint32_t v, unsigned n) {
     if ((n != 1 && n != 2 && n != 4) || (off & (n - 1u))) arm::stop(arm::Stop::Unsupported, arm::g_pc, off);
     if (g_stats_on) ++g_stats.registers;
+    bool changes = true;
+    if (!has_effect(off, n)) {
+        hold_ram();  // the register file is under the mixer's lock
+        changes = std::memcmp(dreamcast::sound_registers() + off, &v, n) != 0;
+    }
     release_ram();
     const BusHold held;
     check_reset();
     rt::bus_write(0x00700000u + off, v, n);
-    g_idle = 0;
+    if (!changes) return;
+    progress();
+    if (g_stats_on) ++g_stats.register_writes, count_busy();
 }
 
 void execute() {
     struct Release {
-        ~Release() { release_ram(); }
+        ~Release() { release_ram(), g_context = nullptr; }
     } const release;
     arm::Context c;
-    g_idle = 0;
+    progress();
+    g_frame_top = 0;
+    g_context = &c;
     arm::g_pc = 0;
     try {
         qilin::armgen::arm_000000(c);
@@ -447,8 +678,14 @@ Session::Session(std::optional<std::size_t> driver_size) {
         arm::g_ram_write = [](uint32_t off, uint32_t value, unsigned size) {
             if (g_stats_on) ++g_stats.ram;
             hold_ram();
-            std::memcpy(dreamcast::sound_ram() + off, &value, size);
-            g_idle = 0;
+            uint8_t* const at = dreamcast::sound_ram() + off;
+            // A store of what is there already (a flag cleared again) isn't progress, nor one to
+            // the main loop's dead frames: a loop doing only those is waiting.
+            if (std::memcmp(at, &value, size) == 0) return;
+            std::memcpy(at, &value, size);
+            if (in_dead_frames(off)) return;
+            progress();
+            if (g_stats_on) ++g_stats.ram_changes, count_busy();
         };
     } else {
         arm::g_ram_read = [](uint32_t off, unsigned size) {
@@ -460,9 +697,12 @@ Session::Session(std::optional<std::size_t> driver_size) {
             const BusHold held;
             check_reset();
             rt::bus_write(0x00800000u + off, value, size);
-            g_idle = 0;
+            progress();
         };
     }
+#if defined(_WIN32)
+    if (!g_signal_event) g_signal_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+#endif
     arm::g_reg_read = reg_read;
     arm::g_reg_write = reg_write;
     arm::g_poll = poll;

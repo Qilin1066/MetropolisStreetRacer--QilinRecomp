@@ -25,11 +25,12 @@
 #include "system.hpp"
 
 namespace {
-uint64_t guest_time = 0;
+std::atomic<uint64_t> guest_time{0};  // read by the sound CPU's thread too
 unsigned interrupts = 0;
 unsigned tmu_interrupts = 0;
 std::atomic<unsigned> arm_starts{0};
 std::atomic<bool> resume_old_driver{false};
+std::atomic<unsigned> handler_fiqs{0};  // the timer driver's (below)
 constexpr uint32_t kResetReg = 0x00702C00u, kResetRam = 0x00800200u;
 constexpr uint32_t kStatus = 0x00702810, kPosition = 0x00702814;
 constexpr uint32_t kSlot = 0x00700080;  // channel 1
@@ -306,20 +307,35 @@ void sound_timers() {
     bus_write(timer, 0xFF, 1);
     expect_read(timer, 2, 0x2FF);
     play_to_sample(kStreamStart + (kRefills + 1) * kStreamHalf + 4);
-    expect_read(sci, 2, 0x1C0);
-    expect_read(mci, 2, 0x1C0);
+    expect_read(sci, 2, 0x5C0);  // the timers' wraps and bit 10, the one-sample interval
+    expect_read(mci, 2, 0x5C0);
     expect(interrupts == 0, "a masked AICA timer interrupted the main CPU");
     bus_write(mci - 4, 0x40, 1);
     expect(interrupts == 1, "enabling an already pending AICA interrupt did not deliver it");
     expect(dreamcast::pvr_register(0x005F6904u) == 2u, "an enabled AICA pending bit asserts Holly's line");
     bus_write(mci - 4, 0, 1);
     expect(dreamcast::pvr_register(0x005F6904u) == 0u, "masking the AICA timer drops the line");
-    expect_read(mci, 2, 0x1C0);
+    expect_read(mci, 2, 0x5C0);
     bus_write(mci - 4, 0x40, 1);
     expect(dreamcast::pvr_register(0x005F6904u) == 2u, "reenabling the pending timer asserts the line again");
     bus_write(mci + 4, 0x40, 1);
     expect(dreamcast::pvr_register(0x005F6904u) == 0u, "MCIRE acknowledges the external interrupt at its source");
+    expect_read(mci, 2, 0x580);
+
+    // Bit 10 is set again at each sample, on both sides, and interrupts the SH-4 when enabled.
+    bus_write(mci + 4, 0x400, 2);
+    bus_write(sci + 4, 0x400, 2);
+    expect_read(sci, 2, 0x1C0);
     expect_read(mci, 2, 0x180);
+    bus_write(mci - 4, 0x400, 2);
+    expect(dreamcast::pvr_register(0x005F6904u) == 0u, "the sample interval interrupted before a sample passed");
+    play_to_sample(dreamcast::samples_at(guest_time, dreamcast::sound::kRate) + 1);
+    expect_read(sci, 2, 0x5C0);
+    expect(dreamcast::pvr_register(0x005F6904u) == 2u, "the next sample's interval interrupt did not reach the SH-4");
+    expect_read(mci, 2, 0x580);
+    bus_write(mci + 4, 0x400, 2);
+    expect(dreamcast::pvr_register(0x005F6904u) == 0u, "MCIRE did not acknowledge the sample interval");
+    bus_write(mci - 4, 0, 2);
 }
 
 void sound_dma() {
@@ -394,18 +410,20 @@ void sound_dma() {
     rt::g_mem = previous;
 }
 
+// 30 s bounds a hang: the sound CPU's thread may get no core for seconds while other builds load the computer
+// (2 s wasn't always enough then).
+template <class Ready>
+void wait_for(Ready ready, const char* message) {
+    using namespace std::chrono_literals;
+    const auto until = std::chrono::steady_clock::now() + 30s;
+    while (!ready()) {
+        expect(std::chrono::steady_clock::now() < until, message);
+        std::this_thread::sleep_for(1ms);
+    }
+}
+
 void restart_sound_cpu() {
     using namespace qilin::rt;
-    using namespace std::chrono_literals;
-    // 30 s bounds a hang: the sound CPU's thread may get no core for seconds while other builds load the computer
-    // (2 s wasn't always enough then).
-    const auto wait_for = [](auto ready, const char* message) {
-        const auto until = std::chrono::steady_clock::now() + 30s;
-        while (!ready()) {
-            expect(std::chrono::steady_clock::now() < until, message);
-            std::this_thread::sleep_for(1ms);
-        }
-    };
     expect_read(kResetReg, 1, 1);
     bus_write(kResetReg, 0, 1);
     wait_for([] { return arm_starts.load() == 1; }, "the sound CPU did not leave reset");
@@ -415,6 +433,31 @@ void restart_sound_cpu() {
     resume_old_driver.store(true);
     wait_for([] { return bus_read(kResetRam, 4) == 18; }, "the old sound CPU touched RAM after reset or the new CPU did not start");
     expect(arm_starts.load() == 2, "the sound CPU was started more than once for one reset release");
+    bus_write(kResetReg, 1, 1);
+}
+
+// The third start runs a driver whose FIQ handler reloads timer A (0xD4, a wrap every 44
+// samples) and acknowledges it: serviced late, its tick must keep the chip's period.
+void timer_reload_from_handler() {
+    using qilin::rt::bus_write;
+    using namespace std::chrono_literals;
+    constexpr uint32_t timer = 0x00702890, scieb = 0x0070289C, scire = 0x007028A4, scilv0 = 0x007028A8;
+    const uint64_t base = dreamcast::samples_at(guest_time, dreamcast::sound::kRate) + 1;
+    play_to_sample(base);
+    bus_write(scire, 0x7FF, 2);
+    bus_write(scilv0, 0x40, 1);  // timer A at level 1
+    bus_write(timer, 0xD4, 2);
+    bus_write(scieb, 0x40, 2);
+    bus_write(kResetReg, 0, 1);
+    wait_for([] { return arm_starts.load() == 3; }, "the timer driver did not start");
+    play_to_sample(base + 44 + 30);  // its first wrap, taken 30 samples late
+    wait_for([] { return handler_fiqs.load() == 1; }, "the timer driver's interrupt was not taken");
+    expect_read(timer, 1, 0xD4 + 30);  // reloaded at the wrap: the 30 samples since have counted
+    play_to_sample(base + 88 + 100);  // the wraps at +88, +132 and +176, all found at +188
+    wait_for([] { return handler_fiqs.load() == 4; }, "a late handler's reload lost the timer's wraps since");
+    std::this_thread::sleep_for(20ms);
+    expect(handler_fiqs.load() == 4, "the timer interrupted more often than it wrapped");
+    expect_read(timer, 1, 0xD4 + 12);
     bus_write(kResetReg, 1, 1);
 }
 
@@ -503,15 +546,29 @@ void arm_000000(arm_rt::Context& c) {
     expect(c.control == (arm_rt::kSvc | arm_rt::kFiqDisable | arm_rt::kIrqDisable) && c.r[0] == 0,
            "the restarted ARM core did not begin with a fresh context");
     c.r[0] = 1;
-    if (arm_starts.fetch_add(1) == 0) {
+    const unsigned start = arm_starts.fetch_add(1);
+    if (start == 0) {
         while (!resume_old_driver.load()) std::this_thread::yield();
         arm_rt::st(0x200, 0, 4);
-    } else {
+    } else if (start == 1) {
         arm_rt::st(0x200, arm_rt::ld(0x200, 4) + 1, 4);
+    } else {
+        // The timer driver: FIQ on, and a main loop that only waits.
+        c.control &= ~arm_rt::kFiqDisable;
+        for (;;) QILIN_ARM_POLL();
     }
     for (;;) (void)arm_rt::ld(0x200, 4);
 }
-void arm_00001c(arm_rt::Context&) { std::abort(); }
+// The timer driver's FIQ handler: timer A reloaded first, as 18 Wheeler's does, then acknowledged.
+void arm_00001c(arm_rt::Context& c) {
+    expect(arm_rt::ld(0x802D00u, 4) == 1, "the timer's interrupt came at the wrong level");
+    arm_rt::st(0x802890u, 0xD4, 4);
+    arm_rt::st(0x8028A4u, 0x40, 4);
+    arm_rt::st(0x802D04u, 1, 4);
+    ++handler_fiqs;
+    c.ret = c.r[14] - 4;
+    arm_rt::restore_cpsr(c, 0x1Cu);
+}
 }
 
 namespace qilin::rt {
@@ -567,5 +624,6 @@ int main() {
     disc_audio(disc);
     sound_dma();
     restart_sound_cpu();
+    timer_reload_from_handler();
     qilin::rt::end(0);  // process-lifetime sound worker, as in the game
 }
