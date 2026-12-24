@@ -11,6 +11,7 @@
 #include "qilin/host/pad.hpp"
 #include "system.hpp"
 #include "qilin/host/file_store.hpp"
+#include "qilin/host/file_writer.hpp"
 #include "path.hpp"
 
 namespace dreamcast {
@@ -701,6 +702,13 @@ bool save_settings(const std::filesystem::path& folder, const Settings& s) {
     const auto text = settings_text(s);
     if (text.size() > qilin::settings_io::max_settings_bytes) return false;
     return qilin::host::atomic_write(settings_file(folder), text);
+}
+
+void save_settings_soon(const std::filesystem::path& folder, const Settings& s, std::function<void()> failed) {
+    const std::filesystem::path file = settings_file(folder);
+    host::file_writer().post([folder, settings = s, on_failure = std::move(failed)] {
+        if (!save_settings(folder, settings) && on_failure) on_failure();
+    }, "settings " + qilin::utf8_path(file));
 }
 
 namespace {

@@ -344,7 +344,7 @@ void start() {
     // The game's own sound option writes the console's setting: keep it.
     game::on_sound_mode([](bool stereo) {
         g_settings.stereo = stereo;
-        if (!save_settings(g_data, g_settings)) rt::log("settings: couldn't save the sound mode");
+        save_settings_soon(g_data, g_settings, [] { rt::log("settings: couldn't save the sound mode"); });
     });
     qilin::host::Display::Options o;
     o.width = 1280, o.height = 960;
@@ -543,7 +543,8 @@ void render() {
 static void keep_fullscreen() {
     if (!g_display->take_fullscreen_changed() || g_display->fullscreen() == g_settings.fullscreen) return;
     g_settings.fullscreen = g_display->fullscreen();
-    if (!save_settings(g_data, g_settings)) rt::log("settings: couldn't save full screen");
+    // (On the file writer's thread: this one presents, and the write's sync stopped the picture.)
+    save_settings_soon(g_data, g_settings, [] { rt::log("settings: couldn't save full screen"); });
 }
 
 // The settings menu: once per vertical blank on the window's thread. While

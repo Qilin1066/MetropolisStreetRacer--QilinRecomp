@@ -165,6 +165,8 @@ const char* g_report_note = nullptr;
 }
 
 void on_fatal(void (*show)(const char* message)) { g_show_fatal = show; }
+std::atomic<void (*)()> g_before_end{nullptr};
+void on_end(void (*before_end)()) { g_before_end = before_end; }
 
 void set_log_file(std::FILE* file) { g_log_file.store(file, std::memory_order_release); }
 std::FILE* log_file() { return g_log_file.load(std::memory_order_acquire); }
@@ -212,6 +214,8 @@ void fatal(const char* format, ...) {
 }
 
 void end(int code) {
+    // (Once: a second end, from the hook or another thread's stop, doesn't run it again.)
+    if (void (*before_end)() = g_before_end.exchange(nullptr)) before_end();
     std::fflush(nullptr);
     std::_Exit(code);
 }

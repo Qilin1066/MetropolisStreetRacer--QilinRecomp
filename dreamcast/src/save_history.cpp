@@ -30,6 +30,7 @@
 
 #include "system.hpp"
 #include "qilin/host/file_store.hpp"
+#include "qilin/host/file_writer.hpp"
 #if defined(QILIN_IOS)
 #include "qilin/host/ios.hpp"
 #endif
@@ -230,6 +231,10 @@ bool finish_saves() {
         writer->finish(true);
         if (writer->failed()) saved = false;
     }
+    // The files written in play (the settings, F9's capture: qilin/host/file_writer.hpp), on every way out
+    // that finishes the saves (quitting, the game's own exit, a fatal stop's hook, std::terminate).
+    if (!qilin::host::wait_for_file_writes())
+        std::fprintf(stderr, "settings or a capture: still being written at the exit\n");
     return saved;
 }
 

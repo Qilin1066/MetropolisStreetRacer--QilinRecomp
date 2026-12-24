@@ -278,6 +278,9 @@ int run(int argc, char** argv) {
 #endif
     dreamcast::program::report_crashes();
     dreamcast::program::run_above_background();
+    // A stop or a fatal error right after the game saved, or the settings changed: those are written before
+    // the end (finish_saves waits for the save writers and the file writer's settings and captures).
+    rt::on_end([] { (void)dreamcast::finish_saves(); });
     // The host layer's fatal errors (Vulkan, SDL, the sound device) end the game as its own do.
     qilin::host::set_fatal_handler([](const char* message) { rt::fatal("%s", message); });
     dreamcast::set_command_line(argc, argv);  // for the menu's "Restore and restart"

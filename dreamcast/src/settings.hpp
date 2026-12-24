@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <filesystem>
 #include <string>
@@ -137,6 +138,12 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
 // Write it back (through a temporary file, so a failure leaves the old one);
 // false if it can't be written.
 bool save_settings(const std::filesystem::path& folder, const Settings& s);
+// save_settings on the file writer's thread (qilin/host/file_writer.hpp), for the saves made in play (F3,
+// F11, the menu closing, the game's sound option): on the thread that draws and presents, the write's sync
+// to the disk stopped the picture. A newer one asked before it begins is written in its place. `failed`
+// (if given) runs on the writer's thread when it can't be written. A save that must be on the disk before
+// what follows (a restore asked for) waits: qilin::host::file_writer().wait(), then save_settings.
+void save_settings_soon(const std::filesystem::path& folder, const Settings& s, std::function<void()> failed = {});
 std::filesystem::path settings_file(const std::filesystem::path& folder);
 
 }  // namespace dreamcast

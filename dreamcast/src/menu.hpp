@@ -17,15 +17,21 @@
 //
 // Dear ImGui (MIT) with its SDL3 backend for input and its Vulkan backend
 // drawing over the picture (display.hpp's overlay). Everything here runs on
-// the main thread. Runtime code: no std::format.
+// the main thread, but for the files it writes in play (the settings, F9's
+// capture): those go to the file writer's thread (qilin/host/file_writer.hpp).
+// Runtime code: no std::format.
 #pragma once
 
 #include "qilin/host/menu_shortcut.hpp"
 #include "qilin/host/menu_preview_input.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -101,6 +107,8 @@ private:
     bool handle(const void* sdl_event);
     void toggle();
     void settings_not_saved();
+    void save_soon();             // the settings, on the file writer's thread
+    void take_written_files();   // what the writer said since: a failed settings save, where F9's capture went
     void draw_menu();
     void controls_page();
     void display_page();
@@ -150,6 +158,13 @@ private:
     // second later (the game stuck), the picture as it is, once.
     uint64_t capture_last_frame_ms_ = 0, capture_last_picture_ms_ = 0, frames_shown_ = 0;
     bool capture_stuck_ = false;
+    // Set by the file writer's thread (it may outlive the menu): a settings save failed; F9's banner.
+    std::shared_ptr<std::atomic<bool>> settings_failed_ = std::make_shared<std::atomic<bool>>(false);
+    struct Written {
+        std::mutex m;
+        std::optional<std::string> capture_banner;
+    };
+    std::shared_ptr<Written> written_ = std::make_shared<Written>();
 };
 
 }  // namespace dreamcast

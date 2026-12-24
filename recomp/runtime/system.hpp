@@ -75,6 +75,10 @@ void backtrace(std::FILE* out, const Context& c, uint32_t stack_top, unsigned mo
 // Also given fatal's message, before it ends the program: where nobody sees
 // stderr (an iPad app), the host shows it.
 void on_fatal(void (*show)(const char* message));
+// Run by end() (and so by fatal() and a stop's end) before the program ends, once: what is
+// still being written (the save the game just made, the settings changed a moment before),
+// which a stop right after it lost.
+void on_end(void (*before_end)());
 void log(const char* format, ...) QILIN_PRINTF(1, 2);
 // The game's short name (QILIN_APP: msr, wheeler), which messages from code
 // several ports share start with; "qilin" in the tools.

@@ -20,6 +20,7 @@
 
 #include "qilin/host/audio.hpp"
 #include "qilin/host/capture.hpp"
+#include "qilin/host/file_writer.hpp"
 #include "system.hpp"
 
 #ifndef QILIN_VERSION
@@ -200,6 +201,25 @@ void Menu::settings_not_saved() {
     notify("The settings couldn't be saved to " + file + ": the changes last only until the game closes", kBannerMs);
 }
 
+// Written by the file writer's thread: this one draws and presents. A failure comes back through
+// settings_failed_, said at the next tick as before.
+void Menu::save_soon() {
+    save_settings_soon(folder_, s_, [failed = settings_failed_] { failed->store(true); });
+}
+
+void Menu::take_written_files() {
+    if (settings_failed_->exchange(false)) settings_not_saved();
+    std::optional<std::string> banner;
+    {
+        const std::lock_guard hold(written_->m);
+        banner.swap(written_->capture_banner);
+    }
+    if (banner) {
+        notify(*banner, kBannerMs);
+        qilin::rt::log("%s", banner->c_str());
+    }
+}
+
 uint32_t Menu::game_pad_buttons(uint32_t controller, uint32_t buttons) {
     using qilin::MenuShortcut;
     constexpr uint32_t back = qilin::host::kPadBack, start = qilin::host::kPadStart;
@@ -291,7 +311,7 @@ bool Menu::handle(const void* event) {
             }
             if (!e.key.repeat && e.key.key == SDLK_F3) {  // the frame-time readout, kept in the settings
                 s_.performance_overlay = !s_.performance_overlay;
-                if (!save_settings(folder_, s_)) settings_not_saved();
+                save_soon();
                 return true;
             }
             if (!e.key.repeat && e.key.key == SDLK_F9) {  // a capture of the next frames, for a report
@@ -342,7 +362,7 @@ void Menu::toggle() {
 void Menu::close() {
     if (open_) {
         s_.fullscreen = display_.fullscreen();
-        if (!save_settings(folder_, s_)) settings_not_saved();
+        save_soon();
     }
     if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = opening_ = peek_ = false;
@@ -401,6 +421,7 @@ void Menu::bind(const Binding& b) {
 
 void Menu::tick() {
     if (!ok_) return;
+    take_written_files();
     if (opening_ && parked_) {
         opening_ = false, open_ = true, hint_ = false;
         // close() clears ImGui's focus, and ImGui focuses a window by itself only when it is new or missed a frame:
@@ -460,8 +481,10 @@ void Menu::tick() {
             close_asked_ = false;
             if (quit_) {
                 s_.fullscreen = display_.fullscreen();
-                if (!save_settings(folder_, s_))
-                    qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
+                // (The way out waits for it: video.cpp's quit, through finish_saves.)
+                save_settings_soon(folder_, s_, [file = qilin::utf8_path(settings_file(folder_))] {
+                    qilin::rt::log("the settings can't be saved to %s", file.c_str());
+                });
             } else {
                 close();
             }
@@ -513,32 +536,23 @@ bool Menu::take_capture_frame() {
 // log so far, the settings, and what the program knows of the machine (from
 // Mario Kart: Double Dash!!'s and Ridge Racer 7's).
 void Menu::finish_pending_capture() {
-    if (!frames_wanted_) return;
-    finish_capture(true);
+    if (frames_wanted_) finish_capture(true);
+    // The way out: a capture still being written is waited for, and where it went said.
+    if (qilin::host::file_writer().busy()) (void)qilin::host::wait_for_file_writes();
+    take_written_files();
 }
 
+// What's in it is gathered here; the tar (megabytes, synced to the disk) is written on the file writer's
+// thread, and where it went said at a later tick (or at the way out: finish_pending_capture).
 void Menu::finish_capture(bool exiting) {
     frames_wanted_ = 0;
     std::fflush(nullptr);  // the log, as far as it has got
     const std::filesystem::path dir = folder_ / "captures";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
     const std::string name = qilin::host::capture_archive_name();
     const std::filesystem::path file = dir / (name + ".tar");
-    host::TarWriter tar(file);
-    for (size_t i = 0; i < frames_.size(); ++i)
-        tar.add(name + "/frame_" + std::to_string(i + 1) + ".png", frames_[i].data(), frames_[i].size());
-    const std::string settings = settings_text(s_);
-    tar.add_text(name + "/" QILIN_APP ".ini", settings);
-#if defined(QILIN_IOS)
-    const bool log_added = tar.add_text_file(name + "/log.txt", folder_ / "log.txt");  // (stderr, there: host/src/ios.cpp)
-#else
-    const bool log_added = tar.add_text_file(name + "/" QILIN_APP ".log", folder_ / QILIN_APP ".log");  // (the game's main.cpp)
-#endif
     std::string info = std::string(QILIN_APP_TITLE " QilinRecomp ") + QILIN_VERSION + "\n";
     info += "graphics device: " + display_.device_name() + "\n";
     info += "internal resolution: " + std::to_string(running_scale_) + "x\n";
-    if (!log_added) info += "game log unavailable\n";
     const host::FrameTimes::Summary ft = display_.frame_times().summary();
     char line[192];
     std::snprintf(line, sizeof line, "frame times: %.1f fps (%.2f ms), 1%% low %.1f, 0.1%% low %.1f, worst %.1f ms over %u frames\n", ft.fps,
@@ -551,11 +565,29 @@ void Menu::finish_capture(bool exiting) {
              : capture_stuck_ ? " (the game stopped drawing before capture completed)\n"
                               : "\n");
     info += "frames shown so far: " + std::to_string(frames_shown_) + "\n";
-    tar.add_text(name + "/info.txt", info);
-    const bool ok = tar.close();
+#if defined(QILIN_IOS)
+    const std::filesystem::path game_log = folder_ / "log.txt";  // (stderr, there: host/src/ios.cpp)
+    const std::string log_name = name + "/log.txt";
+#else
+    const std::filesystem::path game_log = folder_ / QILIN_APP ".log";  // (the game's main.cpp)
+    const std::string log_name = name + "/" QILIN_APP ".log";
+#endif
+    qilin::host::file_writer().post([dir, name, file, game_log, log_name, details = std::move(info), pictures = std::move(frames_),
+                                     settings = settings_text(s_), mailbox = written_]() mutable {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        host::TarWriter tar(file);
+        for (size_t i = 0; i < pictures.size(); ++i)
+            tar.add(name + "/frame_" + std::to_string(i + 1) + ".png", pictures[i].data(), pictures[i].size());
+        tar.add_text(name + "/" QILIN_APP ".ini", settings);
+        if (!tar.add_text_file(log_name, game_log)) details += "game log unavailable\n";
+        tar.add_text(name + "/info.txt", details);
+        const bool ok = tar.close();
+        const std::lock_guard hold(mailbox->m);
+        mailbox->capture_banner =
+            ok ? "Captured for a report: " + qilin::utf8_path(file) : "The capture couldn't be written to " + qilin::utf8_path(file);
+    });
     frames_.clear();
-    notify(ok ? "Captured for a report: " + qilin::utf8_path(file) : "The capture couldn't be written to " + qilin::utf8_path(file), kBannerMs);
-    qilin::rt::log("%s", banner_.c_str());
 }
 
 // F3: how evenly frames reach the screen, top left. The lows are the frame
@@ -951,6 +983,7 @@ void Menu::game_page() {
             ImGui::SameLine();
             if (ImGui::Button("Restore and restart")) {
                 s_.fullscreen = display_.fullscreen();
+                qilin::host::file_writer().wait();  // (an earlier save can't land after this one)
                 if (!save_settings(folder_, s_)) restore_note_ = "The settings could not be saved. The restore was not scheduled.";
                 else if (request_save_restore(folder_, save_history_[i].file, restore_note_)) {
                     restore_pending_ = true;
