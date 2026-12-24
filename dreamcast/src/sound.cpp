@@ -1007,9 +1007,10 @@ void render(size_t samples, uint64_t skipped) {
             fx_l[k] *= send_level((v >> 8) & 15u), fx_r[k] *= send_level((v >> 8) & 15u);
         }
     }
-    // DAC18B (bit 8) leaves two extra bits of mixer headroom: the sum is
-    // scaled to the host's 16-bit range before the output limiter.
-    const float master = send_level(output & 15u) * ((output & 0x100u) ? 0.25f : 1.0f);
+    // DAC18B (bit 8) only picks the serial format of the digital output for an
+    // 18-bit DAC rather than a 16-bit one (the manual's mixer notes): the same
+    // full scale with two more bits below, so the level doesn't change.
+    const float master = send_level(output & 15u);
     // Mix a block one voice at a time so its sample stream and decoder
     // state stay hot. Each sample still sums voices in channel order.
     constexpr size_t kBlockFrames = 128;

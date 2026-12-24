@@ -223,6 +223,15 @@ int main() {
         passed &= expect(out[2] == pcm[0] && out[3] == pcm[0], "MONO plays a panned channel on both sides");
     }
     stop(2);
+    // DAC18B (0x2800 bit 8) picks the digital output's format for an 18-bit DAC: the level stays.
+    word(0x2800, 0x10Fu);
+    set_up(2, [] { Voice v; v.lea = 8; return v; }());
+    key(2, true);
+    {
+        const auto out = play(2);
+        passed &= expect(out[2] == pcm[0] && out[3] == pcm[0], "DAC18B leaves the output's level as it is");
+    }
+    stop(2);
     word(0x2800, 0xFu);
     set_up(2, [] { Voice v; v.lea = 8; v.disdl = 0; return v; }());
     key(2, true);
