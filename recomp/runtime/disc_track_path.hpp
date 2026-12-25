@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <expected>
+#include <filesystem>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
 
 #include "path.hpp"
 
@@ -22,8 +26,32 @@ using disc_sheet::parse_cue_time;
 using disc_sheet::parse_disc_number;
 using disc_sheet::parse_gdi_track;
 using disc_sheet::portable_disc_track_name;
-using disc_sheet::resolve_disc_track;
-using disc_sheet::resolve_disc_track_reference;
+
+// The launcher gives a folder too deep for Windows' 260 characters as \\?\C:\... (or
+// \\?\UNC\server\share\...). A path found from it has lost that form when the library's canonical
+// took it off, and couldn't be opened: put back. Every other path, and other systems', is as it was.
+inline std::filesystem::path keep_long_form(const std::filesystem::path& given, std::filesystem::path found) {
+#if defined(_WIN32)
+    constexpr std::wstring_view kLong = L"\\\\?\\", kNetwork = L"\\\\";
+    if (given.native().starts_with(kLong) && !found.native().starts_with(kLong)) {
+        const std::wstring& name = found.native();
+        return name.starts_with(kNetwork) ? std::filesystem::path(L"\\\\?\\UNC\\" + name.substr(kNetwork.size()))
+                                          : std::filesystem::path(std::wstring(kLong) + name);
+    }
+#else
+    static_cast<void>(given);
+#endif
+    return found;
+}
+
+// A sheet's track file beside the sheet in `folder` (disc_sheet.hpp says how it is looked for), in
+// the form `folder` was given in.
+inline std::expected<std::filesystem::path, std::string> resolve_disc_track_reference(const std::filesystem::path& folder,
+                                                                                      std::string_view name) {
+    auto found = disc_sheet::resolve_disc_track_reference(folder, name);
+    if (found) *found = keep_long_form(folder, std::move(*found));
+    return found;
+}
 
 struct ChdGdTrackFields {
     uint32_t number = 0, frames = 0, pad = 0, pregap = 0, postgap = 0;

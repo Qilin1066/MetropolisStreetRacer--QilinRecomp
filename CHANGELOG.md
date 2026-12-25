@@ -19,6 +19,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: when the device runs short of memory and Android ends the recompiler or the linker, that step starts again by itself, twice at most, where the whole build stopped. If it still doesn't fit, the message says so instead of "failed (137)".
 - Android: a build or a copy that was cut off with the app is told the next time you open it, and what to do.
 - Android: a notification says when a build or a copy has ended while you are in another app, or why it failed.
+- Windows: a disc given as a `.gdi` or `.cue` in a folder with a very long path is read. Its track files were said not to open, though they were there.
 
 ## [0.15.1] - 2026-12-25
 
