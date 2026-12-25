@@ -59,6 +59,7 @@ inline constexpr unsigned kFrameRateMax = 1000;
 std::string frame_rate_text(unsigned frame_rate);
 
 struct Settings {
+    static constexpr unsigned kMenuSizeLeast = 60, kMenuSizeMost = 200;
     // [display]
     std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
     bool fullscreen = false;          // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
@@ -91,6 +92,7 @@ struct Settings {
     unsigned window_width = 0, window_height = 0;
     int window_x = kWindowCentered, window_y = kWindowCentered;
     bool window_maximized = false;
+    unsigned menu_size = 100;         // this menu's text and controls, percent (kMenuSizeLeast to kMenuSizeMost)
     bool pause_unfocused = false;     // parked while another window has the focus
     bool pause_asleep = true;         // the menu open when the computer wakes
     // [controls]
@@ -123,6 +125,8 @@ Settings default_settings();
 // over the whole range again, in the direction it points.
 void apply_stick_deadzone(float& x, float& y, unsigned percent);
 void set_original_display(Settings& s, bool original);
+// The picture's settings as a new file has them; the window, the display and the graphics device stay.
+void default_picture(Settings& s);
 // The picture as the display takes it.
 qilin::host::Picture picture_of(const Settings& s);
 // The shape the picture is drawn at, width / height: the setting's, or with aspect = auto the
@@ -144,7 +148,9 @@ std::string settings_text(const Settings& s);
 // missing. A file with mistakes doesn't stop the program: the lines that read
 // are kept, the file as it was is copied to <game>.ini.bad and written again
 // clean, and what went wrong is added to `problems` (for the player; the
-// game's messages have it all). Nor does a folder that can't be written.
+// game's messages have it all). A file that reads whole is kept as <game>.ini.last;
+// one a power cut left empty or full of zeros is put aside as <game>.ini.damaged
+// and that one read in its place. Nor does a folder that can't be written.
 Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems = nullptr);
 // Write it back (through a temporary file, so a failure leaves the old one);
 // false if it can't be written. A file that has it all already isn't touched (a folder kept in

@@ -36,6 +36,7 @@
 #include "qilin/host/file_store.hpp"
 #include "qilin/host/file_writer.hpp"
 #include "qilin/host/short_memory.hpp"
+#include "qilin/host/writes_under_way.hpp"
 #if defined(QILIN_IOS)
 #include "qilin/host/ios.hpp"
 #endif
@@ -162,6 +163,7 @@ void SaveWriter::post(const uint8_t* data, size_t n) {
         const auto posted = std::chrono::steady_clock::now();
         if (!last_post_ || posted - *last_post_ > std::chrono::seconds(2)) backup_pending_ = true;
         last_post_ = posted;
+        if (!pending_) qilin::host::write_posted();  // (a crash waits for it: settle_writes)
         pending_ = true;
     }
     wake_.notify_one();
@@ -177,6 +179,7 @@ void SaveWriter::finish(bool retry_failed) {
     const auto idle = [&] { return !pending_ && !busy_; };
     idle_.wait(lock, idle);
     if (!retry_failed || !failed_) return;
+    qilin::host::write_posted();
     pending_ = true;
     wake_.notify_one();
     idle_.wait(lock, idle);
@@ -195,6 +198,7 @@ void SaveWriter::run() {
         lock.unlock();
         bool ok = false;
         try {
+            const qilin::host::WriteRunning running;
             std::string error;
             // A history copy that can't be made (the save a link into a synced folder, the
             // history folder not writable) is said, and the save is written all the same: the

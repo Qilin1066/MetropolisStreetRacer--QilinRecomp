@@ -66,7 +66,7 @@ bool same(const tc::Settings& a, const tc::Settings& b) {
         a.sound_device != b.sound_device || a.stick_deadzone != b.stick_deadzone || a.low_latency != b.low_latency || a.smaa != b.smaa || a.fsr != b.fsr ||
         a.sharpness != b.sharpness || a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.frame_rate != b.frame_rate ||
         a.window_width != b.window_width || a.window_height != b.window_height || a.window_x != b.window_x || a.window_y != b.window_y ||
-        a.window_maximized != b.window_maximized || a.pause_unfocused != b.pause_unfocused || a.pause_asleep != b.pause_asleep ||
+        a.window_maximized != b.window_maximized || a.pause_unfocused != b.pause_unfocused || a.pause_asleep != b.pause_asleep || a.menu_size != b.menu_size ||
         a.pause_on_disconnect != b.pause_on_disconnect)
         return false;
     for (unsigned c = 0; c < tc::kControlCount; ++c)
@@ -280,7 +280,7 @@ int main() {
         s.low_latency = false, s.sound_device = "Speakers (Realtek Audio)", s.aspect_w = 16, s.aspect_h = 10, s.frame_rate = 144;
         s.controls[tc::kCtlL] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}, {Binding::kPad, host::kPadTouchpad, {}},
                                     {Binding::kPad, host::kPadP4, {}}};
-        s.window_width = 1600, s.window_height = 900, s.window_x = -1200, s.window_y = 40, s.window_maximized = true;
+        s.window_width = 1600, s.window_height = 900, s.window_x = -1200, s.window_y = 40, s.window_maximized = true, s.menu_size = 150;
         s.pause_unfocused = s.pause_on_disconnect = true, s.pause_asleep = false;
         tc::Settings back;
         std::string e;
@@ -371,6 +371,26 @@ int main() {
         check(tc::save_settings(dir, defaults) && !tc::save_settings(dir, oversized) &&
               tc::load_settings(dir).sound_device == defaults.sound_device,
               "an oversized write leaves existing settings readable");
+        // Damaged by a power cut (zeros, or nothing): the settings of the last good start, the damaged file kept aside.
+        auto mine = defaults;
+        mine.volume = 41, mine.menu_size = 130;
+        check(tc::save_settings(dir, mine) && same(tc::load_settings(dir), mine), "a good start");
+        for (const std::string& left : {std::string(500, '\0'), std::string()}) {
+            { std::ofstream(file, std::ios::binary) << left; }
+            problems.clear();
+            check(same(tc::load_settings(dir, &problems), mine) && problems.size() == 1, "a damaged file: the last start's settings, said");
+            std::error_code ec;
+            check(std::filesystem::file_size(dir / (QILIN_APP ".ini.damaged"), ec) == left.size(), "the damaged file is kept aside");
+            check(same(tc::load_settings(dir), mine), "and the file is whole again");
+        }
+        {   // The picture's settings back to the defaults: nothing else of the player's.
+            auto picked = mine;
+            picked.gpu = "A card", picked.monitor = "A display", picked.fullscreen = true, picked.scale = 4, picked.fsr = true, picked.vsync = false;
+            tc::default_picture(picked);
+            check(picked.scale == 1 && !picked.fsr && picked.vsync && picked.gpu == "A card" && picked.monitor == "A display" && picked.fullscreen && picked.volume == 41 &&
+                      picked.menu_size == 130 && picked.controls[0] == mine.controls[0],
+                  "the picture's settings go back, the window, the card, the sound and the controls stay");
+        }
         std::filesystem::remove_all(dir);
     }
     {

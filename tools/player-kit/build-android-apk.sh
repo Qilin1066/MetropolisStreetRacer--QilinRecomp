@@ -29,7 +29,7 @@ builds=${QILIN_ANDROID_BUILD:-$root/build-android}
 
 # This project's part: the archive of the runtime and the programs the APK carries.
 game=msr
-kit_targets="msr_kit qilin"
+kit_targets="msr_kit qilin msr_android_link_check"
 
 . "$here/games.sh"
 case $version in
@@ -45,12 +45,14 @@ trap 'rm -rf "$stage"' EXIT
 build_apk() {
     abi=$1; zig=$2; shift 2
     build=$builds/$abi
-    cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    "$here/try-again.sh" cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-33 -DANDROID_STL=c++_static \
         -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON -DQILIN_BRINGUP=OFF  # the flags DeviceRecipe compiles the lifted code with
     # shellcheck disable=SC2086
     cmake --build "$build" --target $kit_targets --parallel "$(nproc)"
+    # The game's library as a phone links it (tools/player-kit/link_check.cpp for the lifted code): one Android can load.
+    python3 "$here/check-android-libs.py" --ndk "$ANDROID_NDK" --abi "$abi" "$build/lib${game}_android_link_check.so"
     rm -rf "$stage/licences-$abi"
     add_licences "$stage/licences-$abi" "$build" "$root"
     project=$stage/project-$abi
@@ -62,16 +64,8 @@ build_apk() {
     fi
     cp "$build/_deps/sdl3-src/android-project/gradlew" "$project/"
     chmod +x "$project/gradlew"
-    # Up to three times, a minute apart, when a server refused or dropped a download (Maven Central's
-    # 429, say); any other error stops at once.
-    for try in 1 2 3; do
-        if (cd "$project" && ./gradlew --no-daemon --max-workers 2 -PqilinVersion="$version" -PqilinVersionCode="$code" \
-            -PqilinNdk="$ANDROID_NDK" -PqilinAbi="$abi" "$@") 2>&1 | tee "$stage/gradle.log"; then return 0; fi
-        [ "$try" != 3 ] && grep -qE 'status code (429|5[0-9][0-9])|response code: (429|5[0-9][0-9])|[Tt]imed out|Connection reset|Could not (GET|HEAD) ' \
-            "$stage/gradle.log" || return 1
-        echo "a download was refused: gradle again in a minute"
-        sleep 60
-    done
+    (cd "$project" && "$here/try-again.sh" ./gradlew --no-daemon --max-workers 2 -PqilinVersion="$version" -PqilinVersionCode="$code" \
+        -PqilinNdk="$ANDROID_NDK" -PqilinAbi="$abi" "$@")
 }
 
 build_apk arm64-v8a "$DEVICE_ZIG" assembleRelease

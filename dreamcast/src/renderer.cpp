@@ -40,6 +40,7 @@
 #include "path.hpp"
 #include "qilin/host/file_store.hpp"
 #include "qilin/host/image.hpp"
+#include "qilin/host/pipeline_cache.hpp"
 #include "shaders.inc"
 #include "system.hpp"
 #include "texture.hpp"
@@ -254,6 +255,7 @@ struct Texture {
     uint64_t used = 0;  // the frame it was last checked in
     PackKey pack;  // the original texture's identity (zero dimensions: no replacement)
     bool pack_retry = false;  // accepted later when the decoder queue has room
+    uint32_t halved = 0;      // drawn this many times half as large, for want of graphics memory
     struct Set {
         uint32_t bits;  // the sampler's
         VkDescriptorSet set;
@@ -626,6 +628,8 @@ struct Renderer::Impl {
     std::deque<PackKey> pack_order;
     size_t pack_bytes = 0;
     std::set<PackKey> pack_requested;
+    std::set<PackKey> pack_refused;  // no graphics memory for them: the game's own are drawn
+    bool said_halved = false;
     uint64_t pack_epoch = 0;
     uint64_t frame = 0;
     Stats stats{};
@@ -1142,9 +1146,10 @@ struct Renderer::Impl {
             save_wanted = false;
             return 0;
         }
+        cache_file = qilin::host::pipeline_cache::own_file(gpu.properties, file, {kCacheMagic, sizeof(CacheHeader::magic)});
         std::string bytes;
         size_t given = 0;
-        if (qilin::host::read_file(file, bytes) && bytes.size() > sizeof(CacheHeader)) {
+        if (qilin::host::read_file(cache_file, bytes) && bytes.size() > sizeof(CacheHeader)) {
             CacheHeader h;
             std::memcpy(&h, bytes.data(), sizeof h);
             const auto* data = reinterpret_cast<const uint8_t*>(bytes.data()) + sizeof h;
@@ -1311,12 +1316,12 @@ struct Renderer::Impl {
         }
     }
 
-    // The textures no render has used for kTextureAge renders, let go. Only
+    // The textures no render has used for `age` renders, let go. Only
     // after wait(): no work in flight can be using them.
-    void evict_textures() {
+    void evict_textures(uint64_t age = kTextureAge) {
         for (auto it = textures.begin(); it != textures.end();) {
             Texture& t = it->second;
-            if (frame - t.used < kTextureAge) {
+            if (frame - t.used < age) {
                 ++it;
                 continue;
             }
@@ -1334,6 +1339,29 @@ struct Renderer::Impl {
             t.image.destroy(gpu);
         }
         retired.clear();
+    }
+
+    // Everything this render doesn't need, given back to the driver: whether there was anything. Not
+    // between a render's recording and its submission's end.
+    bool make_room() {
+        wait();
+        const size_t held = textures.size() + retired.size() + (submitted_target.image ? 1u : 0u);
+        submitted_target.destroy(gpu);
+        free_retired();
+        evict_textures(1);
+        return textures.size() != held;
+    }
+
+    // A texture's image without the memory for it: what isn't needed goes first, and then false (a texture
+    // pack's picture gives way to the game's own, that to one half as large): the game ended here.
+    bool make_texture_image(Image& image, uint32_t width, uint32_t height, uint32_t levels) {
+        constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        const auto made = [&] { return Image::try_create(image, gpu, width, height, kColourFormat, usage, levels, 1, true); };
+        return made() || (make_room() && made());
+    }
+    void say_refusal(std::string what) {
+        refusal = std::move(what) + ": the graphics card has no memory left for more";
+        std::fprintf(stderr, QILIN_APP ": %s\n", refusal.c_str());
     }
 
     UploadMemory allocate_upload(size_t texels) {
@@ -1514,7 +1542,7 @@ struct Renderer::Impl {
                 std::fill_n(raw.begin(), unused.size(), uint8_t{0});
                 if (const auto named = pack_files.find(old); named != pack_files.end()) pack = old, it = named;
             }
-            if (it != pack_files.end()) {
+            if (it != pack_files.end() && !pack_refused.contains(pack)) {
                 t.pack = pack;
                 if (const auto ready = pack_ready.find(pack); ready != pack_ready.end()) {
                     replacement = &ready->second;
@@ -1524,11 +1552,49 @@ struct Renderer::Impl {
                 }
             }
         }
+        // A replacement of another size (or none now, after one): a new
+        // image; the old one and its sets go once the GPU is done with them.
+        bool new_image = false;
+        const auto image_for = [&](uint32_t width, uint32_t height, uint32_t image_levels) {
+            if (t.image.image && t.image.width == width && t.image.height == height && t.image.levels == image_levels) return true;
+            Image next;
+            if (!make_texture_image(next, width, height, image_levels)) return false;
+            if (t.image.image) {
+                Texture old;
+                old.image = t.image, old.sets = std::move(t.sets);
+                retired.push_back(std::move(old));
+                t.sets.clear();
+            }
+            t.image = next;
+            return new_image = true;
+        };
+        if (replacement && !image_for(replacement->width, replacement->height, replacement->levels)) {
+            // Not asked for again until the packs change.
+            if (pack_refused.empty()) say_refusal("Some of the texture pack's pictures are left out");
+            pack_refused.insert(t.pack);
+            t.pack = {};
+            replacement = nullptr;
+            --stats.replaced;
+        }
+        if (!replacement) {
+            const auto own = [&] {
+                const uint32_t w = std::max(p.width >> t.halved, 1u), h = std::max(p.height >> t.halved, 1u);
+                return image_for(w, h, levels > t.halved ? levels - t.halved : 1u);
+            };
+            while (!own()) {
+                if (std::max(p.width, p.height) >> t.halved <= 1)
+                    qilin::host::die("the graphics card has no memory left, even for a texture of the game's: close other programs");
+                if (!std::exchange(said_halved, true)) say_refusal("Some textures are drawn smaller");
+                ++t.halved;
+            }
+        }
+        if (new_image && fresh) ++stats.textures;
         UploadMemory original;
+        const bool smaller = !replacement && t.halved;  // (made smaller in ordinary memory first)
         if (!replacement || !dump_file.empty()) {
             const size_t texels = mip_texels(p.width, p.height, levels);
             uint32_t* decoded;
-            if (dump_file.empty()) {
+            if (dump_file.empty() && !smaller) {
                 original = allocate_upload(texels);
                 decoded = original.pixels;
             } else {
@@ -1552,24 +1618,18 @@ struct Renderer::Impl {
                 }
             }
         }
-        const uint32_t width = replacement ? replacement->width : p.width;
-        const uint32_t height = replacement ? replacement->height : p.height;
-        const uint32_t image_levels = replacement ? replacement->levels : levels;
-        // A replacement of another size (or none now, after one): a new
-        // image; the old one and its sets go once the GPU is done with them.
-        if (!fresh && (t.image.width != width || t.image.height != height || t.image.levels != image_levels)) {
-            Texture old;
-            old.image = t.image, old.sets = std::move(t.sets);
-            retired.push_back(std::move(old));
-            t.image = Image{}, t.sets.clear();
-        }
-        const bool new_image = !t.image.image;
-        if (new_image) {
-            constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-            t.image = Image::create(gpu, width, height, kColourFormat, usage, image_levels, 1, true);
-            if (fresh) ++stats.textures;
-        }
         if (replacement) queue_upload(t.image, replacement->pixels.data(), new_image);
+        else if (smaller) {
+            // Its own smaller levels where it has them, else its largest halved.
+            size_t from = 0;
+            if (levels > t.halved) from = mip_texels(p.width, p.height, t.halved);
+            else {
+                dump_texels.resize(size_t{p.width} * p.height);
+                if (!mip_chain(dump_texels, p.width, p.height, t.halved + 1)) throw std::bad_alloc();
+                from = mip_texels(p.width, p.height, t.halved);
+            }
+            queue_upload(t.image, dump_texels.data() + from, new_image);
+        }
         else if (!dump_file.empty()) queue_upload(t.image, dump_texels.data(), new_image);
         else record_upload(t.image, original, new_image);
         return t;
@@ -1596,7 +1656,7 @@ struct Renderer::Impl {
         pack_files.clear(), dumped.clear();
         ++pack_epoch;
         if (loader) loader->set_epoch(pack_epoch);
-        pack_ready.clear(), pack_order.clear(), pack_requested.clear();
+        pack_ready.clear(), pack_order.clear(), pack_requested.clear(), pack_refused.clear();
         pack_bytes = 0;
         std::error_code ec;
         pack_dump_enabled = !dump.empty();
@@ -2534,7 +2594,7 @@ struct Renderer::Impl {
         VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
         si.commandBufferInfoCount = 1;
         si.pCommandBufferInfos = &cbi;
-        check(vkQueueSubmit2(gpu.queue, 1, &si, fence), "vkQueueSubmit2");
+        qilin::host::queue_submit(gpu, si, fence, [this] { evict_textures(1); });  // (the textures this work doesn't name)
         timestamps_pending = timestamps != VK_NULL_HANDLE;
         if (timing) note_timing(started, waiting, waited, TimingClock::now());
         frame_slot ^= 1u;
@@ -2618,7 +2678,7 @@ struct Renderer::Impl {
         VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
         si.commandBufferInfoCount = 1;
         si.pCommandBufferInfos = &cbi;
-        check(vkQueueSubmit2(gpu.queue, 1, &si, fence), "vkQueueSubmit2");
+        qilin::host::queue_submit(gpu, si, fence);
         wait();
         readback_buffer.invalidate(gpu, 0, bytes);
         const auto* p = static_cast<const uint8_t*>(readback_buffer.mapped);

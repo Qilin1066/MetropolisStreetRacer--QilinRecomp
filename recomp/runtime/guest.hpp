@@ -8,14 +8,12 @@
 #include <atomic>
 #include <bit>
 #include <cfenv>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <utility>
 #include <initializer_list>
-#include <numbers>
 #include "guest_address.hpp"
 // ftrv four elements at a time (ftrv below): SSE2 on x86-64, NEON on ARM64
 // (GCC and Clang; MSVC's ARM64 builds take the scalar path).
@@ -83,13 +81,14 @@ inline uint32_t g_pc = 0;  // set by checked code before each access, for the re
 // A time limit, checked every 2^20 accesses: a test's lifted code that runs
 // on (a loop waiting for an interrupt, say) stops with its state intact.
 inline uint64_t g_accesses = 0;
-inline std::chrono::steady_clock::time_point g_deadline = (std::chrono::steady_clock::time_point::max)();  // parenthesised: windows.h may define max
+// (Asked, not timed here: <chrono> and <numbers> would be compiled with every lifted file on the player's computer.)
+inline bool (*g_out_of_time)() = nullptr;
 // And a limit on the host stack: guest recursion that doesn't end (a cycle
 // in a structure the test made up) stops before it overflows the host's.
 inline const char* g_stack_base = nullptr;
 inline constexpr std::ptrdiff_t kStackLimit = 4 << 20;
 inline void count_access(uint32_t a) {
-    if ((++g_accesses & 0xFFFFF) == 0 && std::chrono::steady_clock::now() > g_deadline) throw Stop{Stop::TooLong, g_pc, a};
+    if ((++g_accesses & 0xFFFFF) == 0 && g_out_of_time && g_out_of_time()) throw Stop{Stop::TooLong, g_pc, a};
     const char probe = 0;
     if (g_stack_base && g_stack_base - &probe > kStackLimit) throw Stop{Stop::TooDeep, g_pc, a};
 }
@@ -613,7 +612,7 @@ inline double turn_sin(uint32_t angle) {
         k = 0x4000 - k;
         cos_form = true;
     }
-    const double x = static_cast<double>(k) * (std::numbers::pi / 32768.0), x2 = x * x;
+    const double x = static_cast<double>(k) * (3.141592653589793 / 32768.0), x2 = x * x;
     double v;
     if (cos_form) {  // cos(x), x <= pi/4
         v = 1.0 / 20922789888000.0;

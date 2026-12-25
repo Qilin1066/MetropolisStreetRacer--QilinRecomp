@@ -2190,6 +2190,30 @@ int renderer() {
         };
         expect(packed_is(56, 8, 255, 255, 0), "texture packs: the replacement drawn in the texture's place");
         expect(packed_is(10, 10, 0, 255, 0) && r.stats().replaced >= 1, "texture packs: the rest as before");
+        // No graphics memory (pretended) for the replacement: the game's own stays, said once, until the
+        // packs are read again.
+        (void)r.take_refusal();
+        r.reload_texture_packs();
+        r.draw(src);
+        r.wait_texture_packs();
+        qilin::host::Image::refuse_for_test(0, 2);  // (the second: what isn't needed was let go first)
+        r.draw(src);
+        qilin::host::Image::refuse_for_test(0, 0);
+        expect(r.read_back() == px && !r.take_refusal().empty(), "texture packs: a replacement there is no memory for is left out, and said");
+        r.draw(redrawn);
+        expect(r.read_back() == px && r.take_refusal().empty(), "texture packs: and isn't tried again at each change of the texture");
+        r.reload_texture_packs();
+        r.draw(src);
+        r.wait_texture_packs();
+        r.draw(src);
+        expect(r.read_back() == packed, "texture packs: read again, the replacement is drawn");
+        // Nor for the game's own texture, beside the replacement it now has: drawn half as large.
+        r.set_texture_packs({}, {});
+        qilin::host::Image::refuse_for_test(0, 2);
+        r.draw(src);
+        qilin::host::Image::refuse_for_test(0, 0);
+        expect(r.read_back() == px && !r.take_refusal().empty(), "renderer: a texture without the memory for it is drawn smaller, not the game's end");
+        r.set_texture_packs(root / "load", {});
         // A malformed replacement stays optional, even when rediscovered on reload.
         {
             std::ofstream corrupt(root / "load" / "folder" / name, std::ios::binary | std::ios::trunc);

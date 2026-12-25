@@ -137,6 +137,8 @@ private:
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false, reload_textures_ = false;
     bool focus_next_ = false;  // focus the settings window at the next draw (each visit's first)
     float dpi_ = 1.0f;
+    unsigned sized_ = 100;       // Settings::menu_size as the style has it
+    uint64_t rumble_until_ = 0;  // "Try it" (SDL ticks)
     std::vector<std::string> frame_details_;
     uint64_t hint_until_ = 0;  // SDL ticks (ms)
     std::string banner_;         // said in the hint's place for a while (notify)

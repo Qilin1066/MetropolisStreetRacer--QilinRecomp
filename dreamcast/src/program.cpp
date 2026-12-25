@@ -5,6 +5,7 @@
 // Metropolis Street Racer's own stack for it and its signals.
 #include "program.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +21,7 @@
 #include "qilin/host/crash_stack.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/short_memory.hpp"
+#include "qilin/host/writes_under_way.hpp"
 #include "save_history.hpp"
 #include "system.hpp"
 
@@ -103,6 +105,7 @@ LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
 #endif
         std::fflush(out);
     }
+    qilin::host::settle_writes();  // (a save or the settings another thread is writing: two seconds at most)
     if (e->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) tell_stop((std::string("The game crashed: ") + what).c_str());
     return g_runtime_filter ? g_runtime_filter(e) : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -111,6 +114,7 @@ LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
 void library_stopped(const char* what) {
     rt::log("%s", kBuildLine);
     rt::log(QILIN_APP ": crashed: %s", what);
+    qilin::host::settle_writes();
     tell_stop((std::string("The game crashed: ") + what).c_str());
     std::fflush(nullptr);
     std::_Exit(70);
@@ -142,6 +146,7 @@ void crashed(int sig, siginfo_t* info, void* context) {
     text("\n");
     (void)!write(2, line, n);
     if (g_log_fd >= 0) (void)!write(g_log_fd, line, n);  // (the log file is unbuffered: nothing of it is waiting)
+    qilin::host::settle_writes();  // (a save or the settings another thread is writing: two seconds at most)
     qilin::host::end_with_signal(sig);
 }
 #endif
@@ -175,7 +180,9 @@ void crashed(int sig, siginfo_t* info, void* context) {
 #ifdef QILIN_PROGRAM_KNOWS_PC
     rt::log(QILIN_APP ": the game was at %08X", rt::g_pc);
 #endif
-    finish_saves();  // (a save the game made before is still written)
+    // A save the game made before is still written, and one that failed tried again; not where the
+    // disk doesn't answer, or on the thread that was writing: that would never end.
+    if (qilin::host::settle_writes(std::chrono::seconds(5))) finish_saves();
     std::fflush(nullptr);
     tell_stop(why.c_str());
     std::_Exit(70);

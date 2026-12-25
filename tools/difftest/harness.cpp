@@ -148,7 +148,9 @@ int main(int argc, char** argv) {
         rt::g_load_next = 0;
 
         uint32_t status = 0, pc = 0, value = 0;
-        rt::g_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+        static std::chrono::steady_clock::time_point deadline;
+        deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+        rt::g_out_of_time = [] { return std::chrono::steady_clock::now() > deadline; };
         rt::set_rounding(c.fpscr);
         const char stack_base = 0;
         rt::g_stack_base = &stack_base;

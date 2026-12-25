@@ -21,6 +21,9 @@ CI_SANITIZE=0
 CI_TSAN=0
 ci_checks() { :; }
 
+# The oldest macOS the download is for, which the README names and Finder checks (Info.plist): that of the
+# command line tools the game is compiled with (Xcode 16's). check-macos.sh sees that no part needs a newer one.
+MACOS_MINIMUM=14.5
 . "$here/../game.conf"
 [ -n "${REPO:-}" ] && [ -n "${GAMES:-}" ] || { echo "tools/game.conf sets no REPO or GAMES" >&2; exit 2; }
 game_known=no
@@ -42,7 +45,8 @@ fill() {
         export FILL_GAME="$game" FILL_TITLE="$TITLE" FILL_PACKAGE="$PACKAGE" FILL_EXE="$EXE" FILL_EXE_LINUX="${EXE%.exe}" \
                FILL_BOOT="$BOOT" FILL_BUILD_TITLE="$BUILD_TITLE" FILL_RELEASE="$RELEASE" FILL_STUDIO="$STUDIO" FILL_REPO="$REPO" \
                FILL_DUMP_NOTE="$DUMP_NOTE" FILL_EXTRA_COMPONENTS="$EXTRA_COMPONENTS" FILL_DEVELOPMENT="$DEVELOPMENT" \
-               FILL_DATA_FOLDER="$DATA_FOLDER" FILL_RECOMPILES="$RECOMPILES"
+               FILL_DATA_FOLDER="$DATA_FOLDER" FILL_RECOMPILES="$RECOMPILES" \
+               FILL_MACOS_MINIMUM="$MACOS_MINIMUM"
         awk '
         function stop(text) { printf "fill: %s:%d: %s\n", FILENAME, FNR, text > "/dev/stderr"; failed = 1; exit 1 }
         function known(name) { if (!(("FILL_" name) in ENVIRON)) stop("no value for @" name "@") }

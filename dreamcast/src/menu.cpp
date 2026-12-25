@@ -92,20 +92,44 @@ float menu_scale(SDL_Window* window) {
     return dpi;
 }
 
-void scale_style(float dpi) {
+// `size`: the settings' menu_size, percent.
+void scale_style(float dpi, unsigned size) {
     ImGuiStyle style;
     ImGui::StyleColorsDark(&style);
-    style.ScaleAllSizes(1.25f * dpi);
-    style.FontScaleMain = 1.25f;
+    style.FontScaleMain = 1.25f * float(size) / 100.0f;
+    style.ScaleAllSizes(style.FontScaleMain * dpi);
     style.FontScaleDpi = dpi;
     ImGui::GetStyle() = style;
 }
 
-void follow_scale(SDL_Window* window, float& dpi) {
+void follow_scale(SDL_Window* window, float& dpi, unsigned& sized, unsigned size) {
+    // (Not while a slider is held: the menu's own size, dragged, would move from under the mouse.)
+    if (ImGui::IsAnyItemActive()) return;
     const float current = menu_scale(window);
-    if (current == dpi) return;
-    scale_style(current);
-    dpi = current;
+    size = std::clamp(size, Settings::kMenuSizeLeast, Settings::kMenuSizeMost);
+    if (current == dpi && size == sized) return;
+    scale_style(current, size);
+    dpi = current, sized = size;
+}
+
+// A button that asks first: true once "do it" is chosen. `question`: what would be lost.
+bool asked(const char* button, const char* question, const char* keep, const char* go) {
+    bool yes = false;
+    ImGui::PushID(button);
+    if (ImGui::Button(button)) ImGui::OpenPopup("Sure?");
+    if (ImGui::BeginPopupModal("Sure?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextUnformatted(question);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::Button(keep) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        ImGui::SameLine();
+        if (ImGui::Button(go)) {
+            yes = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    return yes;
 }
 
 }  // namespace
@@ -122,7 +146,8 @@ Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path fol
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     dpi_ = menu_scale(window);
-    scale_style(dpi_);
+    sized_ = std::clamp(s_.menu_size, Settings::kMenuSizeLeast, Settings::kMenuSizeMost);
+    scale_style(dpi_, sized_);
 
     sdl_backend_ = ImGui_ImplSDL3_InitForVulkan(window);
     // Every controller works the menu, not only the first one SDL lists
@@ -499,7 +524,7 @@ void Menu::tick() {
     }
     if (open_) {
         ImGui_ImplVulkan_NewFrame();
-        follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_);
+        follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, sized_, s_.menu_size);
         ImGui_ImplSDL3_NewFrame();
         if (!display_.focused() || peek_ || preview_input_.waiting())
             ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
@@ -508,6 +533,12 @@ void Menu::tick() {
         ImGui::Render();
         drawn_ = true;
         display_.set_picture(picture_of(s_));  // shown at once, under the menu
+        if (rumble_until_) {  // ("Try it": the game's own rumble stands still with the game)
+            const bool on = SDL_GetTicks() < rumble_until_ && !close_asked_ && !quit_;
+            const float strength = on ? float(s_.rumble_strength) / 100.0f : 0.0f;
+            display_.rumble(strength, strength);
+            if (!on) rumble_until_ = 0;
+        }
         if (close_asked_ || quit_) {
             close_asked_ = false;
             if (quit_) {
@@ -526,7 +557,7 @@ void Menu::tick() {
     const bool banner = SDL_GetTicks() < banner_until_;
     if (hint_ || banner || s_.performance_overlay) {
         ImGui_ImplVulkan_NewFrame();
-        follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_);
+        follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, sized_, s_.menu_size);
         ImGui_ImplSDL3_NewFrame();
         if (!display_.focused() || peek_ || preview_input_.waiting())
             ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
@@ -844,6 +875,8 @@ void Menu::controls_page() {
     int strength = int(s_.rumble_strength);
     ImGui::BeginDisabled(!s_.rumble);
     if (ImGui::SliderInt("Rumble strength", &strength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.rumble_strength = unsigned(strength);
+    ImGui::SameLine();
+    if (ImGui::Button("Try it")) rumble_until_ = SDL_GetTicks() + 700;
     ImGui::EndDisabled();
     int deadzone = int(s_.stick_deadzone);
     if (ImGui::SliderInt("Stick dead zone", &deadzone, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.stick_deadzone = unsigned(deadzone);
@@ -895,7 +928,7 @@ void Menu::controls_page() {
         ImGui::EndTable();
     }
     if (!note_.empty()) ImGui::TextUnformatted(note_.c_str());
-    if (ImGui::Button("Back to the defaults")) {
+    if (asked("Back to the default controls", "Every key and button set here goes back to its default.", "Keep mine", "Back to the defaults")) {
         const Settings d = default_settings();
         for (unsigned c = 0; c < kControlCount; ++c) s_.controls[c] = d.controls[c];
         controls_changed_ = true;
@@ -984,6 +1017,7 @@ void Menu::display_page() {
         ImGui::Checkbox("Smooth", &s_.smooth);
         ImGui::SameLine();
     }
+    [[maybe_unused]] const bool was_vsync = s_.vsync;
     ImGui::Checkbox("Vsync", &s_.vsync);
     ImGui::BeginDisabled(!s_.vsync);
     ImGui::Checkbox("Low latency (with vsync: at most one frame waiting)", &s_.low_latency);
@@ -1017,7 +1051,9 @@ void Menu::display_page() {
     const bool was_match = s_.match_refresh, was_vrr = s_.variable_refresh;
     ImGui::Checkbox("Fullscreen at a multiple of 60 Hz (120 Hz on a 144 Hz monitor)", &s_.match_refresh);
     ImGui::Checkbox("Variable refresh (G-Sync, FreeSync: on in the driver too)", &s_.variable_refresh);
-    if ((was_match != s_.match_refresh || was_vrr != s_.variable_refresh) && display_.fullscreen()) {
+    // (Vsync too: without it full screen keeps the desktop's mode, so turned on it stayed at 144 Hz with
+    // uneven frames until full screen was left and entered again.)
+    if ((was_match != s_.match_refresh || was_vrr != s_.variable_refresh || was_vsync != s_.vsync) && display_.fullscreen()) {
         display_.set_picture(picture_of(s_));
         display_.set_fullscreen(true);  // the mode for the new choice
     }
@@ -1026,6 +1062,19 @@ void Menu::display_page() {
     if (ImGui::Button("Look at the picture")) peek_ = true;
     ImGui::SameLine();
     ImGui::TextDisabled("(any key or button comes back)");
+    int size = int(s_.menu_size);
+    if (ImGui::SliderInt("Menu size", &size, int(Settings::kMenuSizeLeast), int(Settings::kMenuSizeMost), "%d%%", ImGuiSliderFlags_AlwaysClamp))
+        s_.menu_size = unsigned(size);
+    if (asked("Picture settings back to the defaults", "Every setting of the picture goes back to its default,\nbut the window, the display and the graphics device.",
+              "Keep mine", "Back to the defaults")) {
+        default_picture(s_);
+#if !defined(QILIN_IOS)
+        if (display_.fullscreen()) {
+            display_.set_picture(picture_of(s_));
+            display_.set_fullscreen(true);
+        }
+#endif
+    }
 
     ImGui::SeparatorText("Enhancements");
     int scale = int(s_.scale);

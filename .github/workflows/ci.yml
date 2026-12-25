@@ -77,7 +77,21 @@ jobs:
             libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
           # A desktop and a software Vulkan 1.3 device (llvmpipe), for the graphical tests.
           sudo apt-get install -y -qq xvfb xauth libvulkan1 mesa-vulkan-drivers
-      - name: Configure
+      # What an earlier run compiled from the same sources is taken from it (Linux; the other systems build as before).
+      - name: Cache compiled files
+        if: runner.os == 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.name }}-
+      - name: Use the cache
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -qq ccache
+          { echo "CMAKE_C_COMPILER_LAUNCHER=ccache"; echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$HOME/.cache/ccache"; echo "CCACHE_MAXSIZE=600M"; } >> "$GITHUB_ENV"
+      - name: Configure   # (again after a pause where a download was refused: tools/player-kit/try-again.sh)
         shell: bash
         run: |
           args=()
@@ -87,7 +101,7 @@ jobs:
           if [ "${{ runner.os }}" = Windows ]; then
             args+=(-DQILIN_REQUIRE_LAUNCHER_TESTS=ON)  # the launcher's build test, natively
           fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQILIN_WERROR=ON "${args[@]}"
+          bash tools/player-kit/try-again.sh cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQILIN_WERROR=ON "${args[@]}"
       - name: Build
         run: cmake --build build --config Release --parallel ${{ matrix.cxx == 'g++-14' && '1' || '' }}
       - name: Test
@@ -100,6 +114,18 @@ jobs:
             xvfb-run -a env QILIN_REQUIRE_GRAPHICS=1 ctest --test-dir build -C Release --output-on-failure
           else
             ctest --test-dir build -C Release --output-on-failure
+          fi
+      # The failed tests by name on the run's page, without opening the log.
+      - name: What failed
+        if: failure()
+        shell: bash
+        run: |
+          failed=build/Testing/Temporary/LastTestsFailed.log
+          if [ -s "$failed" ]; then
+            { echo "### Tests that failed: ${{ matrix.name }}"; echo '```'
+              cut -d: -f2- "$failed"
+              grep -hE '^ *FAIL|FAILED|^Error|Exception|ERROR: AddressSanitizer|runtime error:' build/Testing/Temporary/LastTest.log | head -n 40 || true
+              echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
       # Every tracked Python script compiles (the player kit's and the tools' ones the tests don't run).
       - name: Python scripts compile
@@ -153,7 +179,7 @@ jobs:
           lvp=/usr/lib/x86_64-linux-gnu/libvulkan_lvp.so
           test -f "$lvp"
           # (Warnings are the build job's: GCC's flow warnings under the sanitizers' instrumentation aren't ours.)
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DQILIN_SANITIZE=address,undefined \
+          bash tools/player-kit/try-again.sh cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DQILIN_SANITIZE=address,undefined \
             -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
             "-DQILIN_GRAPHICS_TEST_ENV=LD_PRELOAD=$(gcc-14 -print-file-name=libasan.so):$lvp"
       - name: Build
@@ -171,6 +197,18 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
           QILIN_WINDOW_TESTS: 1  # (the pads' test in a real window, as the build job's)
         run: xvfb-run -a env QILIN_REQUIRE_GRAPHICS=1 ctest --test-dir build --output-on-failure --timeout 1500
+      # The failed tests by name on the run's page, without opening the log.
+      - name: What failed
+        if: failure()
+        shell: bash
+        run: |
+          failed=build/Testing/Temporary/LastTestsFailed.log
+          if [ -s "$failed" ]; then
+            { echo "### Tests that failed: linux-x64-asan-ubsan"; echo '```'
+              cut -d: -f2- "$failed"
+              grep -hE '^ *FAIL|FAILED|^Error|Exception|ERROR: AddressSanitizer|runtime error:' build/Testing/Temporary/LastTest.log | head -n 40 || true
+              echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # The guest clock, read by the sound mixer's thread while the window's thread pauses and resumes
   # it, with ThreadSanitizer (Clang 19). Newer kernels randomise mmap over more bits than TSan's
@@ -190,7 +228,7 @@ jobs:
           sudo sysctl vm.mmap_rnd_bits=28
       - name: Configure
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DQILIN_SANITIZE=thread -DQILIN_HOST=OFF \
+          bash tools/player-kit/try-again.sh cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DQILIN_SANITIZE=thread -DQILIN_HOST=OFF \
             -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19
       - name: Build
         run: cmake --build build --parallel --target dreamcast_clock_test

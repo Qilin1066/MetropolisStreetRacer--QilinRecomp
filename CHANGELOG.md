@@ -11,6 +11,19 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Settings menu: "Menu size" (60 to 200%) makes the menu's text larger or smaller, "Picture settings back to the defaults" undoes the Display page's picture settings alone, and "Try it" beside the rumble's strength shakes the controller. Going back to the default controls now asks first, as one press threw away every key and button you had set.
+- A settings file a power cut left empty or full of zeros no longer means starting from the defaults: the last good start's settings are used, and the damaged file is kept beside it.
+- Turning vsync on in full screen picks the even refresh rate at once, not only after leaving full screen.
+- The Windows download is started on Windows before it is released, and the game can use folders deeper than 260 characters where Windows allows it. The Mac app tells Finder which macOS it needs (14.5), so an older one says so before you start.
+- The downloads' README says what to do about Windows 11's Smart App Control, drives formatted as FAT, a controller Linux doesn't find, and how to set the game up on a Steam Deck (not tried on one yet).
+- Graphics: short of graphics memory, a texture pack's picture gives way to the game's own and a texture is drawn smaller, and a frame's work waits a moment for its memory, where the game ended.
+- Graphics: a window whose picture is refused for a moment (the screen changing mode, the graphics driver restarting, another program full screen) no longer ends the game: it is asked for again; and the log says when no picture has reached the window for three seconds.
+- Graphics: two graphics cards of the same name can be told apart, and each card keeps its own file of compiled shaders, so changing between two no longer brings the first start's stutter back. Without a graphics driver the log says plainly that the picture is drawn on the processor, and slow isn't taken for hung.
+- Graphics: at exactly the window's size the picture is no longer softened in places; on a phone held sideways it can't come out squeezed.
+- Mac: with vsync in full screen, a mode of the desktop's size but a quarter of its sharpness is never chosen.
+- Windows: a save, a memory card or settings file copied with a read-only mark is written all the same; every save to it failed.
+- Windows: signing out, restarting or shutting down with the game open ends it properly too, the save and the settings written first; a cancelled sign-out leaves it running. Windows doesn't tell a program with a window this the way it tells of Ctrl+C.
+- A crash waits, two seconds at most, for a save or the settings being written at that moment, which were lost with it.
 - Android: "Back up saves" and "Restore saves" in the app write and read a zip of the memory card, flash memory, earlier saves and settings, for a new phone or before uninstalling; a restore can be undone at once.
 - Android: "Restore and restart" in the settings menu opens the game again; it only closed it.
 - Building the Android app tries again when a server refuses one of its downloads.

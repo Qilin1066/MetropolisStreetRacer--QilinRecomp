@@ -245,7 +245,9 @@ void pause_for_player() {
     if (!g_menu) return;
     if (computer_slept()) {
         rt::log("the computer slept (or the game was held for seconds): that time is left out of the game's");
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)  // (there the app is paused and resumed by the system, every time the phone is put down)
         if (g_settings.pause_asleep) g_menu->open_for("Paused: the computer slept.");
+#endif
     }
     static unsigned playing = 0;
     unsigned now = 0;
@@ -395,6 +397,7 @@ bool report_incomplete_captures(const frame_tools::Captures& captures, const cha
         captures_ok = !g_screen_shot_failed && !shots_missing && !dumps_missing && !picture_limit_missed;
     }
     std::fflush(nullptr);
+    qilin::host::quit_done();  // (signing out of Windows waits for this)
     std::_Exit(saved && captures_ok ? EXIT_SUCCESS : EXIT_FAILURE);  // guest threads are parked on host threads
 }
 
@@ -472,6 +475,7 @@ void start() {
         if (const std::string why = qilin::host::begin_start(g_data); !why.empty())
             rt::log("other programs' Vulkan overlays are left out of the game: %s", why.c_str());
     g_display = std::make_unique<qilin::host::Display>(o);
+    qilin::host::watch_session_end();  // (after SDL has set the program's DPI awareness)
     g_display->set_stick_deadzone(g_settings.stick_deadzone);
     g_target_width = o.width, g_target_height = o.height;
     const char* screen_too = std::getenv("QILIN_SHOT_SCREEN");
