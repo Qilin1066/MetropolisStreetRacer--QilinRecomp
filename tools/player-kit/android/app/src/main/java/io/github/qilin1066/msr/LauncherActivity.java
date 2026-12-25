@@ -150,11 +150,30 @@ public final class LauncherActivity extends Activity {
         startGame();
         return true;
     }
-    private void startGame() {
-        // Once: a second tap before the game's screen came up started a second game activity,
-        // which SDL refuses by ending the process, the first game with it.
+    // Play is off from here: a second tap before the game's screen came up started a second game activity,
+    // which SDL refuses by ending the process, the first game with it.
+    private void startGame() { startGame(80); }
+    private Runnable waiting;  // for the last game's end
+
+    // The game just left takes some seconds to end (its save is written last), and one started in its process
+    // meanwhile ended with it: that end is waited for, eight seconds at most.
+    private void startGame(int looks) {
+        waiting = null;
+        if (worker != null) return;
         play.setEnabled(false);
+        if (looks > 0 && gameRunning()) {
+            status.setText("The last game is still ending…");
+            waiting = () -> startGame(looks - 1);
+            play.postDelayed(waiting, 100);
+            return;
+        }
         startActivity(new Intent(this, GameActivity.class));
+    }
+    // The game's own process, there until it has ended.
+    private boolean gameRunning() {
+        java.util.List<android.app.ActivityManager.RunningAppProcessInfo> all =
+            getSystemService(android.app.ActivityManager.class).getRunningAppProcesses();
+        return all != null && all.stream().anyMatch(p -> p.processName.endsWith(":game"));
     }
     // A game controller, or a full keyboard, connected now.
     private static boolean hasController() {
@@ -189,6 +208,7 @@ public final class LauncherActivity extends Activity {
         if (!text.isEmpty() && System.currentTimeMillis() - run.getTimestamp() < 10 * 60 * 1000) message("The game stopped", text);
     }
     @Override protected void onPause() {
+        play.removeCallbacks(waiting);
         resumed = false;
         super.onPause();
     }
@@ -311,6 +331,12 @@ public final class LauncherActivity extends Activity {
             if (f.isFile()) found.add(f);
         return found;
     }
+    // The game was built here and its disc's copy is on the shared storage, which Android doesn't give now. The app
+    // asked for the disc again, as if it had never been there.
+    private boolean storageAway() {
+        return getExternalFilesDir(null) == null && DeviceBuild.library(this).isFile();
+    }
+    static final String STORAGE_AWAY = "The device's storage isn't available right now, and the game is on it. If this stays so, restart the device.";
     private void update() {
         boolean busy = worker != null;
         choose.setEnabled(!busy); chooseFolder.setEnabled(!busy); log.setEnabled(!busy);
@@ -324,9 +350,10 @@ public final class LauncherActivity extends Activity {
         if (busy) { play.setEnabled(false); status.setText(workerStatus); return; }
         boolean supported = hasVulkan13();
         boolean imported = discFile(this).isFile();
-        boolean ready = imported && DeviceBuild.ready(this);
+        boolean ready = imported && DeviceBuild.ready(this), away = !imported && storageAway();
+        if (away) { choose.setEnabled(false); chooseFolder.setEnabled(false); }
         status.setText(!supported ? "This device needs a Vulkan 1.3 driver to play."
-            : ready ? "Ready to play" : imported ? "Ready to build your game" : "Choose your game to get started");
+            : ready ? "Ready to play" : imported ? "Ready to build your game" : away ? STORAGE_AWAY : "Choose your game to get started");
         choose.setText(discFile(this).isFile() ? "Change game (CHD file)" : "Choose game (CHD file)");
         play.setText(DeviceBuild.installed(this) && !ready ? "Build game" : "Play");
         play.setEnabled(supported && imported);

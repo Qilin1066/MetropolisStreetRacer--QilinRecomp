@@ -3,9 +3,22 @@ package io.github.qilin1066.msr;
 import org.libsdl.app.SDLActivity;
 
 public final class GameActivity extends SDLActivity {
+    // Opened again from the recent apps after the game was removed, or after an update that needs a new build: there is
+    // nothing to start, and the app's own screen says what to do.
+    private boolean stale;
+
     @Override public void loadLibraries() {
+        stale = !DeviceBuild.ready(this);
+        if (stale) throw new UnsatisfiedLinkError("The game has to be built first.");  // (SDL starts nothing then)
         System.load(getMainSharedObject());
         nativeSetenv("XDG_DATA_HOME", getFilesDir().getAbsolutePath());
+    }
+
+    @Override protected void onCreate(android.os.Bundle state) {
+        super.onCreate(state);
+        if (!stale) return;
+        if (isTaskRoot()) startActivity(new android.content.Intent(this, LauncherActivity.class));
+        finish();
     }
 
     @Override protected String getMainSharedObject() {

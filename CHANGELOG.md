@@ -21,6 +21,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: a notification says when a build or a copy has ended while you are in another app, or why it failed.
 - Windows: a disc given as a `.gdi` or `.cue` in a folder with a very long path is read. Its track files were said not to open, though they were there.
 - Windows: a saved copy of the memory card can be restored where you have put the data folder very deep inside others (paths of more than 260 characters). The game said it couldn't look at the copy, and the save stayed as it was.
+- Android: Play pressed right after leaving the game waits until the last game has ended, and then starts. The new game could end together with the old one.
+- Android: when the game is opened from the recent apps after it was removed, or after an update that needs a new build, the app's own screen comes up and says what to do. An error in Android's own words came up instead.
+- Android: when the device doesn't give the app its shared storage, the app says that your game is on it. It asked for the game again, as if you had never added it.
+- Android: when an SD card or a USB drive is taken out during a copy, the app says in plain words what to do.
 
 ## [0.15.1] - 2026-12-25
 

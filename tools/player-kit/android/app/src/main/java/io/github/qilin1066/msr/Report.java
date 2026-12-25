@@ -15,6 +15,7 @@ final class Report {
     // What went wrong, in words: the message, not the exception's class ("java.io.IOException: ..."),
     // and the class's own name only when there's no message at all.
     static String describe(Throwable e) {
+        if (LostSource.is(e)) return LostSource.TEXT;
         String text = e.getMessage();
         return text != null && !text.isBlank() ? text : e.getClass().getSimpleName();
     }
