@@ -19,6 +19,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Graphics: short of graphics memory, a texture pack's picture gives way to the game's own and a texture is drawn smaller, and a frame's work waits a moment for its memory, where the game ended.
 - Graphics: a window whose picture is refused for a moment (the screen changing mode, the graphics driver restarting, another program full screen) no longer ends the game: it is asked for again; and the log says when no picture has reached the window for three seconds.
 - Graphics: two graphics cards of the same name can be told apart, and each card keeps its own file of compiled shaders, so changing between two no longer brings the first start's stutter back. Without a graphics driver the log says plainly that the picture is drawn on the processor, and slow isn't taken for hung.
+- Graphics: with the disk full or the folder not writable, the compiled shaders are no longer written anew every two seconds, which kept the disk busy for the whole run.
 - Graphics: at exactly the window's size the picture is no longer softened in places; on a phone held sideways it can't come out squeezed.
 - Mac: with vsync in full screen, a mode of the desktop's size but a quarter of its sharpness is never chosen.
 - Windows: a save, a memory card or settings file copied with a read-only mark is written all the same; every save to it failed.

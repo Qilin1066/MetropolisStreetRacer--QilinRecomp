@@ -583,6 +583,7 @@ struct Renderer::Impl {
     std::mutex save_mutex, file_mutex;
     std::condition_variable save_wake;
     bool save_wanted = false, save_quit = false;
+    bool save_refused = false;  // the last write failed (a full disk): tried again at new pipelines and at the end, not over and over
     std::unordered_map<uint32_t, VkSampler> samplers;
     std::unordered_map<uint64_t, Texture> textures;
     Texture white{};
@@ -1131,6 +1132,7 @@ struct Renderer::Impl {
         if (!cache_file.empty()) {  // (the saver writes it a little later)
             const std::lock_guard g(save_mutex);
             save_wanted = true;
+            save_refused = false;
             save_wake.notify_all();
         }
         return p;
@@ -1179,7 +1181,7 @@ struct Renderer::Impl {
         lower_this_thread();  // never ahead of a frame
         std::unique_lock lock(save_mutex);
         for (;;) {
-            save_wake.wait(lock, [&] { return save_wanted || save_quit; });
+            save_wake.wait(lock, [&] { return (save_wanted && !save_refused) || save_quit; });
             // A few seconds more: a new scene's pipelines come together, and are written once.
             save_wake.wait_for(lock, std::chrono::seconds(2), [&] { return save_quit; });
             if (save_quit) return;  // (the end writes it: destroy)
@@ -1199,8 +1201,8 @@ struct Renderer::Impl {
         }
         if (write_pipeline_cache()) return;
         const std::lock_guard lock(save_mutex);
-        save_wanted = true;
-        save_wake.notify_one();
+        if (save_wanted) save_wake.notify_one();  // (new pipelines meanwhile)
+        else save_wanted = save_refused = true;
     }
 
     bool write_pipeline_cache() {
