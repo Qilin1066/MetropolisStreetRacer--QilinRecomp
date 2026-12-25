@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-25
+
 - Settings menu: "Menu size" (60 to 200%) makes the menu's text larger or smaller, "Picture settings back to the defaults" undoes the Display page's picture settings alone, and "Try it" beside the rumble's strength shakes the controller. Going back to the default controls now asks first, as one press threw away every key and button you had set.
 - A settings file a power cut left empty or full of zeros no longer means starting from the defaults: the last good start's settings are used, and the damaged file is kept beside it.
 - Turning vsync on in full screen picks the even refresh rate at once, not only after leaving full screen.
