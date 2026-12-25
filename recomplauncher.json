@@ -7,7 +7,7 @@
     {
       "id": "game",
       "label": "Metropolis Street Racer (MK-51012, revision 1.010) — USA — CHD, GDI or .cue",
-      "help": "Select your CHD, GDI or CUE. Keep the GDI or CUE and all its tracks together. The USA disc is the checked one: another region's or version's is built unchecked and may stop early.",
+      "help": "Select your CHD, GDI or CUE. Keep the GDI or CUE and all its tracks together. The USA disc is the supported one: another region's or version's gives an experimental build and may stop early.",
       "role": "game",
       "formats": [
         {

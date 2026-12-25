@@ -542,7 +542,7 @@ int cmd_lift(const Args& a) {
     static constexpr KnownBuild kUnchecked{};
     if (!build && a.unchecked) {
         build = &kUnchecked;
-        std::println("{}: unchecked: SHA-256 {} is none of the builds this port knows, so it is lifted with the control "
+        std::println("{}: experimental build: SHA-256 {} is none of the builds this port knows, so it is lifted with the control "
                      "flow the recompiler finds on its own, without any build's tables, entries or native parts. The game "
                      "stops at the first indirect jump or call to code it didn't find: please report that message, with this "
                      "hash and the disc's.",
@@ -568,7 +568,7 @@ int cmd_lift(const Args& a) {
         build = &unchecked_found;
         std::string list;
         for (const uint32_t r : unchecked_replaced) list += std::format(" {:08x}", r);
-        std::println("{}: unchecked: {} functions found by their shape, replaced by the port's native code:{}", a.input,
+        std::println("{}: experimental build: {} functions found by their shape, replaced by the port's native code:{}", a.input,
                      unchecked_replaced.size(), unchecked_replaced.empty() ? std::string(" none") : list);
     }
     const Lifter lifter(cfg, build->setjmp, build->idle, build->frame_steps, build->variable_fp_bank);
@@ -815,9 +815,9 @@ int cmd_armlift(const Args& a) {
         // Another build of the game: a known build's driver, the same bytes elsewhere in it.
         const auto found = find_sound_driver(file);
         if (!found)
-            throw Failure{std::format("{}: unchecked: SHA-256 {} carries none of the known builds' sound drivers byte for byte",
+            throw Failure{std::format("{}: experimental build: SHA-256 {} carries none of the known builds' sound drivers byte for byte",
                                       a.input, sha256_hex(file))};
-        std::println("{}: unchecked: the sound driver of {} at offset {:#x} ({} bytes)", a.input, found->build->title, found->offset,
+        std::println("{}: experimental build: the sound driver of {} at offset {:#x} ({} bytes)", a.input, found->build->title, found->offset,
                      found->size);
         driver = driver.subspan(found->offset, found->size);
         dispatch = found->build->sound_dispatch_tables;
@@ -934,7 +934,7 @@ int cmd_identify(int argc, char** argv) {
     }
     // An unchecked release: its program's and IP.BIN's hashes, to report (kept in the launcher's
     // work/logs/identify-errors.txt too).
-    if (!id.report.empty()) std::println(stderr, "qilin identify: unchecked release {} ({} {}): {}", id.title, id.id, id.version, id.report);
+    if (!id.report.empty()) std::println(stderr, "qilin identify: experimental release {} ({} {}): {}", id.title, id.id, id.version, id.report);
     // The answer, all of it: a write that fails (a full disk under the launcher's identify.json)
     // left a cut-off object behind exit 0. (Exit 2: it can't be relied on.)
     std::fputs(to_json(id).c_str(), stdout);

@@ -264,7 +264,7 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
             if (wanted && game_name(wanted->title) != game_name(game->title)) {
                 i.code = 3;
                 i.ok = false;
-                i.message = "This is " + name + release + ", a release this port hasn't been checked with." + for_text;
+                i.message = "This is " + name + release + ", a release this port has no description of." + for_text;
                 return i;
             }
             // The very release a known build is (its product number and version), with another
@@ -279,12 +279,12 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
                 i.message = "This is " + name + release + ", the release this port is made for, but its " + std::string(game->program) +
                             " isn't the known file (its SHA-256 is " + *program_sha + ", not " + std::string(game->sha256) +
                             "): the image is damaged or modified. Check the dump (a Redump-style dump's hashes are listed by "
-                            "Redump) or make it again. It is built unchecked as it is, plays only as far as the recompiler's own "
+                            "Redump) or make it again. It is built as it is, as an experimental build, plays only as far as the recompiler's own "
                             "analysis reaches, and may stop early.";
                 return i;
             }
             i.message = "This is " + name + release + " (" + std::string(game->program) +
-                        "): a release of the game this port hasn't been checked with, so it is built unchecked. It plays only as far "
+                        "): a release of the game this port has no description of, so it is built as an experimental build. It plays only as far "
                         "as the recompiler's own analysis reaches, without widescreen and the port's other additions, and may stop "
                         "early. If it does, please report it" +
                         (game->issues.empty() ? std::string() : " at " + std::string(game->issues)) +
@@ -310,7 +310,7 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
         i.id = ip->product_number;
         i.version = plain_version(ip->version);
         i.message = "This disc (" + says + ") has the exact game program from " + describe(*build) +
-                    " under " + std::string(alias) + ". This release's other disc data is untested.";
+                    " under " + std::string(alias) + ". This release is experimental.";
     }
     return i;
 }

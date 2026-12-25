@@ -34,6 +34,7 @@
 #include "qilin/host/paths.hpp"
 #include "qilin/host/quit_request.hpp"
 #include "qilin/host/start_mark.hpp"
+#include "qilin/host/writes_under_way.hpp"
 #include "renderer.hpp"
 #include "save_history.hpp"
 #include "sound.hpp"
@@ -203,10 +204,10 @@ void measure_screen() {
     if (aspect > 0.0f) g_screen_widening.store(aspect::factor(aspect_ratio(g_settings, aspect)), std::memory_order_relaxed);
 }
 
-// iPadOS: the app in the background (the display saw it at its last poll):
+// iPadOS and Android: the app in the background (since the last poll):
 // the game parks here, on the window's thread, with its time stopped and its
-// sound paused, and nothing drawn (the system allows no GPU work there);
-// nothing extra is saved. It goes on where it was once the app is in front
+// sound paused, and nothing drawn (the system allows no GPU work there).
+// It goes on where it was once the app is in front
 // again (the display makes its images again at the next present).
 // `time_stopped`: the caller (the settings menu) has stopped the time
 // already, and starts it again itself. Nothing to do elsewhere.
@@ -220,6 +221,17 @@ void park_in_background(bool time_stopped) {
     }
     sound::set_paused(false);
     if (!time_stopped) pause_guest_time(false);
+}
+
+// Run as the app leaves the front: the system may end it there without another word. What is on its
+// way to the disk is waited for, and what is only in memory written: the settings changed in a menu
+// still open (closing it saves them otherwise), the pipelines made since the cache's last save.
+void keep_before_leaving() {
+    if (g_menu && g_menu->wants_pause())
+        save_settings_soon(g_data, g_settings, [] { rt::log("settings: couldn't save the menu's changes as the app left the front"); });
+    if (!qilin::host::settle_writes(std::chrono::seconds(2))) rt::log("saves: still being written as the app left the front");
+    if (g_renderer) g_renderer->save_pipelines();
+    std::fflush(nullptr);
 }
 
 // [display] pause_unfocused: while another window has the focus the game parks as in the
@@ -477,6 +489,7 @@ void start() {
     g_display = std::make_unique<qilin::host::Display>(o);
     qilin::host::watch_session_end();  // (after SDL has set the program's DPI awareness)
     g_display->set_stick_deadzone(g_settings.stick_deadzone);
+    g_display->set_background_step(keep_before_leaving);
     g_target_width = o.width, g_target_height = o.height;
     const char* screen_too = std::getenv("QILIN_SHOT_SCREEN");
     g_shot_screen = o.headless && !g_shots.folder.empty() && screen_too && *screen_too && *screen_too != '0';

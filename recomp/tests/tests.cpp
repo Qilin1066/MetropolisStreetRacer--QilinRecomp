@@ -2204,7 +2204,7 @@ void test_identify() {
     CHECK(unchecked.ok && unchecked.code == 0 && !unchecked.checked && unchecked.title == "Fixture (Japan, USA and Europe)" &&
           unchecked.id == "T-00000" && unchecked.version == "1.002");
     CHECK(unchecked.message.starts_with("This is Fixture (Japan, USA and Europe), T-00000 version 1.002 (1ST_READ.BIN): a release of the "
-                                        "game this port hasn't been checked with, so it is built unchecked."));
+                                        "game this port has no description of, so it is built as an experimental build."));
     CHECK(unchecked.message.ends_with("please report it at https://example.invalid/issues, with the game's message or with these: " +
                                       unchecked.report + "."));
     CHECK(unchecked.report.starts_with("1ST_READ.BIN SHA-256 " + sha + ", IP.BIN SHA-256 ") && unchecked.report.size() == 21 + 64 + 17 + 64);
@@ -2223,8 +2223,8 @@ void test_identify() {
     const SupportedDisc two_games[] = {{"Other Game (Europe)", "T-99999", "V2.010", "1ST_READ.BIN", zero, "", ""}, by_title[0]};
     const Identity elsewise = identify(cue, "Other Game (Europe)", two_games);
     CHECK(!elsewise.ok && elsewise.code == 3 && elsewise.title == "Fixture (Japan, USA and Europe)");
-    CHECK(elsewise.message == "This is Fixture (Japan, USA and Europe), T-00000 version 1.002, a release this port hasn't been checked "
-                              "with. This download is for Other Game (Europe), T-99999 version 2.010.");
+    CHECK(elsewise.message == "This is Fixture (Japan, USA and Europe), T-00000 version 1.002, a release this port has no description "
+                              "of. This download is for Other Game (Europe), T-99999 version 2.010.");
     // Neither the title nor the product number: not the game (above, `unknown`).
     // The real table: this synthetic disc isn't the game.
     CHECK(supported_discs().size() == 1 && supported_discs()[0].sha256.size() == 64);

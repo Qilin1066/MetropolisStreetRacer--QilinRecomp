@@ -387,7 +387,7 @@ int run(int argc, char** argv) {
             argument_block = found.argument_block;
         }
         if (found.settings_work_area) msr::install_console_settings(found);
-        rt::log("msr: unchecked build: start-a-program %08X (argument block %08X), settings queries %08X %08X %08X "
+        rt::log("msr: experimental build: start-a-program %08X (argument block %08X), settings queries %08X %08X %08X "
                 "(work area %08X), found by their shape (0: not found)",
                 found.start_program, found.argument_block, found.get_language, found.get_sound_mode, found.set_sound_mode,
                 found.settings_work_area);

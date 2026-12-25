@@ -8,7 +8,7 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 
 ## Your disc
 
-**Expanded disc inputs.** Multiple CUE tracks can share a single BIN file. The USA release in the table is pinned. European and Japanese editions can be identified and lifted in unchecked mode for development.
+**Expanded disc inputs.** Multiple CUE tracks can share a single BIN file. The USA release in the table is pinned. European and Japanese editions can be identified and lifted as experimental builds, for development.
 
 **Supported release:** Metropolis Street Racer (USA), the North American disc, product `MK-51012`, version 1.010 (the recompiler's known build, `msr/recomp/known_builds.cpp`).
 
@@ -18,13 +18,13 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 
 **Make one from your own console:** dump your own GD-ROM as a Redump-style dump (a `.cue` and one `.bin` per track); this repository has no dumping guide of its own.
 
-**Check your dump:** the launcher checks it as soon as you choose it, or run `qilin identify <disc.cue> --json` (exit 0 the right disc, or another release of the game, built unchecked; 3 another disc; 2 unreadable). It hashes the game's program on the disc, `MSR.BIN`, whose SHA-256 must be `7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888`. The right disc: "This is Metropolis Street Racer (USA), MK-51012 version 1.010: the right disc." Another game's disc: "This disc isn't a version this download knows…", naming what the disc says it is (product, version, region, kind of file) and what is needed.
+**Check your dump:** the launcher checks it as soon as you choose it, or run `qilin identify <disc.cue> --json` (exit 0 the right disc, or another release of the game, an experimental build; 3 another disc; 2 unreadable). It hashes the game's program on the disc, `MSR.BIN`, whose SHA-256 must be `7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888`. The right disc: "This is Metropolis Street Racer (USA), MK-51012 version 1.010: the right disc." Another game's disc: "This disc isn't a version this download knows…", naming what the disc says it is (product, version, region, kind of file) and what is needed.
 
 A reissue that names the game in IP.BIN can use a known build if IP.BIN points to a renamed, byte-identical copy of `MSR.BIN`. The launcher stages it under the usual filename for recompilation.
 
 The boot filename in `IP.BIN` can use a different case or include an ISO version suffix such as `;1`. The launcher still checks the executable against the build it uses.
 
-**Other versions:** another region's or version's disc of the game (the European one, or Japan's), whose bootstrap (IP.BIN) names it, is taken *unchecked*: identify answers exit 0, "a release of the game this port hasn't been checked with, so it is built unchecked", with its title, product, version, `MSR.BIN`'s and IP.BIN's SHA-256 (also on standard error), and the launcher builds it with `qilin lift --unchecked`. It plays only as far as the recompiler's own analysis reaches, without widescreen, the frame-rate choices and the port's other additions (a 50 Hz disc runs at its own 50 Hz); the launcher's hand-back after the attract demo and the console's language and sound settings are found in its program by their shape, as `qilin lift --unchecked` reports. When it stops, its message names the disc and its hashes: please [open an issue](https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues) with it, so the release can be added. Saves are the game's, not the region's: one memory card (`memory_card_a1.bin`) in the one data folder (`msr`), whichever disc the game was built from.
+**Other versions:** another region's or version's disc of the game (the European one, or Japan's), whose bootstrap (IP.BIN) names it, is taken as an *experimental* build: identify answers exit 0, "a release of the game this port has no description of, so it is built as an experimental build", with its title, product, version, `MSR.BIN`'s and IP.BIN's SHA-256 (also on standard error), and the launcher builds it with `qilin lift --unchecked`. It plays only as far as the recompiler's own analysis reaches, without widescreen, the frame-rate choices and the port's other additions (a 50 Hz disc runs at its own 50 Hz); the launcher's hand-back after the attract demo and the console's language and sound settings are found in its program by their shape, as `qilin lift --unchecked` reports. When it stops, its message names the disc and its hashes: please [open an issue](https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues) with it, so the release can be added. Saves are the game's, not the region's: one memory card (`memory_card_a1.bin`) in the one data folder (`msr`), whichever disc the game was built from.
 
 ## Features
 

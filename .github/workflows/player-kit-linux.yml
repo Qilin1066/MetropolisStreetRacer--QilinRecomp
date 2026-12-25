@@ -67,7 +67,7 @@ jobs:
       - name: The game (tools/game.conf)
         env:
           GAME: ${{ matrix.game }}
-        run: sh tools/player-kit/game-info.sh env "$GAME" | tee -a "$GITHUB_ENV"
+        run: sh tools/player-kit/game-info.sh env "$GAME" >> "$GITHUB_ENV"
       - name: Annotate compiler messages
         run: echo "::add-matcher::.github/matchers/compilers.json"
       - name: Build tools and SDL3's headers
@@ -140,7 +140,7 @@ jobs:
           # The notes, the same whichever download's workflow creates the release
           # (the Android APK's workflow waits for it; macOS adds its own paragraph).
           notes=$(printf '%s\n\n%s\n%s\n%s\n%s\n\n%s\n\n%s' \
-            "You need your own disc, $DISC, as a .cue with its .bin tracks, a .gdi or a .chd (not a .cdi, an .iso or a .zip/.7z). Another region's or version's disc of the game (the European one, or Japan's) is taken unchecked: the port hasn't been checked with it, and it plays only as far as the recompiler's own analysis reaches, without widescreen, the frame-rate choices and the port's other additions." \
+            "You need your own disc, $DISC, as a .cue with its .bin tracks, a .gdi or a .chd (not a .cdi, an .iso or a .zip/.7z). Another region's or version's disc of the game (the European one, or Japan's) gives an experimental build: the port has no description of it, so it plays only as far as the recompiler's own analysis reaches, without widescreen, the frame-rate choices and the port's other additions." \
             "- Windows: $PACKAGE-$VERSION-windows-x64.zip. Unzip it, open the folder and double-click Play $TITLE.exe." \
             "- Linux x86-64: $PACKAGE-$VERSION-linux-x86_64.tar.gz. Unpack it and double-click Play $TITLE." \
             "- Linux ARM64: $PACKAGE-$VERSION-linux-arm64.tar.gz, the same for a Raspberry Pi 4 or 5 on the 64-bit Raspberry Pi OS." \
