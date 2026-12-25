@@ -18,6 +18,13 @@
             "cue"
           ]
         }
+      ],
+      "dumps": [
+        {
+          "name": "Metropolis Street Racer (USA)",
+          "size": 1187186112,
+          "crc32": "ce72aa4f"
+        }
       ]
     },
     {
