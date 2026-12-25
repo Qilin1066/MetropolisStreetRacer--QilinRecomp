@@ -228,4 +228,4 @@ The game itself is Sega's and Bizarre Creations' and is not covered by anything 
 - **Ground truth is Flycast** running the original game; the differential test uses QEMU's SH-4.
 - **Display enhancements** can be compared with the console picture through the **Original** checkbox. Widescreen (to 21:9 and beyond) and race frame rates above the console's 30 are there, with the cars' physics kept at the original's step.
 
-See [`docs/`](docs/) for the roadmap and the analysis notes.
+See [`docs/`](docs/) for the roadmap and the analysis notes. Before changing anything, read [docs/shared-lessons.md](docs/shared-lessons.md): how faults are found, how improvements are judged, and what each fault taught, for all 18 sister ports.
