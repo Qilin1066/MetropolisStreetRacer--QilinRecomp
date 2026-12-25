@@ -22,6 +22,7 @@ top="$scratch/unpacked/$PACKAGE"
 for f in "Play $TITLE.exe" README.txt kit/qilin.exe "kit/lib/lib${game}_kit.a" kit/lib/icon.o \
          kit/build-flags.txt kit/game.txt kit/files.txt kit/VERSION kit/toolchain/bin/x86_64-w64-mingw32-clang++.exe \
          "LICENSES/$PACKAGE/LICENSE.txt" LICENSES/SDL3/LICENSE.txt "LICENSES/Dear ImGui/LICENSE.txt" \
+         LICENSES/Vulkan-Headers/LICENSES/Apache-2.0.txt LICENSES/Vulkan-Headers/LICENSES/MIT.txt \
          LICENSES/volk/LICENSE.md "LICENSES/AMD FidelityFX FSR 1/LICENSE.txt" LICENSES/SMAA/LICENSE.txt \
          LICENSES/libchdr/LICENSE.txt LICENSES/libchdr/zstd-LICENSE.txt; do
     [ -f "$top/$f" ] || fail "missing: $f"

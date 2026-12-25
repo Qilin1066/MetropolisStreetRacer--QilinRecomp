@@ -113,6 +113,7 @@ add_licences() {
     [ -n "$imgui" ] || imgui="$build/_deps/imgui-src"
     cp "$imgui/LICENSE.txt" "$lic/Dear ImGui/"
     cp "$build/_deps/vulkanheaders-src/LICENSE.md" "$lic/Vulkan-Headers/" 2>/dev/null || cp "$build/_deps/vulkanheaders-src/LICENSE"* "$lic/Vulkan-Headers/"
+    cp -R "$build/_deps/vulkanheaders-src/LICENSES" "$lic/Vulkan-Headers/"  # (LICENSE.md only names them)
     cp "$build/_deps/volk-src/LICENSE.md" "$lic/volk/"
     cp "$build/third_party/fsr1/LICENSE.txt" "$lic/AMD FidelityFX FSR 1/LICENSE.txt"
     cp "$build/third_party/smaa/LICENSE.txt" "$lic/SMAA/LICENSE.txt"

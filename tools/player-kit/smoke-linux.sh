@@ -47,7 +47,7 @@ for f in "Play $title" kit/qilin kit/toolchain/zig/zig; do [ -x "$top/$f" ] || f
 for h in $KIT_HEADERS; do [ -f "$kit/include/$h" ] || fail "kit/include lacks the runtime's $h"; done
 [ -n "$(ls "$kit/include")" ] || fail "kit/include is empty"
 [ -n "$(ls "$top/LICENSES")" ] || fail "LICENSES is empty"
-for f in zig/LICENSE zig/lib/libcxx/LICENSE.TXT SDL3/LICENSE.txt "Dear ImGui/LICENSE.txt" volk/LICENSE.md libchdr/LICENSE.txt libchdr/zstd-LICENSE.txt \
+for f in zig/LICENSE zig/lib/libcxx/LICENSE.TXT SDL3/LICENSE.txt "Dear ImGui/LICENSE.txt" volk/LICENSE.md Vulkan-Headers/LICENSES/Apache-2.0.txt Vulkan-Headers/LICENSES/MIT.txt libchdr/LICENSE.txt libchdr/zstd-LICENSE.txt \
          "AMD FidelityFX FSR 1/LICENSE.txt" SMAA/LICENSE.txt; do
     [ -s "$top/LICENSES/$f" ] || fail "no LICENSES/$f"
 done

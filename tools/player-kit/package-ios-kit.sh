@@ -66,7 +66,8 @@ fi
 "$here/try-again.sh" cmake -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS "-DCMAKE_OSX_SYSROOT=$sysroot" \
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 "-DQILIN_MOLTENVK_STATIC=$moltenvk" \
       -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON $KIT_CMAKE_ARGS ${CMAKE_EXTRA:-}
-cmake --build "$build" --target "${game}_ios_kit" --parallel
+# (A number: without one, make starts a compiler for every file at once.)
+cmake --build "$build" --target "${game}_ios_kit" --parallel "$(sysctl -n hw.ncpu)"
 
 # Put the kit together beside its destination before touching the previous copy.
 stage=$(mktemp -d "$(dirname "$destination")/.qilin-ios-kit.XXXXXXXX")
