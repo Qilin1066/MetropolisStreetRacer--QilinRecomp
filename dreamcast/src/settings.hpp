@@ -92,7 +92,7 @@ struct Settings {
     int window_x = kWindowCentered, window_y = kWindowCentered;
     bool window_maximized = false;
     bool pause_unfocused = false;     // parked while another window has the focus
-    bool pause_asleep = false;        // the menu open when the computer wakes
+    bool pause_asleep = true;         // the menu open when the computer wakes
     // [controls]
     bool pause_on_disconnect = false;  // the menu opens when a controller that plays goes away
     bool rumble = true;  // the Jump Pack's rumble on the controller

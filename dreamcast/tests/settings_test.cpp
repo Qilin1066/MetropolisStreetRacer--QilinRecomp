@@ -281,7 +281,7 @@ int main() {
         s.controls[tc::kCtlL] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}, {Binding::kPad, host::kPadTouchpad, {}},
                                     {Binding::kPad, host::kPadP4, {}}};
         s.window_width = 1600, s.window_height = 900, s.window_x = -1200, s.window_y = 40, s.window_maximized = true;
-        s.pause_unfocused = s.pause_asleep = s.pause_on_disconnect = true;
+        s.pause_unfocused = s.pause_on_disconnect = true, s.pause_asleep = false;
         tc::Settings back;
         std::string e;
         check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "every setting reads back as written");
