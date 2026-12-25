@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-25
+
 - iPad: the picture no longer stands still for the rest of the run once you have left the app, or opened Control Centre or taken a call over it, and come back.
 - iPad and Android: out of the app the game waits, its sound too, and goes on where it was when you come back. The settings changed in a menu left open and a save being written are finished as you leave, in case the system ends the app meanwhile.
 - Android: the game stays sideways when the phone is held upright, where it became a strip across the middle.
