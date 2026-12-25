@@ -11,6 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- The launcher's Update button finishes (launcher 43): the new version was put in place, but the launcher then stayed at "Unpacking and installing..." for good. 0.15.0 and 0.15.1 still do that when they update to this version: end the launcher (on Windows with Task Manager; restarting the computer does it too), then start it again, and the new version is there.
 - RecompLauncher shows a copy of the North American disc that matches Redump's record (a `.cue` with one `.bin` per track) as verified.
 - Sound on a device of a low rate, above all a Bluetooth headset whose microphone is in use, no longer has false notes and hiss in it: what such a device can't play came back mirrored, as loud as it was. On every other device the sound is exactly as before.
 - The downloads hold the full licence texts of the Vulkan headers, beside the file that only names them.
