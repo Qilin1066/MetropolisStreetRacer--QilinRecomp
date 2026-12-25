@@ -51,12 +51,12 @@ final class DeviceRecipe {
             throws IOException, InterruptedException {
         Path extract = Files.createDirectory(stage.resolve("disc"));
         String qilin = DeviceBuild.tool(context, "qilin_lift").getPath();
-        DeviceBuild.run(context, stage, "Disc extraction", List.of(qilin,
-            "extract", disc.getPath(), "--file", "MSR.BIN", "--file", "SOUND/MANATEE.DRV", "--out", extract.toString()));
+        DeviceBuild.runAgain(context, stage, "Disc extraction", List.of(qilin,
+            "extract", disc.getPath(), "--file", "MSR.BIN", "--file", "SOUND/MANATEE.DRV", "--out", extract.toString()), extract);
         String program = extract.resolve("MSR.BIN").toString();
         // --unchecked, as the desktop launcher's steps (tools/game.conf): another release, which the
         // disc check takes as unchecked; the known build ignores it.
-        DeviceBuild.run(context, stage, "Game recompiler", List.of(qilin, "lift", program, "--out", output.toString(), "--unchecked"));
-        DeviceBuild.run(context, stage, "Audio recompiler", List.of(qilin, "armlift", extract.resolve("SOUND/MANATEE.DRV").toString(), "--out", output.toString()));
+        DeviceBuild.runAgain(context, stage, "Game recompiler", List.of(qilin, "lift", program, "--out", output.toString(), "--unchecked"), output);
+        DeviceBuild.runAgain(context, stage, "Audio recompiler", List.of(qilin, "armlift", extract.resolve("SOUND/MANATEE.DRV").toString(), "--out", output.toString()), null);
     }
 }

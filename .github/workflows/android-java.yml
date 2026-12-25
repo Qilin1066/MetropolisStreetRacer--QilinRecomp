@@ -5,9 +5,9 @@ name: Android app
 on:
   push:
     branches: ['**']
-    paths: ['tools/player-kit/android/**', '.github/workflows/android-java.yml']
+    paths: ['tools/player-kit/android/**', 'host/tests/android/**', '.github/workflows/android-java.yml']
   pull_request:
-    paths: ['tools/player-kit/android/**', '.github/workflows/android-java.yml']
+    paths: ['tools/player-kit/android/**', 'host/tests/android/**', '.github/workflows/android-java.yml']
 
 permissions:
   contents: read

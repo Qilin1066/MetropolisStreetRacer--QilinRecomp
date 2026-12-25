@@ -38,6 +38,10 @@ public final class LauncherActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         current = this;
+        if (worker == null) {
+            String[] cut = Durable.cutOff(underway(this));
+            if (cut != null) { pendingTitle = cut[0]; pendingText = cut[1]; }
+        }
         LinearLayout view = new LinearLayout(this);
         view.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(20 * getResources().getDisplayMetrics().density);
@@ -168,6 +172,7 @@ public final class LauncherActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        WorkService.seen(this);
         MAIN.postDelayed(this::tellGameExit, 1000);  // (Android notes a process's end a moment after it)
         if (!restartGame()) update();
     }
@@ -222,6 +227,8 @@ public final class LauncherActivity extends Activity {
     private static String workerStatus = "", doneStatus, pendingTitle, pendingText;
     private static boolean askedNotifications;
     private boolean resumed;
+    // There while a copy or a build is under way (Durable): one the app was ended in is told at the next start.
+    private static File underway(Context c) { return new File(c.getFilesDir(), "work-underway"); }
 
     interface Work {
         void run() throws Exception;
@@ -242,7 +249,10 @@ public final class LauncherActivity extends Activity {
     // Runs `task` on its own thread, `text` shown until it says more; a failure is shown under `failure` in `words`, a
     // stop as "Stopped.".
     private void work(String name, String text, String failure, Words words, Work task) {
+        Context app = getApplicationContext();
+        final boolean isLong = LONG_WORK.contains(name);
         Thread thread = new Thread(() -> {
+            if (isLong) Durable.begin(underway(app), name);
             String title = null, message = null;
             boolean stopped = false;
             try {
@@ -255,18 +265,24 @@ public final class LauncherActivity extends Activity {
             }
             final String shownTitle = title, shownText = message;
             final boolean wasStopped = stopped;
+            if (isLong) Durable.end(underway(app));
             MAIN.post(() -> {
                 worker = null;
                 WorkService.stop();
                 if (wasStopped) doneStatus = "Stopped.";
                 if (shownTitle != null) { pendingTitle = shownTitle; pendingText = shownText; }
+                if (isLong && !wasStopped && (current == null || !current.resumed)) {
+                    boolean build = name.equals("device-build");
+                    WorkService.done(app, shownTitle != null ? shownTitle : build ? "Your game is built" : "Your game is copied",
+                        shownTitle != null ? shownText : build ? "Ready to play." : doneStatus != null ? doneStatus : "Next: build it.");
+                }
                 if (current != null) current.update();
             });
         }, name);
         worker = thread;
         workerStatus = text;
         doneStatus = null;
-        if (LONG_WORK.contains(name)) {
+        if (isLong) {
             // Android 13 shows the work's notification only once the player allows it: asked once a launch.
             if (!askedNotifications && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {

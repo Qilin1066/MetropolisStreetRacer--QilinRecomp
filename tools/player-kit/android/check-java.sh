@@ -4,7 +4,8 @@
 #   tools/player-kit/android/check-java.sh
 # Needs javac and java (JDK 17) on PATH, or JAVA_HOME set, and ANDROID_HOME
 # with platforms;android-35. The SDL activity and gradle's BuildConfig, which
-# the APK gets from its build, are stood in for here.
+# the APK gets from its build, are stood in for here. Then the app's own build with
+# stand-ins for Android and the lifter, compiler and linker (build-test/, host/tests/android).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 jar="${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}/platforms/android-35/android.jar"
@@ -39,3 +40,16 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) classes="$(cygpath -m "$scratch/out"
 "${bin}java" -cp "$classes" io.github.qilin1066.msr.SaveArchiveTest
 mkdir -p "$scratch/objects"
 "${bin}java" -cp "$classes" io.github.qilin1066.msr.ObjectCacheTest "$(cd "$scratch/objects" && { pwd -W 2>/dev/null || pwd; })"
+mkdir -p "$scratch/build-out" "$scratch/phones"
+"${bin}javac" -Xlint:all,-path,-auxiliaryclass -Werror -implicit:class --release 17 -encoding UTF-8 -d "$scratch/build-out" -sourcepath "app/src/main/java" \
+    $(find ../../../host/tests/android build-test -name '*.java')
+native() { if command -v cygpath > /dev/null; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+program=$here/../../../host/tests/android/tool.sh
+# (Windows starts no script by itself: QILIN_TEST_PROGRAM names a program that runs tool.sh there.)
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) program=${QILIN_TEST_PROGRAM:-} ;; esac
+if [ -n "$program" ]; then
+    "${bin}java" -Dqilin.pause=10 -cp "$(native "$scratch/build-out")" io.github.qilin1066.msr.DeviceBuildTest \
+        "$(native "$scratch/phones")" "$(native "$program")"
+else
+    echo "DeviceBuildTest: only compiled here (QILIN_TEST_PROGRAM isn't set)"
+fi
