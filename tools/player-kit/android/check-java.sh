@@ -19,7 +19,9 @@ public class SDLActivity extends android.app.Activity {
     public void loadLibraries() {}
     protected String getMainSharedObject() { return ""; }
     protected String[] getArguments() { return new String[0]; }
+    protected static Thread mSDLThread;
     public static native void nativeSetenv(String name, String value);
+    public static native void nativeSendQuit();
 }
 JAVA
 printf 'package io.github.qilin1066.msr;\npublic final class BuildConfig { public static final boolean DEBUG = false; }\n' \
