@@ -302,7 +302,7 @@ if(QILIN_HOST)
     # check, which then can't name (or suppress) what the driver keeps.
     set(QILIN_GRAPHICS_TEST_ENV "" CACHE STRING "Extra environment for the tests that draw (VAR=value;...)")
     if(QILIN_GRAPHICS_TEST_ENV)
-        set_property(TEST qilin_vktest qilin_padtest dreamcast_render_test APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
+        set_property(TEST qilin_vktest qilin_padtest qilin_pipeline_cache_test dreamcast_render_test APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
     endif()
 
     # The downloads' launcher, `Play Metropolis Street Racer` (Windows: .exe;
