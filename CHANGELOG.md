@@ -28,6 +28,11 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: "Restore and restart" in the settings menu opens the game again; it only closed it.
 - Building the Android app tries again when a server refuses one of its downloads.
 - Settings menu: "Quit the game" asks first; "Copy details for a report", "Save a screenshot" and "Open the data folder" on the Game page; on Android the phone's Back button opens and closes the menu instead of leaving the game.
+- Android: copying a disc and building go on with the screen off or another app open, with a notification saying how far they are; Android could end them halfway.
+- Android: what a build has compiled is kept, so a stopped build goes on where it was and an update compiles only what changed. A file whose compiler Android ended for want of memory is compiled again on its own.
+- Android: when the game stopped with an error or for want of memory, the app says so when you are back in it.
+- Android: "Stop" ends a copy or build, and "Remove the game from this device" frees the disc copy and the build, gigabytes; the saves stay. The app's buttons no longer lie under Android 15's status and navigation bars.
+- Android: a cloud folder still loading is waited for instead of being read half; room Android can free itself counts as free; a device without a file picker is told so. A controller's rumble has the permission it needs.
 - F12 saves the picture as a PNG in `screenshots/` in the data folder, unless F12 is one of your controls.
 - The window opens where and as large as you left it (maximized too), always within the screen, and can't be made too small to use.
 - After the computer has slept the game waits, its settings open (Game page: *Pause when the computer sleeps*, on). Off unless you tick them: pause when another window has the focus, and when a playing controller is disconnected.

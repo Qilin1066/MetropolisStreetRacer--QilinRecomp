@@ -25,7 +25,7 @@ final class SaveArchive {
     // the player's own files), and what belongs to one start of the game or a restore under way.
     static boolean kept(String name, boolean folder) {
         if (folder) return !name.equals("captures") && !name.equals("screenshots") && !name.equals("textures") && !name.equals(".qilin-restore");
-        return !name.endsWith(".log") && !name.endsWith(".lock") && !name.endsWith(".starting") && !name.startsWith("pipelines.")
+        return !name.endsWith(".log") && !name.endsWith(".lock") && !name.endsWith(".starting") && !name.startsWith("pipelines")
             && !name.startsWith(".qilin.tmp") && !name.startsWith("restore-save.");
     }
 

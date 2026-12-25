@@ -25,10 +25,15 @@ JAVA
 printf 'package io.github.qilin1066.msr;\npublic final class BuildConfig { public static final boolean DEBUG = false; }\n' \
     > "$scratch/stubs/io/github/qilin1066/msr/BuildConfig.java"
 # Every source (so the launcher's own compile errors show here too), with warnings as errors.
+# (Compiled against Android 15's platform, Path.of passes and then isn't there on Android 13: File.toPath is.)
+if grep -rn 'Path\.of(' "$here/app/src/main/java"; then echo "check-java: Path.of is Android 14's, and the app runs on 13" >&2; exit 1; fi
+cd "$here"  # (names relative to it: the repository's own path may have a space)
 # shellcheck disable=SC2046
 "${bin}javac" -Xlint:all -Werror --release 17 -encoding UTF-8 -cp "$jar" -d "$scratch/out" \
-    $(find "$scratch/stubs" "$here/app/src/main/java" "$here/tests" -name '*.java')
+    $(cd "$here" && find "$scratch/stubs" app/src/main/java tests -name '*.java')
 classes="$scratch/out:$jar"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) classes="$(cygpath -m "$scratch/out");$(cygpath -m "$jar")" ;; esac  # Git Bash: a Windows java
 "${bin}java" -cp "$classes" io.github.qilin1066.msr.LauncherTextTest
 "${bin}java" -cp "$classes" io.github.qilin1066.msr.SaveArchiveTest
+mkdir -p "$scratch/objects"
+"${bin}java" -cp "$classes" io.github.qilin1066.msr.ObjectCacheTest "$(cd "$scratch/objects" && { pwd -W 2>/dev/null || pwd; })"
