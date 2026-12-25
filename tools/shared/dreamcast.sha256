@@ -1,8 +1,8 @@
 # dreamcast: the shared files' SHA-256 (LF line ends). Written by tools/shared/sync.py --record in the group's master.
 d60f352d0db1404c70afb4bb8b2ca3fd1c610572aa40720e8a0b7baa7885418c  .gitattributes
 9e88268d4888266bc0485545f6274ba54b6d085d750be98150f5e27365c644b2  .github/matchers/compilers.json
-437dec7e7013bcc8d054a2753cee9654381ba2cbf32036a55225cb30f0f6fa40  .github/workflows/assign-new-issues.yml
-62b1f4d0d191e661d16f4f9755dc5680de409e1d9b5a7bd25e0e631413faa600  .github/workflows/ci.yml
+67e23f97283d91b72ed44baa4df3e8e5e81b817a858fd0deff7285962946e2f1  .github/workflows/assign-new-issues.yml
+2917d2046d24703548d2c45e6573e9494f649259ecb1b395f0703df2d3f258e8  .github/workflows/ci.yml
 26819d3d54d462f7c1944c319f2aa4cc68418077b8faa17ad8304835969119cd  dreamcast/dreamcast.cmake
 0f51fd31ad54a9edc160db87f408ce805b22ef79fefe88572a773a92ecc03972  dreamcast/shaders/pvr.frag
 4cdcb70e749c4cc83895a9c6b7927477e9372c5ff1f833d35e295645d411f3e9  dreamcast/shaders/pvr.vert
