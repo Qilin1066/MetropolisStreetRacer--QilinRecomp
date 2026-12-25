@@ -72,6 +72,33 @@ bool write(const fs::path& p, const std::string& text) {
     return dreamcast::write_file_safely(p, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), error);
 }
 
+// A data folder so deep in others that its files lie past Windows' 260 characters, given as
+// \\?\C:\... as such a folder must be: saves, their history and a restore work there too.
+void check_deep_folder(const fs::path& dir) {
+    fs::path top = dir / "deep";
+#if defined(_WIN32)
+    top = fs::path(L"\\\\?\\" + fs::absolute(top).make_preferred().native());
+#endif
+    const fs::path folder = top / std::string(120, 'a') / std::string(120, 'b') / std::string(60, 'c');
+    fs::create_directories(folder);
+    const fs::path card = folder / "memory_card_a1.bin";
+    std::string error;
+    for (int k = 0; k < 7; ++k) {
+        check(write(card, image("deep " + std::to_string(k))), "a save written in a very deep folder");
+        check(dreamcast::backup_save(folder, "memory_card_a1.bin", error), "and copied into the history");
+    }
+    const auto kept = dreamcast::save_backups(folder);
+    check(kept.size() == 5 && read(kept.back().file) == image("deep 2"), "five copies kept there");
+    if (kept.size() != 5) return;
+    check(dreamcast::request_save_restore(folder, kept.back().file, error), "a restore asked for there");
+    check(dreamcast::save_restore_pending(folder), "and waiting");
+    const bool restored = dreamcast::apply_save_restore(folder, error);
+    if (!restored) std::printf("     %s\n", error.c_str());
+    check(restored && read(card) == image("deep 2") && !dreamcast::save_restore_pending(folder), "a restore done in a very deep folder");
+    std::error_code ec;
+    fs::remove_all(top, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -91,6 +118,7 @@ int main() {
     check(dreamcast::backup_save(dir, "memory_card_a1.bin", error) && dreamcast::save_backups(dir).empty(),
           "no save yet: nothing to keep, and no error");
     check(!dreamcast::backup_save(dir, "notes.txt", error), "only the saves this program keeps");
+    check_deep_folder(dir);
     check(write(card, image("save 0")) && read(card) == image("save 0") && !fs::exists(dir / "memory_card_a1.bin.tmp"),
           "a whole file written through a temporary one");
 
