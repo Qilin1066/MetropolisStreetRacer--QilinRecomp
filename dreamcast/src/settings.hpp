@@ -58,6 +58,9 @@ inline constexpr unsigned kFrameRateMax = 1000;
 // As the file writes it: "original", "display", "unlimited" or the number.
 std::string frame_rate_text(unsigned frame_rate);
 
+// [display] menu_language's names (menu_text.hpp's languages).
+inline constexpr const char* kMenuLanguages[] = {"english", "german", "french", "spanish", "italian"};
+
 // The controller drawn on the screen for fingers (touch_controls.hpp): by itself on a phone or tablet
 // once it is touched with no controller connected, always, or not at all.
 enum class TouchMode : uint8_t { automatic, always, off };
@@ -97,6 +100,7 @@ struct Settings {
     unsigned window_width = 0, window_height = 0;
     int window_x = kWindowCentered, window_y = kWindowCentered;
     bool window_maximized = false;
+    unsigned menu_language = 0;       // the settings menu's own words: 0 the system's language, else 1 + its place in kMenuLanguages
     unsigned menu_size = 100;         // this menu's text and controls, percent (kMenuSizeLeast to kMenuSizeMost)
 #if defined(__ANDROID__) || defined(QILIN_IOS)
     bool pause_unfocused = true;      // parked while another app has the focus (split screen, a call)

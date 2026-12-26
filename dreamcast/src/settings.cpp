@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -428,6 +429,12 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 }
             } else if (name == "window_maximized") {
                 if (!boolean(s.window_maximized)) return false;
+            } else if (name == "menu_language") {
+                bool known = v == "system";
+                if (known) s.menu_language = 0;
+                for (unsigned i = 0; i < std::size(kMenuLanguages); ++i)
+                    if (v == kMenuLanguages[i]) s.menu_language = i + 1, known = true;
+                if (!known) return fail("menu_language is system, english, german, french, spanish or italian");
             } else if (name == "menu_size") {
                 if (!number(s.menu_size, Settings::kMenuSizeLeast, Settings::kMenuSizeMost)) return false;
             } else if (name == "pause_unfocused") {
@@ -723,6 +730,8 @@ std::string settings_text(const Settings& s) {
         "window_x = " + (s.window_x == kWindowCentered ? std::string("center") : std::to_string(s.window_x)) + "\n"
         "window_y = " + (s.window_y == kWindowCentered ? std::string("center") : std::to_string(s.window_y)) + "\n"
         "window_maximized = " + b(s.window_maximized) + "\n"
+        "# The settings menu's language: system (as the computer's), english, german, french, spanish or italian.\n"
+        "menu_language = " + std::string(s.menu_language >= 1 && s.menu_language <= std::size(kMenuLanguages) ? kMenuLanguages[s.menu_language - 1] : "system") + "\n"
         "# The settings menu's and the overlays' size, 60 to 200 percent.\n"
         "menu_size = " + std::to_string(s.menu_size) + "\n"
         "# Pause the game while another window has the focus (it goes on when this one has it again); and when\n"

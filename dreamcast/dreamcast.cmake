@@ -98,6 +98,13 @@ function(qilin_dreamcast_tests game title)
     target_compile_definitions(dreamcast_settings_test PRIVATE QILIN_APP="${game}" QILIN_APP_TITLE="${title}")
     add_test(NAME dreamcast_settings_test COMMAND dreamcast_settings_test)
 
+    # The settings menu's words in its five languages.
+    add_executable(dreamcast_menu_text_test dreamcast/tests/menu_text_test.cpp)
+    target_include_directories(dreamcast_menu_text_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_menu_text_test PRIVATE qilin_imgui qilin_warnings)
+    add_test(NAME dreamcast_menu_text_test COMMAND dreamcast_menu_text_test ${CMAKE_CURRENT_SOURCE_DIR}/dreamcast/src)
+    set_tests_properties(dreamcast_menu_text_test PROPERTIES TIMEOUT 60)
+
     # The controls drawn on the screen, and the menu under a finger.
     add_executable(dreamcast_touch_test dreamcast/tests/touch_test.cpp)
     target_include_directories(dreamcast_touch_test PRIVATE dreamcast/src recomp/runtime host/include)

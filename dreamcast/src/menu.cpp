@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -27,6 +28,7 @@
 #include "qilin/host/capture.hpp"
 #include "qilin/host/file_writer.hpp"
 #include "qilin/host/image.hpp"
+#include "menu_widgets.hpp"
 #include "system.hpp"
 
 #ifndef QILIN_VERSION
@@ -35,6 +37,7 @@
 
 namespace dreamcast {
 namespace host = qilin::host;
+namespace ImGui = widgets;  // its words in the player's language (menu_text.hpp says how to add one)
 
 namespace {
 
@@ -150,11 +153,23 @@ bool asked(const char* button, const char* question, const char* keep, const cha
     return yes;
 }
 
+void choose_menu_language(unsigned setting) {
+    std::optional<text::Language> language;
+    if (setting >= 1 && setting <= text::kLanguages.size()) language = static_cast<text::Language>(setting - 1);
+    int count = 0;
+    SDL_Locale** wanted = language ? nullptr : SDL_GetPreferredLocales(&count);
+    for (int i = 0; wanted && !language && i < count; ++i)
+        if (wanted[i]->language) language = text::language_of(wanted[i]->language);
+    SDL_free(wanted);
+    text::g_language.store(language.value_or(text::Language::English), std::memory_order_relaxed);
+}
+
 }  // namespace
 
 Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path folder)
     : display_(display), s_(settings), folder_(std::move(folder)) {
     restore_pending_ = save_restore_pending(folder_);
+    choose_menu_language(s_.menu_language);
     auto* window = static_cast<SDL_Window*>(display.sdl_window());
     if (!window) return;
     IMGUI_CHECKVERSION();
@@ -302,6 +317,7 @@ bool Menu::take_controls_changed() {
 bool Menu::handle(const void* event) {
     const SDL_Event& e = *static_cast<const SDL_Event*>(event);
     if (!ok_) return false;
+    if (e.type == SDL_EVENT_LOCALE_CHANGED && s_.menu_language == 0) choose_menu_language(0);
     switch (e.type) {
         case SDL_EVENT_FINGER_DOWN:
         case SDL_EVENT_FINGER_MOTION:
@@ -1132,8 +1148,10 @@ void Menu::controls_page() {
     else ImGui::TextDisabled("Each controller takes the next port when it first has a button pressed.");
     for (unsigned port = 0; port < 4; ++port) {
         const std::string name = display_.player_controller(port);
-        if (name.empty()) ImGui::BulletText("Port %c: %s", 'A' + port, port == 0 ? "the keyboard (and the first controller to press a button)" : "nobody yet");
-        else ImGui::BulletText("Port %c: %s%s", 'A' + port, name.c_str(), port == 0 ? ", and the keyboard" : "");
+        const std::string plays = name.empty() ? (port == 0 ? "the keyboard (and the first controller to press a button)" : "nobody yet")
+                                               : name + (port == 0 ? ", and the keyboard" : "");
+        ImGui::Bullet();
+        ImGui::Text("Port %c: %s", 'A' + port, plays.c_str());
     }
     if (ImGui::IsWindowAppearing() || SDL_GetTicks() - refused_asked_ >= 2000) refused_pads_ = display_.refused_controllers(), refused_asked_ = SDL_GetTicks();
     for (const std::string& name : refused_pads_)
@@ -1234,7 +1252,7 @@ void Menu::display_page() {
             const std::vector<std::string> names = display_.monitors();
             for (size_t i = 0; i < names.size(); ++i) {
                 ImGui::PushID(int(i));
-                if (ImGui::Selectable(names[i].c_str(), names[i] == s_.monitor)) {
+                if (::ImGui::Selectable(names[i].c_str(), names[i] == s_.monitor)) {
                     s_.monitor = names[i];
                     display_.move_to(names[i]);
                 }
@@ -1449,6 +1467,19 @@ void Menu::game_page() {
     }
     if (!restore_note_.empty()) ImGui::TextWrapped("%s", restore_note_.c_str());
 
+    {
+        // The menu's own words, at once. Each language by its own name: who can't read the menu finds theirs.
+        const unsigned now = s_.menu_language <= text::kLanguages.size() ? s_.menu_language : 0;
+        const std::string shown = now ? std::string(text::kLanguages[now - 1].name) : text::say("As the system");
+        if (::ImGui::BeginCombo(ImGui::named("The menu's language", ImGui::beside_room()).c_str(), shown.c_str())) {
+            if (ImGui::Selectable("As the system", now == 0)) s_.menu_language = 0;
+            for (unsigned i = 0; i < text::kLanguages.size(); ++i)
+                if (::ImGui::Selectable(text::kLanguages[i].name, now == i + 1)) s_.menu_language = i + 1;
+            ImGui::EndCombo();
+            if (s_.menu_language != now) choose_menu_language(s_.menu_language);
+        }
+    }
+
     ImGui::SeparatorText("The Dreamcast's own settings (read the next time the game starts)");
     const int lang = std::clamp(int(s_.language), 1, 4);  // the disc's languages
     if (ImGui::BeginCombo("Language", kLanguages[lang])) {
@@ -1472,7 +1503,7 @@ void Menu::game_page() {
         if (ImGui::IsWindowAppearing()) sound_devices_ = host::AudioOut::playback_devices();
         if (ImGui::Selectable("The system's default", s_.sound_device.empty())) s_.sound_device.clear();
         for (const std::string& name : sound_devices_)
-            if (ImGui::Selectable(name.c_str(), s_.sound_device == name)) s_.sound_device = name;
+            if (::ImGui::Selectable(name.c_str(), s_.sound_device == name)) s_.sound_device = name;
         ImGui::EndCombo();
     }
 #endif
@@ -1488,7 +1519,7 @@ void Menu::game_page() {
 
     ImGui::SeparatorText("About");
     if (ImGui::Button("Copy details for a report"))
-        about_note_ = SDL_SetClipboardText(report_details().c_str()) ? "Copied: paste it into the report." : std::string("It couldn't be copied: ") + SDL_GetError();
+        about_note_ = SDL_SetClipboardText(report_details().c_str()) ? "Copied: paste it into your report." : std::string("It couldn't be copied: ") + SDL_GetError();
     ImGui::SameLine();
     if (ImGui::Button("Save a screenshot")) screenshot();
 #if !defined(QILIN_IOS) && !defined(__ANDROID__)

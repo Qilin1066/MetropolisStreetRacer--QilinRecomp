@@ -69,7 +69,8 @@ bool same(const tc::Settings& a, const tc::Settings& b) {
         a.window_width != b.window_width || a.window_height != b.window_height || a.window_x != b.window_x || a.window_y != b.window_y ||
         a.window_maximized != b.window_maximized || a.pause_unfocused != b.pause_unfocused || a.pause_asleep != b.pause_asleep || a.menu_size != b.menu_size ||
         a.pause_on_disconnect != b.pause_on_disconnect || a.touch != b.touch || a.touch_size != b.touch_size ||
-        a.touch_opacity != b.touch_opacity || a.touch_left_handed != b.touch_left_handed)
+        a.touch_opacity != b.touch_opacity || a.touch_left_handed != b.touch_left_handed ||
+        a.menu_language != b.menu_language)
         return false;
     for (unsigned c = 0; c < tc::kControlCount; ++c)
         if (a.controls[c] != b.controls[c]) return false;
@@ -247,6 +248,13 @@ int main() {
         s.touch = mode, s.touch_size = 135, s.touch_opacity = 25, s.touch_left_handed = true;
         check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "the controls on the screen read back as written");
     }
+    for (unsigned language = 0; language <= std::size(tc::kMenuLanguages); ++language) {
+        tc::Settings s = d, back;
+        std::string e;
+        s.menu_language = language;
+        check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "the menu's language reads back as written");
+    }
+    check(!error_of("[display]\nmenu_language = klingon\n").empty(), "a language the menu doesn't have");
     check(d.touch == tc::TouchMode::automatic, "the controls on the screen come by themselves");
     check(error_of("[controls]\ntouch_controls = maybe\n") == "line 2: touch_controls is auto, always or off", "an unknown choice of them");
     check(!error_of("[controls]\ntouch_size = 40\n").empty() && !error_of("[controls]\ntouch_opacity = 0\n").empty(), "a size and a strength out of range");
