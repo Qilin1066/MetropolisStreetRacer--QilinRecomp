@@ -102,8 +102,8 @@ struct Settings {
     bool window_maximized = false;
     unsigned menu_language = 0;       // the settings menu's own words: 0 the system's language, else 1 + its place in kMenuLanguages
     unsigned menu_size = 100;         // this menu's text and controls, percent (kMenuSizeLeast to kMenuSizeMost)
-#if defined(__ANDROID__) || defined(QILIN_IOS)
-    bool pause_unfocused = true;      // parked while another app has the focus (split screen, a call)
+#if defined(__ANDROID__)
+    bool pause_unfocused = true;      // parked while another app has the focus (split screen, the notifications, a call's screen)
 #else
     bool pause_unfocused = false;     // parked while another window has the focus
 #endif

@@ -90,6 +90,7 @@
 {"Sound device (from the next start)", {"Tongerät (ab dem nächsten Start)", "Appareil audio (au prochain démarrage)", "Dispositivo de sonido (desde el próximo inicio)", "Dispositivo audio (dal prossimo avvio)"}},
 {"The system's default", {"Standardgerät des Systems", "Celui du système par défaut", "El predeterminado del sistema", "Quello predefinito del sistema"}},
 {"Pause when another window has the focus", {"Anhalten, wenn ein anderes Fenster im Vordergrund ist", "Pause quand une autre fenêtre est au premier plan", "Pausar cuando otra ventana está en primer plano", "Pausa quando un'altra finestra è in primo piano"}},
+{"Pause when another app is in front", {"Anhalten, wenn eine andere App im Vordergrund ist", "Pause quand une autre app est au premier plan", "Pausar cuando otra app está delante", "Pausa quando un'altra app è in primo piano"}},
 {"Pause when a playing controller is disconnected", {"Anhalten, wenn ein spielender Controller getrennt wird", "Pause quand une manette en jeu est débranchée", "Pausar cuando se desconecta un mando en uso", "Pausa quando un controller in uso viene scollegato"}},
 {"About", {"Über", "À propos", "Acerca de", "Informazioni"}},
 {"Copy details for a report", {"Angaben für einen Bericht kopieren", "Copier les détails pour un rapport", "Copiar los datos para un informe", "Copia i dettagli per una segnalazione"}},
