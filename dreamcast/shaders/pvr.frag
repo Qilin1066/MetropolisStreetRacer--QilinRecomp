@@ -147,7 +147,8 @@ layout(push_constant) uniform Push {
     uint flags;       // bit 0 textured, 1 offset colour, 2 use alpha, 3 ignore the texture's alpha, 4-5 the shading instruction,
                       // 6 darken inside a translucent modifier volume, 7 table fog, 8 and 9 drawn only outside or inside
                       // the translucent modifier volumes, 10-11 the user tile clip (2 inside, 3 outside), 12 vertex fog,
-                      // 13 the fog table's second mode, 14 the colour clamp, 15 a bump map
+                      // 13 the fog table's second mode, 14 the colour clamp, 15 a bump map, 16-19 the mip-map D adjust
+                      // in quarters where the sampler can't have it (Metal), else 0
     float alpha_ref;  // punch-through: texels below it are dropped
     uint sort_word;   // SORTED: blend factors (31-26), draw order (17-0); coverage is added in bits 25-18
     float shift;      // the draw's x on screen: x times screen.w plus this (pvr.vert)
@@ -173,7 +174,8 @@ void main() {
     if ((push.flags & 4u) == 0u) base.a = 1.0;
     vec4 c = base;
     if ((push.flags & 1u) != 0u) {
-        vec4 t = texture(tex, v_uv);
+        const uint d_adjust = (push.flags >> 16) & 15u;
+        vec4 t = texture(tex, v_uv, d_adjust == 0u ? 0.0 : log2(float(d_adjust) / 4.0));
         if ((push.flags & 0x8000u) != 0u) {
             // A bump map: the texel's S (green, the elevation, 0 to a right
             // angle) and R (red, the rotation, a whole turn) lit by the offset
@@ -213,17 +215,29 @@ void main() {
 #ifdef SORTED
     // Shared triangle edges cover disjoint MSAA samples, not two complete
     // pixels. Preserve that mask for the per-sample blend in sort.comp.
+#ifdef PER_SAMPLE
+    // Run once for each sample, each adding only its own: an Apple M1 does so
+    // under MSAA whether asked or not, and every run then added the whole
+    // pixel's coverage (blended twice at 2x, four times at 4x).
+    const uint coverage = uint(gl_SampleMaskIn[0]) & (1u << gl_SampleID);
+#else
     const uint coverage = uint(gl_SampleMaskIn[0]) & 255u;
-    const uint none = 0xFFFFFFFFu;
+#endif
     if (coverage == 0u || gl_HelperInvocation) return;
     const uvec2 pixel_in_clip = uvec2(gl_FragCoord.xy) - nodes.origin;
     const uint pixel = pixel_in_clip.y * nodes.width + pixel_in_clip.x;
     uint n = pixel;
-    uint next = atomicCompSwap(heads.head[pixel], none, n);
-    if (next != none) {
+    // Heads and links are a node's index plus one, 0 for none. The maximum
+    // takes an empty head for the pixel's own first node and leaves any other
+    // as it is: that is the same node, or a spilled one, whose index is higher.
+    // Not atomicCompSwap: Metal has only the weak one, which MoltenVK's shader
+    // repeats until it succeeds, and with MSAA on an Apple M1 it never did
+    // (the GPU hung and the device was lost).
+    uint next = atomicMax(heads.head[pixel], n + 1u);
+    if (next != 0u) {
         n = nodes.first_slots + atomicAdd(nodes.spill_count, 1u);
         if (n >= nodes.capacity) return;  // grow the spill pool for the next frame
-        next = atomicExchange(heads.head[pixel], n);
+        next = atomicExchange(heads.head[pixel], n + 1u);
     }
     // No fragment reads another fragment's node. The render-to-compute
     // barrier publishes the node contents before sort.comp follows the links.

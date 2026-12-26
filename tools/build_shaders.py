@@ -32,6 +32,7 @@ SHADERS = [
     # The translucent list in auto-sort mode: fragments onto per-pixel lists, then sorted and blended.
     ("pvr.frag", "kPvrFragSorted", ["-DSORTED"]),
     ("pvr.frag", "kPvrFragSortedMsaa", ["-DSORTED", "-DPOST_DEPTH_COVERAGE"]),
+    ("pvr.frag", "kPvrFragSortedMsaaPerSample", ["-DSORTED", "-DPOST_DEPTH_COVERAGE", "-DPER_SAMPLE"]),  # through Metal
     ("sort.comp", "kSortComp", []),
     ("sort.comp", "kSortCompMsaa", ["-DMSAA"]),
 ]

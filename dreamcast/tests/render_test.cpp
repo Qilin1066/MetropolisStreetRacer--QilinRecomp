@@ -1442,6 +1442,29 @@ int renderer() {
         }
     }
 
+    // The mip-map D adjust: one texel a pixel, 1 (4 quarters) or none takes the largest level (white),
+    // 2 (8 quarters) the next one (black). Metal's samplers have no bias of their own.
+    for (const uint32_t d_adjust : {0u, 4u, 8u}) {
+        ta::Scene mips;
+        ta::Strip s{};
+        s.list = ta::kOpaque, s.pcw = gouraud | 0x08u, s.isp = isp_ge, s.textured = true;
+        s.tsp[0] = 1u << 6 | d_adjust << 8;  // modulate; the nearest texel and level; 8x8
+        s.tcw[0] = tcw(tex::kRgb565, true, 0x180000) | 1u << 31;
+        s.count = 4;
+        for (int k = 0; k < 4; ++k) mips.vertices.push_back(vertex(k & 1 ? 48.0f : 0.0f, k & 2 ? 48.0f : 0.0f, 0.5f, 1, 1, 1, k & 1 ? 6.0f : 0.0f, k & 2 ? 6.0f : 0.0f));
+        mips.strips(s.list).push_back(s);
+        auto source = src;
+        source.scene = &mips;
+        source.read = [](uint32_t offset, uint8_t* out, uint32_t bytes) {  // (the 8x8 level after 6 + (1 + 4 + 16) * 2 bytes)
+            for (uint32_t k = 0; k < bytes; ++k) out[k] = offset + k >= 0x180000 + 48 ? 0xFF : 0;
+        };
+        r.draw(source);
+        const auto image = r.read_back();
+        const int got = image[(20 * 64 + 20) * 4];
+        if (got != (d_adjust == 8 ? 0 : 255)) std::printf("render_test: D adjust %u drew %d\n", d_adjust, got);
+        expect(got == (d_adjust == 8 ? 0 : 255), "renderer: the mip-map D adjust picks the level");
+    }
+
     // Toy Racer's low-depth nine-slice border must fill the actual preview,
     // with no seams, including portrait and very wide render targets.
     {
@@ -2029,6 +2052,38 @@ int renderer() {
         expect(fill.size() == size_t{96} * 48 * 4 && fill_at(4, 24)[2] > 200 && fill_at(4, 24)[1] < 50 &&
                    fill_at(92, 24)[2] > 200 && fill_at(92, 24)[1] < 50,
                "widening: a fill wider than the screen covers the wider picture to both edges");
+    }
+
+    // A picture drawn in two parts of different sizes, as Toy Racer's races are, with forty
+    // see-through layers over the larger (its explosions): the lists grow for it although no two
+    // renders in a row have one size. The layers are sent farthest first, so the order sent gives
+    // the same picture.
+    {
+        dreamcast::renderer::Renderer parts(display.gpu(), 1);
+        ta::Scene smoke;
+        const uint32_t no_write = 1u << 26, alpha_blend = 4u << 29 | 5u << 26 | 1u << 20 | no_fog;
+        add_quad(smoke, ta::kOpaque, 0, 6u << 29, one_zero | no_fog, 0, 0, 64, 48, 0.01f, {0, 0, 1, 1});
+        for (int k = 0; k < 40; ++k)
+            add_quad(smoke, ta::kTranslucent, 0, 6u << 29 | no_write, alpha_blend, 0, 0, 64, 40, 0.1f + 0.01f * float(k),
+                     {k % 2 ? 1.0f : 0.5f, k % 3 ? 1.0f : 0.25f, 0, 0.1f});
+        add_quad(smoke, ta::kTranslucent, 0, 6u << 29 | no_write, alpha_blend, 0, 40, 64, 48, 0.5f, {0, 1, 0, 0.5f});
+        dreamcast::renderer::Source source = src;
+        source.scene = &smoke;
+        const auto both = [&](bool presort) {
+            source.presort = presort;
+            source.clip_y0 = 0, source.clip_y1 = 39;
+            parts.draw(source);
+            source.clip_y0 = 40, source.clip_y1 = 47;
+            parts.draw(source);
+            return parts.read_back();
+        };
+        const auto reference = both(true);
+        for (int k = 0; k < 3; ++k) both(false);
+        const auto sorted = both(false);
+        int worst = 0;
+        for (size_t k = 0; k < sorted.size(); ++k) worst = std::max(worst, std::abs(int(sorted[k]) - int(reference[k])));
+        if (worst > 12) std::printf("render_test: a picture in two parts differs by %d\n", worst);
+        expect(sorted.size() == reference.size() && worst <= 12, "auto-sort: the lists grow for a picture drawn in parts of different sizes");
     }
 
     // More fragments a pixel than the lists hold (one a pixel at first):
