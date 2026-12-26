@@ -1,9 +1,10 @@
 #pragma once
 
-#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <thread>
+
+#include "fine_condition.hpp"
 
 namespace dreamcast {
 
@@ -25,7 +26,7 @@ private:
 
     void (*interrupt_)();
     std::mutex mutex_;
-    std::condition_variable changed_;
+    FineCondition changed_;
     uint64_t blank_ = no_deadline;
     uint64_t timer_ = no_deadline;
     bool stopping_ = false;

@@ -18,7 +18,7 @@ find_package(Threads REQUIRED)
 set(QILIN_DREAMCAST_SOURCES
     dreamcast/src/pvr.cpp dreamcast/src/texture.cpp dreamcast/src/renderer.cpp dreamcast/src/video.cpp dreamcast/src/frame_tools.cpp
     dreamcast/src/hud.cpp dreamcast/src/maple.cpp dreamcast/src/sh4.cpp dreamcast/src/clock.cpp dreamcast/src/ta.cpp
-    dreamcast/src/interrupts.cpp dreamcast/src/interrupt_clock.cpp dreamcast/src/aica.cpp dreamcast/src/sound.cpp dreamcast/src/flash.cpp
+    dreamcast/src/interrupts.cpp dreamcast/src/interrupt_clock.cpp dreamcast/src/fine_condition.cpp dreamcast/src/aica.cpp dreamcast/src/sound.cpp dreamcast/src/flash.cpp
     dreamcast/src/program.cpp)
 
 # Vulkan structures are written {sType} with the rest zeroed: that's the idiom, not a mistake.
@@ -53,11 +53,19 @@ function(qilin_dreamcast_tests game title)
 
     # Guest time: pauses racing readers, and the sound's sample count after days
     # of play (from Metropolis Street Racer's).
-    add_executable(dreamcast_clock_test dreamcast/tests/clock_test.cpp dreamcast/src/clock.cpp dreamcast/src/interrupt_clock.cpp dreamcast/src/sh4.cpp)
+    add_executable(dreamcast_clock_test dreamcast/tests/clock_test.cpp dreamcast/src/clock.cpp dreamcast/src/interrupt_clock.cpp
+                   dreamcast/src/fine_condition.cpp dreamcast/src/sh4.cpp)
     target_include_directories(dreamcast_clock_test PRIVATE dreamcast/src recomp/runtime host/include)
     target_link_libraries(dreamcast_clock_test PRIVATE qilin_warnings Threads::Threads)
     add_test(NAME dreamcast_clock_test COMMAND dreamcast_clock_test)
     set_tests_properties(dreamcast_clock_test PROPERTIES TIMEOUT 20)
+
+    # A condition variable whose timed waits sleep on Windows too (fine_condition.hpp).
+    add_executable(dreamcast_fine_condition_test dreamcast/tests/fine_condition_test.cpp dreamcast/src/fine_condition.cpp)
+    target_include_directories(dreamcast_fine_condition_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_fine_condition_test PRIVATE qilin_warnings Threads::Threads)
+    add_test(NAME dreamcast_fine_condition_test COMMAND dreamcast_fine_condition_test)
+    set_tests_properties(dreamcast_fine_condition_test PROPERTIES TIMEOUT 60)
 
     add_executable(dreamcast_aica_reset_test dreamcast/tests/aica_reset_test.cpp dreamcast/src/aica.cpp dreamcast/src/clock.cpp)
     target_include_directories(dreamcast_aica_reset_test PRIVATE dreamcast/src recomp/runtime)

@@ -6,6 +6,16 @@
 #include "clock.hpp"
 #include "qilin/host/crash_stack.hpp"
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace dreamcast {
 
 InterruptClock::InterruptClock(void (*interrupt)())
@@ -40,6 +50,11 @@ void InterruptClock::clock_changed() {
 void InterruptClock::run() {
     using namespace std::chrono;
     qilin::host::keep_crash_stack();  // (a crash on this thread is reported, a used-up stack too)
+#if defined(_WIN32)
+    // Asleep but for a moment at each deadline, which it must not be late for: at the other threads' priority
+    // it waited for its turn on a busy computer, some 5-20 ms, and the vertical blank with it.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#endif
     std::unique_lock held(mutex_);
     while (!stopping_) {
         const uint64_t deadline = std::min(blank_, timer_);
@@ -56,7 +71,7 @@ void InterruptClock::run() {
         if (deadline > now) {
             // Limit the duration before converting to the host clock's signed type.
             const uint64_t interval = std::min<uint64_t>(deadline - now, nanoseconds(hours(24)).count());
-            changed_.wait_for(held, nanoseconds(interval));
+            changed_.wait_until(held, steady_clock::now() + nanoseconds(interval));
             continue;
         }
         // Each notification consumes its deadlines. The next guest service
