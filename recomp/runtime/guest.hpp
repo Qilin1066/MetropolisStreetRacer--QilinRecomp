@@ -65,6 +65,8 @@ inline void exception_return(Context& c, uint32_t pc, uint32_t target) {
 
 // Guest memory: the 4 GB guest address space at a host base, `base + addr`.
 inline uint8_t* g_mem = nullptr;
+// The store queues: two of 32 bytes, at 0xE0000000-0xE3FFFFFF (bit 5 picks the queue).
+alignas(32) inline uint8_t g_store_queues[64];
 
 // Main RAM's sixteen views (memory.hpp): area 3 (0x0C000000-0x0FFFFFFF, its
 // 16 MiB and three mirrors) in P0, P1, P2 or P3.
@@ -319,7 +321,17 @@ inline void st16(uint8_t* mem, uint32_t a, uint32_t v) {
     std::memcpy(mem + view(a), &b, 2);
 }
 inline void st32(uint8_t* mem, uint32_t a, uint32_t v) {
+#ifndef QILIN_CHECKED_MEMORY
+    // A store queue's word, here and not through the bus: eight of them make each 32 bytes of what
+    // the game draws.
+    if (!in_ram(a)) [[unlikely]] {
+        if ((a & 0xFC000003u) != 0xE0000000u) return bus_write(a, v, 4);
+        std::memcpy(g_store_queues + (a & 0x3Cu), &v, 4);
+        return;
+    }
+#else
     QILIN_HW_STORE(a, 4, v);
+#endif
     check_store(a, 4);
     std::memcpy(mem + view(a), &v, 4);
 }

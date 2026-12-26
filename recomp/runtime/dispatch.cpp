@@ -1,6 +1,7 @@
 // Indirect calls through the generated function table. Runtime code: no
 // std::format.
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <exception>
 #include <memory>
@@ -258,10 +259,23 @@ void nonlocal_return(Context& c, uint32_t from) {
 // The code after an indirect call goes on in the program's mode (PR, SZ and
 // FR clear): a callee that may return in another checks it.
 void call(Context& c, uint32_t target, uint32_t from) {
-    const FnEntry* e = find(target);
-    if (!e) return call_native(c, target, from);
-    e->fn(c);
-    if (!e->keeps_mode) expect_fp_mode(c.fpscr, 0, from);
+    // The functions called last, by address: a game calls the same few hundred through pointers all
+    // the time, and the index (find) goes to two far places in memory for each.
+    struct Recent {
+        uint32_t target = 0;
+        bool keeps_mode = false;
+        Fn fn = nullptr;
+    };
+    static constinit std::array<Recent, 512> recent{};
+    Recent& r = recent[(target >> 2 ^ target >> 11) & (recent.size() - 1)];
+    if (r.target != target || !r.fn) [[unlikely]] {
+        const FnEntry* e = find(target);
+        if (!e) return call_native(c, target, from);
+        r = {target, e->keeps_mode, e->fn};
+    }
+    const bool keeps_mode = r.keeps_mode;  // (read now: the call may change the place)
+    r.fn(c);
+    if (!keeps_mode) expect_fp_mode(c.fpscr, 0, from);
 }
 
 void call_any_mode(Context& c, uint32_t target, uint32_t from) {

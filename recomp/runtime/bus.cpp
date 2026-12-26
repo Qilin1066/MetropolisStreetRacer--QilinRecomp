@@ -28,7 +28,11 @@ constexpr int16_t kNone = 0, kMany = -1;
 int16_t g_pages[kPhysicalPages + kP4Pages];
 unsigned page_of(uint32_t key) { return key < 0xE0000000u ? key >> kPageShift : kPhysicalPages + ((key - 0xE0000000u) >> kPageShift); }
 
+// The device the store queues last went to: the tile accelerator, nearly every time, 32 bytes at once.
+const Device* g_queue_device = nullptr;
+
 void index_pages() {
+    g_queue_device = nullptr;
     std::fill(std::begin(g_pages), std::end(g_pages), kNone);
     const auto& v = devices();
     if (v.size() >= 0x7FFFu) fatal("%zu devices: more than the bus's page table holds", v.size());
@@ -51,10 +55,8 @@ uint32_t current_pc() {
 }
 [[noreturn]] void nothing_there(uint32_t a, uint32_t pc = 0) { throw Stop{Stop::Memory, pc ? pc : current_pc(), a}; }
 
-// The store queues: two of 32 bytes, at 0xE0000000-0xE3FFFFFF (bit 5 picks
-// the queue), and QACR0/QACR1 (0xFF000038, 0xFF00003C), whose bits 4-2 give
-// the area of the address a queue is sent to.
-uint8_t g_sq[2][32];
+// QACR0/QACR1 (0xFF000038, 0xFF00003C): their bits 4-2 give the area of the address a store
+// queue (guest.hpp) is sent to.
 uint32_t g_qacr[2];
 constexpr uint32_t kQacr0 = 0xFF000038u, kQacr1 = 0xFF00003Cu;
 
@@ -133,7 +135,7 @@ void bus_write(uint32_t a, uint32_t v, unsigned n) {
     if (uint8_t* p = ram(a, n)) std::memcpy(p, &v, n);
     else if (is_sq(a)) {
         if ((a & 31u) + n > 32) nothing_there(a);
-        std::memcpy(&g_sq[(a >> 5) & 1u][a & 31u], &v, n);
+        std::memcpy(g_store_queues + (a & 63u), &v, n);
     } else if (a == kQacr0 || a == kQacr1) g_qacr[a == kQacr1] = v;
     else if (const Device* d = device_at(a, n); d && d->write) at_instruction(a, [&] { d->write(device_address(a), v, n); });
     else nothing_there(a);
@@ -153,22 +155,32 @@ void bus_write_block(uint32_t a, const uint8_t* data, unsigned n) {
 }
 
 void bus_flush_store_queue(uint32_t a, uint32_t pc) {
-    const uint8_t* q = g_sq[(a >> 5) & 1u];
+    const uint8_t* q = g_store_queues + (a & 32u);
     const uint32_t target = store_queue_target(a);
-    if (g_trace) std::fprintf(stderr, "bus: %08X store queue %u -> %08X\n", pc, (a >> 5) & 1u, target);
+    if (g_trace) {  // with its words: whole ones are stored without the bus (guest.hpp's st32)
+        uint32_t w[8];
+        std::memcpy(w, q, sizeof w);
+        std::fprintf(stderr, "bus: %08X store queue %u -> %08X: %08X %08X %08X %08X %08X %08X %08X %08X\n", pc, (a >> 5) & 1u, target, w[0], w[1],
+                     w[2], w[3], w[4], w[5], w[6], w[7]);
+    }
     if (uint8_t* p = ram(target, 32)) {
         std::memcpy(p, q, 32);
         return;
     }
-    const Device* d = device_at(target, 32);
-    if (!d) nothing_there(target, pc);
-    if (!d->write_block && !d->write) nothing_there(target, pc);
+    const uint32_t key = device_address(target);
+    const Device* d = g_queue_device;
+    if (!d || key < d->lo || uint64_t{key} + 32 > d->hi) {
+        d = device_at(target, 32);
+        if (!d) nothing_there(target, pc);
+        if (!d->write_block && !d->write) nothing_there(target, pc);
+        g_queue_device = d;
+    }
     try {
-        if (d->write_block) return d->write_block(device_address(target), q, 32);
+        if (d->write_block) return d->write_block(key, q, 32);
         for (unsigned k = 0; k < 32; k += 4) {
             uint32_t w;
             std::memcpy(&w, q + k, 4);
-            d->write(device_address(target) + k, w, 4);
+            d->write(key + k, w, 4);
         }
     } catch (Stop& s) {
         if (s.pc == 0) s.pc = pc;  // a device's own stop names the pref that sent the queue

@@ -108,6 +108,14 @@ public:
 
     void push_back(const T& value) { *append(1) = value; }
 
+    // Room for n more, whose first `used` count once they are written: a strip asks once, not at each vertex.
+    T* room(size_t n) {
+        T* out = append(n);
+        count_ -= n;
+        return out;
+    }
+    void added(size_t used) { count_ += used; }
+
     void destroy() {
         for (Buffer& slot : slots_) slot.destroy(gpu_);
     }
@@ -1867,10 +1875,17 @@ struct Renderer::Impl {
         // kept first names it, so a dropped one's never reaches the buffer),
         // its triangles by index. Flat: each triangle's own three, its last
         // vertex's colour on all of them.
-        const auto host = [&](const ta::Vertex& a, const ta::Vertex& c) {
-            HostVertex h;
-            const float ui = d.overlay && !d.hud.frame ? aspect::ui_scale(src.widen) : 1.0f;
-            h.x = a.x * (d.hud.frame && !d.hud.frame_vertical ? src.widen : ui), h.y = a.y * ui + (d.overlay ? (1.0f - ui) * float(src.height) * 0.5f : 0.0f) + d.hud.y, h.z = clean_z(a.z), h.u = a.u[vol], h.v = a.v[vol];
+        const float ui = d.overlay && !d.hud.frame ? aspect::ui_scale(src.widen) : 1.0f;
+        const float scale_x = d.hud.frame && !d.hud.frame_vertical ? src.widen : ui;
+        const float move_y = d.overlay ? (1.0f - ui) * float(src.height) * 0.5f : 0.0f;
+        HostVertex* const first_vertex = vertices.room(gouraud ? s.count : size_t{s.count - 2} * 3);
+        HostVertex* next_vertex = first_vertex;
+        uint32_t* const first_index = indices.room(size_t{s.count - 2} * 3);
+        uint32_t* triangle = first_index;
+        const uint32_t vertex_base = uint32_t(vertices.size());
+        const auto add = [&](const ta::Vertex& a, const ta::Vertex& c) {
+            HostVertex& h = *next_vertex;
+            h.x = a.x * scale_x, h.y = a.y * ui + move_y + d.hud.y, h.z = clean_z(a.z), h.u = a.u[vol], h.v = a.v[vol];
             if (d.hud.frame_sliced) {
                 const auto& r = src.hud_viewports.safe[0];
                 const float tile = src.hud_viewports.frame_tile, fit = aspect::ui_scale(src.widen);
@@ -1878,7 +1893,8 @@ struct Renderer::Impl {
                 h.y = hud::frame_coordinate(a.y, r.y, r.y + r.height, tile, 1, fit);
             }
             std::memcpy(h.base, c.base[vol], sizeof h.base), std::memcpy(h.offset, c.offset[vol], sizeof h.offset);
-            return h;
+            z_max = std::max(z_max, h.z);
+            return vertex_base + uint32_t(next_vertex++ - first_vertex);
         };
         // Consecutive triangles share two corners. Keep their emitted
         // indices in a sliding window, including across rejected triangles.
@@ -1906,15 +1922,14 @@ struct Renderer::Impl {
                     continue;
                 }
             }
-            uint32_t* triangle = indices.append(3);
             for (uint32_t k = 0; k < 3; ++k) {
                 if (!gouraud) {
-                    triangle[k] = add_vertex(host(*t[k], *t[2]));
+                    *triangle++ = add(*t[k], *t[2]);
                     continue;
                 }
                 uint32_t& at = emitted[k];
-                if (at == ~0u) at = add_vertex(host(*t[k], *t[k]));
-                triangle[k] = at;
+                if (at == ~0u) at = add(*t[k], *t[k]);
+                *triangle++ = at;
             }
             if (collect_depths) {
                 // The coordinates passed sane(), so only nonpositive depths
@@ -1926,6 +1941,7 @@ struct Renderer::Impl {
             }
             ++stats.triangles;
         }
+        vertices.added(size_t(next_vertex - first_vertex)), indices.added(size_t(triangle - first_index));
         d.count = uint32_t(indices.size()) - d.first;
         if (d.count == 0) return;
         d.set = s.textured ? binding_for(src, tsp, s.tcw[vol]) : set_for(white, 0);

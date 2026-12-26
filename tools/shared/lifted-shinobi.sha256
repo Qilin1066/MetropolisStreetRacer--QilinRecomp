@@ -1,11 +1,11 @@
 # lifted-shinobi: the shared files' SHA-256 (LF line ends). Written by tools/shared/sync.py --record in the group's master.
 9bd2294d17e8b162f760e9e1af4f05f5aac2455e3a2d0ac8db53c4da522121f3  recomp/runtime/arm_guest.hpp
-73a0b02fbf30b122b1678e395cf2d20c3cc9db3431b5284562e9ffc605e4a044  recomp/runtime/bus.cpp
+8b20de8f76ffd4ee3293eefa84f619e36d52d300d7aa2e35e94768421caee722  recomp/runtime/bus.cpp
 9f8665badbd60446f84f6825f6f6edd018d4e9301453bd78543d1b48b87dca89  recomp/runtime/bus.hpp
-7d4048c1350e58a61d1085c36a8b3a002bbdcd36a3418fa1d8a69ae8b1aec173  recomp/runtime/dispatch.cpp
+c4da70f65b3fbaaacef156fc30c6bce3a526fbdcc8f38fd9f4123bca009219a8  recomp/runtime/dispatch.cpp
 6dd3690574adde2769615589ff8bd5e5fa4caafebe2fd7914f83d3c73317b0bc  recomp/runtime/fiber.cpp
 b1b50b2b7095d45a9d3f236daf2ae024982e105120f6ba7426b567c2b85a3399  recomp/runtime/fiber.hpp
-b0f7f7fad69338a8fb62c1c1376a574e5977bcf77e945f180f7aa35f39d25edd  recomp/runtime/guest.hpp
+8b63313f39fef5b690d4d2a190a37b30b02460f8d90d00afa481e86669be7a45  recomp/runtime/guest.hpp
 92ba379b590d6b335070051a42da7df5385d546b57b0bd4204a625f44a9472bd  recomp/runtime/guest_address.hpp
 fda0e954d5b3f0ba13b65662bca39750485689d5ca1b9271bfc3862261483243  recomp/runtime/system.cpp
 a2d0d3f9b53d2a52ffa7162038ff3955368e12cdee794333ad24ba9ec136b2a8  recomp/runtime/system.hpp

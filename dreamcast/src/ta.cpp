@@ -65,11 +65,14 @@ float f(uint32_t w) {
     std::memcpy(&x, &w, 4);
     return x;
 }
+// (A table: two colours a vertex, eight divisions, were a good part of the decoder's time.)
+constexpr auto kUnit = [] {
+    std::array<float, 256> t{};
+    for (unsigned k = 0; k < 256; ++k) t[k] = float(k) / 255.0f;
+    return t;
+}();
 void packed(uint32_t argb, float out[4]) {
-    out[0] = float((argb >> 16) & 0xFFu) / 255.0f;
-    out[1] = float((argb >> 8) & 0xFFu) / 255.0f;
-    out[2] = float(argb & 0xFFu) / 255.0f;
-    out[3] = float(argb >> 24) / 255.0f;
+    out[0] = kUnit[(argb >> 16) & 0xFFu], out[1] = kUnit[(argb >> 8) & 0xFFu], out[2] = kUnit[argb & 0xFFu], out[3] = kUnit[argb >> 24];
 }
 void floats(const uint32_t* argb, float out[4]) { out[0] = f(argb[1]), out[1] = f(argb[2]), out[2] = f(argb[3]), out[3] = f(argb[0]); }
 void scaled(const float face[4], float i, float out[4]) { out[0] = face[0] * i, out[1] = face[1] * i, out[2] = face[2] * i, out[3] = face[3]; }
@@ -235,7 +238,7 @@ void Decoder::vertex(const uint32_t* w) {
         open_strip = false;  // every sprite is a strip of its own
         return;
     }
-    Vertex o{};
+    Vertex& o = scene.vertices.emplace_back();  // built where it stays
     o.x = f(w[1]), o.y = f(w[2]), o.z = f(w[3]);
     const auto colour = [&](int vol, uint32_t word_base, uint32_t word_offset, bool with_offset) {
         if (col_type == 0) {
@@ -270,7 +273,6 @@ void Decoder::vertex(const uint32_t* w) {
             colour(vol, q[2], q[3], pcw & 0x04u);
         }
     }
-    scene.vertices.push_back(o);
     ++s.count;
     if (end_of_strip(w[0])) open_strip = false;
 }

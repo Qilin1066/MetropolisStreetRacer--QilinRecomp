@@ -54,6 +54,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - A `gamecontrollerdb.txt` saved in Windows' Notepad is read in full. One saved as "Unicode" gave no layouts, one saved as "UTF-8 with BOM" lost its first.
 - The screen may turn off, as in other programs, once the game has been paused and untouched for a minute: its menu is open or it waits behind another window. The game kept it lit, on a phone until the battery was empty. The game and its sound wait where they were.
 - Android: the phone's screen is asked for the rate of the game's pictures where the frame rate is the game's own, 60 or a number of yours. A 90 Hz screen can then show each for the same time, and one at 120 Hz needn't refresh twice for each.
+- What the game draws takes less of the processor: from the start to the first race the game's main thread needed about 7 % less. Good for a phone's battery, and for a computer that only just keeps up.
 
 ## [0.15.1] - 2026-12-25
 
