@@ -466,7 +466,15 @@ void test_port_tables() {
     rt::g_mem = memory.base();
     msr::restart_frame_rate();  // the game's own rate: each wrapper runs its body once
     rt::Context c;
+    // The scenery's and the file reader's (scene.cpp, loading.cpp) do the work themselves and are
+    // installed from these places by the program; msr_scene_test and msr_loading_test run them.
+    const auto& scene = usa_places().scene;
+    const auto& loading = usa_places().loading;
+    const uint32_t own_work[] = {scene.points, scene.points_clipped, scene.vertices, scene.strips, scene.indexed, scene.indexed_reversed,
+                                 loading.unpack_byte, loading.wait_done, loading.read_ahead, loading.next_sector};
+    for (const uint32_t a : own_work) CHECK(std::count(game->wrapped.begin(), game->wrapped.end(), a) == 1);
     for (const uint32_t a : game->wrapped) {
+        if (std::count(std::begin(own_work), std::end(own_work), a) != 0) continue;
         g_bodies_run = 0;
         bool wrapper = true;
         try {
