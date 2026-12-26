@@ -64,7 +64,7 @@ public:
     // The samples from `play.at`'s sector on, and how many sectors of them follow each other; null: not read
     // yet. They stay until the next call.
     const int16_t* find(const Play& play, uint32_t& sectors) {
-        if (const Block* b = current_; b && b->from <= play.at && play.at - b->from < b->count && same(play)) return within(*b, play.at, sectors);
+        if (const Block* b = current_; b && b->from <= play.at && play.at - b->from < b->count && same(play)) return within(*b, play, sectors);
         bool due = false;
         {
             const std::lock_guard held(mutex_);
@@ -79,7 +79,7 @@ public:
             due = missing() != nullptr;
         }
         if (due) changed_.notify_all();
-        return current_ ? within(*current_, play.at, sectors) : nullptr;
+        return current_ ? within(*current_, play, sectors) : nullptr;
     }
     // A play begins: its first sectors are read before anything else, and what couldn't be read is tried again.
     void begin(const Play& play) {
@@ -115,9 +115,11 @@ private:
         std::vector<int16_t> samples;
     };
 
-    static const int16_t* within(const Block& b, uint32_t at, uint32_t& sectors) {
-        sectors = b.count - (at - b.from);
-        return b.samples.data() + size_t{at - b.from} * kSamplesPerSector;
+    // (A block read for a play of several tracks can go on past this one's end.)
+    static const int16_t* within(const Block& b, const Play& play, uint32_t& sectors) {
+        const uint32_t into = play.at - b.from;
+        sectors = std::min(b.count - into, play.end - play.at);
+        return b.samples.data() + size_t{into} * kSamplesPerSector;
     }
     bool same(const Play& play) const { return play.start == play_.start && play.end == play_.end && play.repeats == play_.repeats; }
 

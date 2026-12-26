@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "cd_audio.hpp"
+#include "cd_stream.hpp"
 #include "qilin/host/audio.hpp"
 #include "sound.hpp"
 #include "system.hpp"
@@ -207,6 +208,21 @@ struct Listener {
         return h;
     }
 };
+
+// Two short tracks played as one, then the first alone: the block over their border ends with the play.
+bool cd_end_test() {
+    struct Short final : dreamcast::CdAudio {
+        std::vector<dreamcast::CdTrack> tracks() const override { return {{2, true, 1000, 1020}, {3, true, 1020, 1100}}; }
+        std::unique_ptr<dreamcast::CdAudioReader> reader() const override { return std::make_unique<Disc::Reader>(); }
+    };
+    static const Short disc;
+    dreamcast::CdStream stream(disc, [](uint32_t, const char*) {});
+    uint32_t sectors = 0;
+    bool passed = expect(stream.wait({1000, 1100, 0, 1016}, sectors) != nullptr && sectors == 16, "a play of two tracks: a block over their border");
+    const int16_t* const alone = stream.wait({1000, 1020, 0, 1016}, sectors);
+    passed &= expect(alone && *alone == disc_left(1016) && sectors == 4, "the first track alone: nothing of the next");
+    return passed;
+}
 
 bool cd_test() {
     namespace sound = dreamcast::sound;
@@ -883,5 +899,6 @@ int main() {
     }
 
     passed &= cd_test();
+    passed &= cd_end_test();
     return passed ? 0 : 1;
 }
