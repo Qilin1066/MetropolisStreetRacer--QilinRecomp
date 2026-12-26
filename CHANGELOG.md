@@ -36,6 +36,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: when restoring saves fails half way (a full phone, a folder in a file's place), all the saves you had are put back. Some were the file's then, and some your own.
 - Windows: a file whose name holds half a character (Windows allows it, other programs rarely make one) no longer ends the program when it lies in a folder the game reads (its data folder, texture packs).
 - A `gamecontrollerdb.txt` saved in Windows' Notepad as "Unicode" is read. No layout was found in it, and one saved as "UTF-8 with BOM" lost its first.
+- Android: building the game uses more of the phone's processor. The app counted 1.2 GB of memory for each compiler, where most of this game's files need a few hundred MB, so many phones compiled only one or two files at a time. Each file now counts by its own size, at most four are compiled at once, and the largest go first.
 
 ## [0.15.1] - 2026-12-25
 

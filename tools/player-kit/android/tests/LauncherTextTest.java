@@ -2,8 +2,8 @@ package io.github.qilin1066.msr;
 
 // The APK launcher's plain-Java parts, without a device (check-java.sh): the track files a disc
 // sheet names (DiscSet.tracks), which file in the chosen folder is a track (DiscSet.named), the
-// free-space check (DiscSet.requireSpace, spaceProblem), a CHD's header (DiscSet.isChd), how
-// many files are compiled at once (DeviceBuild.compileWorkers) and the words of its messages (Report).
+// free-space check (DiscSet.requireSpace, spaceProblem), a CHD's header (DiscSet.isChd)
+// and the words of its messages (Report).
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -54,12 +54,6 @@ public final class LauncherTextTest {
         check(DiscSet.isChd("MComprHD\0\0\0|".getBytes(StandardCharsets.ISO_8859_1)), "chd header");
         check(!DiscSet.isChd("FILE \"a".getBytes(StandardCharsets.ISO_8859_1)), "a cue isn't a chd");
         check(!DiscSet.isChd(new byte[3]), "a short file isn't a chd");
-        check(DeviceBuild.compileWorkers(8 * gb, gb / 2, 8, 40) == 4, "8 cores, 8 GB free: four at once");
-        check(DeviceBuild.compileWorkers(3 * gb, gb / 2, 8, 40) == 1, "little memory: one");
-        check(DeviceBuild.compileWorkers(4 * gb, gb / 2, 8, 40) == 2, "some memory: two");
-        check(DeviceBuild.compileWorkers(16 * gb, gb / 2, 2, 40) == 1, "two cores: one");
-        check(DeviceBuild.compileWorkers(0, 0, 8, 40) == 1, "nothing known: one");
-        check(DeviceBuild.compileWorkers(16 * gb, gb / 2, 8, 2) == 2, "two files: two");
         check(DeviceBuild.killed(137) && !DeviceBuild.killed(1) && !DeviceBuild.killed(0), "a compiler ended by a signal is told from one that failed");
         check(Report.describe(new IOException("The folder has no disc.")).equals("The folder has no disc."), "describe message");
         check(Report.describe(new NullPointerException()).equals("NullPointerException"), "describe no message");

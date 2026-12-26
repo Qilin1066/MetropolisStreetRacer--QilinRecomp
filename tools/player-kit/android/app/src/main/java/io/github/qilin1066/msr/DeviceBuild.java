@@ -22,6 +22,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -472,12 +473,17 @@ final class DeviceBuild {
             order.add(i);
         }
         AtomicInteger done = new AtomicInteger(files - order.size());
-        // As many as the processor's cores and the free memory allow (the desktop launcher's compile_memory_mb a
-        // compile): one at a time left most of a phone's eight cores idle for the longest step of the build.
+        // As many as the processor's cores and the free memory allow, the largest first, each when the memory it needs
+        // is free (CompileRoom): half the cores (the other half for the system and the game's copy) and at most four,
+        // with 512 MB above the system's low-memory line to spare. One at a time left most of a phone's eight cores
+        // idle for the longest step of the build.
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         ActivityManager manager = context.getSystemService(ActivityManager.class);
         if (manager != null) manager.getMemoryInfo(memory);
-        final int jobs = compileWorkers(memory.availMem, memory.threshold, Runtime.getRuntime().availableProcessors(), order.size());
+        final CompileRoom room = new CompileRoom(memory.availMem - memory.threshold - (512L << 20));
+        order.sort(Comparator.comparingLong((Integer i) -> -sources.get(i).toFile().length()));
+        final int jobs = order.isEmpty() ? 1 : room.atOnce(sources.get(order.get(order.size() / 2)).toFile().length(),
+            Math.min(Math.min(4, order.size()), Runtime.getRuntime().availableProcessors() / 2));
         Files.write(log(context).toPath(), ("\nCompiling " + order.size() + " files, " + jobs + " at once; " + done.get()
             + " kept from an earlier build\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         progress.accept("Compiling " + order.size() + " files, " + jobs + " at a time…");
@@ -499,13 +505,17 @@ final class DeviceBuild {
                 objects[i] = object;
                 File own = stage.resolve("chunk-" + i + ".log").toFile();
                 running.add(pool.submit(() -> {
+                    int taken = room.enter(source.toFile().length());
+                    boolean ended = false;
                     try {
                         run(context, stage, "Native compilation of " + source.getFileName(), compile, own);
                     } catch (StageFailed e) {
                         if (!killed(e.code)) throw e;
+                        ended = true;
                         again.add(i);
                         return null;
                     } finally {
+                        room.leave(taken, ended);
                         appendLog(context, own.toPath());
                     }
                     if (cache != null) objects[i] = cache.keep(keys[i], new File(object).toPath()).toString();
@@ -571,17 +581,6 @@ final class DeviceBuild {
             clearTree(work.resolve("job"));
             clearTree(work.resolve("objects"));
         });
-    }
-
-    // How many compiles at once: half the cores (the other half for the system and the game's
-    // copy), at most four, and only as many as fit in the memory free above the system's
-    // low-memory line, 1.2 GB each (game.conf's COMPILE_MEMORY_MB, 1000, and the compiler's own);
-    // at least one.
-    static int compileWorkers(long availableMemory, long lowMemoryLine, int cores, int files) {
-        long perCompile = 1200L << 20;
-        long byMemory = (availableMemory - lowMemoryLine - (512L << 20)) / perCompile;
-        long workers = Math.min(Math.min(byMemory, cores / 2), Math.min(4, files));
-        return (int) Math.max(1, workers);
     }
 
     // The toolchain on this device, end to end, on a few instructions of a program that isn't the
