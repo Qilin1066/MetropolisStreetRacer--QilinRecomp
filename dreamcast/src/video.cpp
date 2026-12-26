@@ -556,12 +556,11 @@ void make_menu() {
 // the device, the renderer and the menu are made again, and it goes on. Textures are decoded again from
 // video memory, the pipelines come from their file, the controllers stay open. Not brought back: the
 // pictures drawn before. The game draws the next one whole; one it drew once and only shows is black
-// until it draws again. Lost a third time in two minutes, or with no device to be had, the program ends
-// with the reason. (Billy Hatcher's.)
+// until it draws again. While no card is there the window waits for one, answers, and can be closed. Lost
+// a third time in two minutes, the program ends with the reason. (Billy Hatcher's.)
 void draw_again(const char* call) {
     using clock = std::chrono::steady_clock;
     constexpr size_t kLosses = 3;
-    constexpr int kDriverSeconds = 30;
     static std::vector<clock::time_point> losses;
     const auto now = clock::now();
     std::erase_if(losses, [now](clock::time_point t) { return now - t > std::chrono::minutes(2); });
@@ -583,8 +582,6 @@ void draw_again(const char* call) {
     const uint32_t sort_room = g_renderer ? g_renderer->sort_room() : 0;
     g_menu.reset();
     g_renderer.reset();
-    g_display->leave_pads();
-    g_display.reset();
     g_last_presented.reset();
     g_screen_shots.revision = 0;
     g_present_pending = false;
@@ -593,12 +590,19 @@ void draw_again(const char* call) {
         rt::fatal("The graphics driver stopped %zu times in two minutes, and the game can't go on drawing. Your saves are kept: start the game "
                   "again. If it happens again, update the graphics driver, or lower the internal resolution in the settings.",
                   losses.size());
-    // (A driver starting again needs a moment; one being updated, some seconds.)
-    std::this_thread::sleep_for(std::chrono::seconds(1));
-    for (int k = 0; k < kDriverSeconds && !qilin::host::Gpu::offered(); ++k) {
-        if (k == 0) rt::log("no graphics card is offered just now: waiting for its driver, for %d seconds", kDriverSeconds);
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+    // The driver may be away for a while (being updated): the window waits for it, and can be closed.
+    bool said = false;
+    const auto waited = g_display->wait_for_card([&said](unsigned none_yet) {
+        if (none_yet && !std::exchange(said, true)) rt::log("no graphics card can be drawn with just now: the game waits until one can");
+        return !qilin::host::quit_requested();
+    });
+    if (waited == qilin::host::Display::CardWait::Closed) {
+        rt::log("closed, or asked to end, while waiting for the graphics driver");
+        quit();
     }
+    if (waited == qilin::host::Display::CardWait::None) rt::fatal("The graphics driver stopped, and no graphics card came back within 90 seconds.");
+    g_display->leave_pads();
+    g_display.reset();
     open_display();
     make_renderer();
     g_renderer->expect_sort_room(sort_room);
