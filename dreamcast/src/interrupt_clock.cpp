@@ -5,22 +5,7 @@
 
 #include "clock.hpp"
 #include "qilin/host/crash_stack.hpp"
-
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
-#include <pthread.h>
-#elif defined(__linux__)
-#include <sys/resource.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-#endif
+#include "qilin/host/thread_priority.hpp"
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
@@ -29,19 +14,6 @@
 namespace dreamcast {
 
 namespace {
-
-// The clock's thread sleeps but for a moment at each deadline, which it must not be late for: at the other threads'
-// priority it waited for its turn on a busy computer, some 5-20 ms, and the vertical blank with it. Where the system
-// refuses (Linux, most often) it stays as it is.
-void raise_priority() {
-#if defined(_WIN32)
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-#elif defined(__APPLE__)
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-#elif defined(__linux__)
-    (void)setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), -8);  // (a thread's own; Android lets an app)
-#endif
-}
 
 // A moment awake. (Not a yield: on a busy computer that can cost the thread a whole turn of another's.)
 void pause_awake() {
@@ -140,7 +112,9 @@ void InterruptClock::sleep(const std::atomic<bool>& pending, uint64_t blank_peri
 void InterruptClock::run() {
     using namespace std::chrono;
     qilin::host::keep_crash_stack();  // (a crash on this thread is reported, a used-up stack too)
-    raise_priority();
+    // It sleeps but for a moment at each deadline, which it must not be late for: at the other threads' priority it waited
+    // for its turn on a busy computer, some 5-20 ms, and the vertical blank with it.
+    (void)qilin::host::raise_this_thread(qilin::host::ThreadRole::clock);
     std::unique_lock held(mutex_);
     while (!stopping_) {
         const uint64_t deadline = std::min(blank_, timer_);

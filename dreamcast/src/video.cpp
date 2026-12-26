@@ -39,6 +39,7 @@
 #include "qilin/host/quit_request.hpp"
 #include "qilin/host/screen_rest.hpp"
 #include "qilin/host/start_mark.hpp"
+#include "qilin/host/thread_priority.hpp"
 #include "qilin/host/writes_under_way.hpp"
 #include "renderer.hpp"
 #include "save_history.hpp"
@@ -954,6 +955,7 @@ static void log_presentation() {
 static void show_blank();
 void vblank() {
     g_blank_count.fetch_add(1, std::memory_order_relaxed);
+    if (const double hz = blank_rate(); hz < 200.0) qilin::host::report_game_work(int64_t(1e9 / hz));  // (not "unlimited")
     if (g_blank_hook) g_blank_hook();
     if (g_gameplay_blank_hook) g_gameplay_blank_hook();
     if (!g_renderer) return;

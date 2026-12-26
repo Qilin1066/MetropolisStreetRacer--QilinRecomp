@@ -23,6 +23,7 @@
 #include "qilin/host/crash_stack.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/short_memory.hpp"
+#include "qilin/host/thread_priority.hpp"
 #include "qilin/host/writes_under_way.hpp"
 #include "pvr.hpp"
 #include "save_history.hpp"
@@ -311,10 +312,12 @@ bool unchecked() { return !g_unchecked_note.empty(); }
 
 void run_above_background() {
 #if defined(_WIN32)
-    const char* e = std::getenv("QILIN_PRIORITY");
-    if (e && std::strcmp(e, "normal") == 0) return;
+    if (!qilin::host::priorities_raised()) return;
     if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
         rt::log(QILIN_APP ": the process's priority stays normal (error %lu)", static_cast<unsigned long>(GetLastError()));
+#else
+    qilin::host::raise_through_desktop();
+    (void)qilin::host::raise_this_thread(qilin::host::ThreadRole::game);
 #endif
 }
 

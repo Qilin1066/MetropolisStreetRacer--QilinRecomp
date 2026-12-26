@@ -57,7 +57,7 @@ function(qilin_dreamcast_tests game title)
     add_executable(dreamcast_clock_test dreamcast/tests/clock_test.cpp dreamcast/src/clock.cpp dreamcast/src/interrupt_clock.cpp
                    dreamcast/src/fine_condition.cpp dreamcast/src/sh4.cpp)
     target_include_directories(dreamcast_clock_test PRIVATE dreamcast/src recomp/runtime host/include)
-    target_link_libraries(dreamcast_clock_test PRIVATE qilin_warnings Threads::Threads)
+    target_link_libraries(dreamcast_clock_test PRIVATE qilin_warnings qilin_file_store Threads::Threads)
     add_test(NAME dreamcast_clock_test COMMAND dreamcast_clock_test)
     set_tests_properties(dreamcast_clock_test PROPERTIES TIMEOUT 60)
     add_test(NAME dreamcast_exact_clock_test COMMAND dreamcast_clock_test exact)
