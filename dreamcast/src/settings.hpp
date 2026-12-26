@@ -58,8 +58,13 @@ inline constexpr unsigned kFrameRateMax = 1000;
 // As the file writes it: "original", "display", "unlimited" or the number.
 std::string frame_rate_text(unsigned frame_rate);
 
+// The controller drawn on the screen for fingers (touch_controls.hpp): by itself on a phone or tablet
+// once it is touched with no controller connected, always, or not at all.
+enum class TouchMode : uint8_t { automatic, always, off };
+
 struct Settings {
     static constexpr unsigned kMenuSizeLeast = 60, kMenuSizeMost = 200;
+    static constexpr unsigned kTouchSizeLeast = 50, kTouchSizeMost = 150, kTouchOpacityLeast = 10;
     // [display]
     std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
     bool fullscreen = false;          // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
@@ -104,6 +109,9 @@ struct Settings {
     bool rumble = true;  // the Jump Pack's rumble on the controller
     unsigned rumble_strength = 100;  // how strong, in percent
     unsigned stick_deadzone = 0;     // a pad's left stick: this much of its travel from the centre reads as the centre, 0-50 percent
+    TouchMode touch = TouchMode::automatic;
+    unsigned touch_size = 100, touch_opacity = 60;  // percent: its size, and how solid it is
+    bool touch_left_handed = false;  // steered on the right
     unsigned volume = 100;           // the sound's, in percent
     bool mute_unfocused = false;     // silent while another window has the keyboard
     std::string sound_device;        // the playback device by name (empty: the system's default), from the next start

@@ -552,6 +552,25 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             if (!number(s.stick_deadzone, 0, 50)) return false;
             return true;
         }
+        if (name == "touch_controls") {
+            if (v == "auto") s.touch = TouchMode::automatic;
+            else if (v == "always") s.touch = TouchMode::always;
+            else if (v == "off") s.touch = TouchMode::off;
+            else return fail("touch_controls is auto, always or off");
+            return true;
+        }
+        if (name == "touch_size") {
+            if (!number(s.touch_size, Settings::kTouchSizeLeast, Settings::kTouchSizeMost)) return false;
+            return true;
+        }
+        if (name == "touch_opacity") {
+            if (!number(s.touch_opacity, Settings::kTouchOpacityLeast, 100)) return false;
+            return true;
+        }
+        if (name == "touch_left_handed") {
+            if (!boolean(s.touch_left_handed)) return false;
+            return true;
+        }
         if (name == "volume") {
             if (!number(s.volume, 0, 100)) return false;
             return true;
@@ -721,6 +740,13 @@ std::string settings_text(const Settings& s) {
         "# A pad's left stick: how much of its travel from the centre reads as the centre, 0 (none: the\n"
         "# game's own handling, as on the console) to 50 percent. For a worn stick that drifts.\n"
         "stick_deadzone = " + std::to_string(s.stick_deadzone) + "\n"
+        "# The controller drawn on the screen for fingers: auto (on a phone or tablet, once it is touched with\n"
+        "# no controller connected), always, or off. Its size, 50 to 150 percent, how solid it is, 10 to 100\n"
+        "# percent, and whether it is steered on the right.\n"
+        "touch_controls = " + (s.touch == TouchMode::always ? "always" : s.touch == TouchMode::off ? "off" : "auto") + "\n"
+        "touch_size = " + std::to_string(s.touch_size) + "\n"
+        "touch_opacity = " + std::to_string(s.touch_opacity) + "\n"
+        "touch_left_handed = " + b(s.touch_left_handed) + "\n"
         "# The sound's volume, 0 to 100, and whether it's silent while another window has the keyboard.\n"
         "volume = " + std::to_string(s.volume) + "\n"
         "mute_unfocused = " + b(s.mute_unfocused) + "\n"

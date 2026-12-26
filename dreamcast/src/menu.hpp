@@ -38,8 +38,14 @@
 #include <vector>
 
 #include "qilin/host/display.hpp"
+#include "menu_touch.hpp"
 #include "save_history.hpp"
 #include "settings.hpp"
+#include "touch_controls.hpp"
+
+struct ImDrawList;
+struct ImFont;
+union SDL_Event;
 
 namespace dreamcast {
 
@@ -79,6 +85,8 @@ public:
     // A controller's buttons (qilin::host::kPad*) as the game may see them: Back
     // and Start held back while they may be the menu's shortcut (menu_shortcut.hpp).
     uint32_t game_pad_buttons(uint32_t controller, uint32_t buttons);
+    // What the fingers on the controls drawn on the screen press (port A's: video.cpp).
+    TouchState touch_state() const { return open_ || opening_ ? TouchState{} : touch_.state(); }
     // The internal resolution the game runs at (a change waits for the next start).
     void set_running_scale(unsigned scale) { running_scale_ = scale; }
     // The game can be drawn at other frame rates (game::frame_rate_choice): the Display page
@@ -110,6 +118,16 @@ private:
     qilin::MenuPreviewInput preview_input_;
     bool handle(const void* sdl_event);
     void toggle();
+    // Fingers: the controller drawn on the screen (touch_controls.hpp), and the menu itself (menu_touch.hpp).
+    bool finger(const SDL_Event& e);
+    bool controller_connected() const;
+    void place_touch();         // the layout for the window as it is now
+    bool update_touch();        // once a picture: whether any of it shows
+    void menu_finger_input();   // the menu's finger to ImGui, before its frame
+    void menu_finger_scroll();  // and what it scrolls, in it
+    void draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const;
+    void touch_settings();
+    bool small_button(const char* label) const;  // a table's; larger where a finger works the menu
     void settings_not_saved();
     void save_soon();             // the settings, on the file writer's thread
     void take_written_files();   // what the writer said since: a failed settings save, where F9's capture went
@@ -144,6 +162,31 @@ private:
     uint64_t hint_until_ = 0;  // SDL ticks (ms)
     std::string banner_;         // said in the hint's place for a while (notify)
     uint64_t banner_until_ = 0;
+    struct TouchPicture {  // what the controls look like: drawn again only as it changes
+        TouchLayout layout;
+        TouchControls::Show show = TouchControls::Show::None;
+        TouchControls::Stick stick;
+        uint32_t pressed = 0;
+        uint16_t pad = 0;
+        float lt = 0, rt = 0;
+        unsigned opacity = 0;
+        bool operator==(const TouchPicture&) const = default;
+    };
+    TouchControls touch_;
+    TouchPicture touch_drawn_;
+    ImFont* touch_font_ = nullptr;  // sharp at any size
+    MenuTouch menu_touch_;
+    MenuTouch::Step menu_step_;
+    unsigned scroll_window_ = 0;    // the ImGui window the finger scrolls (its id; 0: none yet)
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+    const bool touch_device_ = true;
+#else
+    const bool touch_device_ = false;
+#endif
+    bool touch_last_ = false;       // the player's last input was a finger's
+    bool finger_menu_ = false;      // the menu was opened by one: laid out for fingers until it closes
+    bool finger_sized_ = false;     // the style is
+    uint64_t touch_try_until_ = 0;  // the controls shown over the menu while their settings change
     // Setting a control by pressing it.
     int capture_ = -1;          // the Control being set, or -1
     uint64_t capture_until_ = 0;

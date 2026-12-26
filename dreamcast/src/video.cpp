@@ -985,6 +985,15 @@ maple::Controls pad_controls(unsigned port, bool accepts_input) {
     c.y = static_cast<uint8_t>(std::lround(std::clamp(ly, -1.0f, 1.0f) * 127.5f + 127.5f));
     if (on[kCtlStickLeft] != on[kCtlStickRight]) c.x = on[kCtlStickLeft] ? 0 : 255;
     if (on[kCtlStickUp] != on[kCtlStickDown]) c.y = on[kCtlStickUp] ? 0 : 255;
+    if (port == 0 && g_menu) {  // the controls drawn on the screen: the Dreamcast's own, whatever the bindings
+        const TouchState touch = g_menu->touch_state();
+        c.buttons |= touch.buttons;
+        c.lt = std::max(c.lt, byte(touch.lt)), c.rt = std::max(c.rt, byte(touch.rt));
+        if (touch.x != 0 || touch.y != 0) {
+            c.x = static_cast<uint8_t>(std::lround(touch.x * 127.5f + 127.5f));
+            c.y = static_cast<uint8_t>(std::lround(touch.y * 127.5f + 127.5f));
+        }
+    }
     return c;
 }
 

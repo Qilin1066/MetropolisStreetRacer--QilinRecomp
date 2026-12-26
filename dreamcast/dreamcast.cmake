@@ -98,6 +98,12 @@ function(qilin_dreamcast_tests game title)
     target_compile_definitions(dreamcast_settings_test PRIVATE QILIN_APP="${game}" QILIN_APP_TITLE="${title}")
     add_test(NAME dreamcast_settings_test COMMAND dreamcast_settings_test)
 
+    # The controls drawn on the screen, and the menu under a finger.
+    add_executable(dreamcast_touch_test dreamcast/tests/touch_test.cpp)
+    target_include_directories(dreamcast_touch_test PRIVATE dreamcast/src recomp/runtime host/include)
+    target_link_libraries(dreamcast_touch_test PRIVATE qilin_warnings)
+    add_test(NAME dreamcast_touch_test COMMAND dreamcast_touch_test)
+
     # The saves' history (from Punch-Out's).
     add_executable(dreamcast_save_history_test dreamcast/tests/save_history_test.cpp dreamcast/src/save_history.cpp)
     target_include_directories(dreamcast_save_history_test PRIVATE dreamcast/src recomp/runtime)

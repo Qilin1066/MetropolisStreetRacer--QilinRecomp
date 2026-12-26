@@ -68,7 +68,8 @@ bool same(const tc::Settings& a, const tc::Settings& b) {
         a.sharpness != b.sharpness || a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.frame_rate != b.frame_rate ||
         a.window_width != b.window_width || a.window_height != b.window_height || a.window_x != b.window_x || a.window_y != b.window_y ||
         a.window_maximized != b.window_maximized || a.pause_unfocused != b.pause_unfocused || a.pause_asleep != b.pause_asleep || a.menu_size != b.menu_size ||
-        a.pause_on_disconnect != b.pause_on_disconnect)
+        a.pause_on_disconnect != b.pause_on_disconnect || a.touch != b.touch || a.touch_size != b.touch_size ||
+        a.touch_opacity != b.touch_opacity || a.touch_left_handed != b.touch_left_handed)
         return false;
     for (unsigned c = 0; c < tc::kControlCount; ++c)
         if (a.controls[c] != b.controls[c]) return false;
@@ -240,6 +241,15 @@ int main() {
         tc::apply_stick_deadzone(x, y, 20);
         check(x == 0.0f && y == 0.0f, "an infinite stick position cannot propagate to the game");
     }
+    for (const tc::TouchMode mode : {tc::TouchMode::always, tc::TouchMode::off, tc::TouchMode::automatic}) {
+        tc::Settings s = d, back;
+        std::string e;
+        s.touch = mode, s.touch_size = 135, s.touch_opacity = 25, s.touch_left_handed = true;
+        check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "the controls on the screen read back as written");
+    }
+    check(d.touch == tc::TouchMode::automatic, "the controls on the screen come by themselves");
+    check(error_of("[controls]\ntouch_controls = maybe\n") == "line 2: touch_controls is auto, always or off", "an unknown choice of them");
+    check(!error_of("[controls]\ntouch_size = 40\n").empty() && !error_of("[controls]\ntouch_opacity = 0\n").empty(), "a size and a strength out of range");
     check(error_of("[controls]\nstick_deadzone = 51\n").rfind("line 2: stick_deadzone is a whole number from 0 to 50", 0) == 0, "a dead zone out of range");
     check(error_of("[display]\ninternal_scale = 9\n").rfind("line 2: internal_scale is a whole number from 1 to 8", 0) == 0, "a scale out of range");
     {
