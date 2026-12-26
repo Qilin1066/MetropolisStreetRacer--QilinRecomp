@@ -277,6 +277,10 @@ The game's side of `game.hpp` is `msr/src/game.cpp`. The interrupts go to the ha
 
 Built in CI without the game: `dreamcast_hw` (the devices, the renderer and the program's frame), `dreamcast_menu_msr` (settings, menu, saves' history), `qilin_host_msr`, `shinobi_hw`, `msr_port`, and their tests. The renderer, the Vulkan layer and the pads are tested under Xvfb with Mesa's software Vulkan.
 
+## A lost graphics device
+
+A lost graphics device (`VK_ERROR_DEVICE_LOST`: the driver stopped or reset the GPU) doesn't end the game (`draw_again`, `dreamcast/src/video.cpp`, from Billy Hatcher's). `check` throws `qilin::host::DeviceLost` on a thread that asked for it (`throw_lost`; `drawn` does, around all that draws, on the window's thread); any call that fails asks a fence whether the device is gone, as most have no way to say so. The game's time and sound stop, the saves are written, the window, the device, the renderer and the menu are made again (a driver that offers no device yet is waited for, up to 30 seconds), and the scene under way is drawn anew from the console's memory. The controllers stay open, with their ids and ports (`Display::leave_pads`). Not brought back: pictures drawn before. One the game draws once and only shows is black until it draws again. The third loss within two minutes ends the game with the reason; so does one while everything is being made again. `QILIN_LOSE_DEVICE=<picture>[,<picture>...]` pretends one at those pictures; `dreamcast_render_test` loses it at every checked call of a picture in turn.
+
 ## Developing without the disc image
 
 The disc image is too large for some test machines' upload limit (400 MB per file). The extracted disc on the author's PC holds 778 files, 795 MB in all, none over 125 MB. They can be staged, and a drive that serves a folder through an ISO 9660 image built in memory would stand in for the image. The player's build reads the image itself.

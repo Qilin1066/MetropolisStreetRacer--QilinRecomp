@@ -568,6 +568,7 @@ struct Renderer::Impl {
     bool per_pixel_sort = true;  // set_per_pixel_sort: off, the triangle sort even where the device can do better
     Buffer heads{}, nodes{}, node_count{};
     uint32_t node_capacity = 0;
+    uint32_t expected_nodes = 0;  // (Renderer::expect_sort_room)
     VkDeviceSize sort_buffer_limit = 0;
     uint32_t last_sort_pixels = 0, overflow_pixels = 0;
     uint64_t retry_sort_at = 0;
@@ -962,7 +963,7 @@ struct Renderer::Impl {
         }
         if (pixels == overflow_pixels && frame < retry_sort_at) return false;
         const uint64_t demand = wanted > node_capacity ? wanted + wanted / 4u : node_capacity;
-        const auto capacity = static_cast<uint32_t>(std::min<uint64_t>(std::max(demand, initial), limit));
+        const auto capacity = static_cast<uint32_t>(std::min<uint64_t>(std::max({demand, initial, uint64_t{expected_nodes}}), limit));
         if (heads.size < head_bytes) {
             ++remade;
             heads.destroy(gpu);
@@ -1212,6 +1213,7 @@ struct Renderer::Impl {
     }
     // Written whole or not at all: to a file beside it, then put in its place.
     void save_pipelines() {
+        if (qilin::host::device_lost()) return;  // (the file has those up to its last save)
         const std::lock_guard g(file_mutex);
         {
             const std::lock_guard lock(save_mutex);
@@ -2748,7 +2750,9 @@ struct Renderer::Impl {
             saver.join();
         }
         save_pipelines();
-        wait();
+        // The display's work too, which may have come after our last. A lost device answers at once, and
+        // a fence whose picture it never took would never be signalled.
+        vkDeviceWaitIdle(gpu.device);
         for (auto& [k, t] : textures) t.image.destroy(gpu);
         for (Texture& t : retired) t.image.destroy(gpu);
         white.image.destroy(gpu);
@@ -2777,8 +2781,6 @@ struct Renderer::Impl {
         readback_buffer.destroy(gpu);
         vkDestroyDescriptorPool(gpu.device, volume_pool, nullptr);
         vkDestroyDescriptorSetLayout(gpu.device, volume_layout, nullptr);
-        // The display may have submitted work after our last render.
-        check(vkQueueWaitIdle(gpu.queue), "vkQueueWaitIdle before destroying framebuffers");
         for (auto& [k, t] : targets) t.colour.destroy(gpu);
         retired_target.destroy(gpu);
         submitted_target.destroy(gpu);
@@ -2830,6 +2832,8 @@ void Renderer::wait_texture_packs() {
 unsigned Renderer::msaa() const { return impl_->samples; }
 size_t Renderer::keep_pipelines(const std::filesystem::path& file) { return impl_->keep_pipelines(file); }
 void Renderer::save_pipelines() { impl_->save_pipelines(); }
+uint32_t Renderer::sort_room() const { return impl_->node_capacity; }
+void Renderer::expect_sort_room(uint32_t room) { impl_->expected_nodes = room; }
 void Renderer::set_per_pixel_sort(bool on) { impl_->per_pixel_sort = on; }
 std::vector<uint8_t> Renderer::read_back() { return impl_->read_back(); }
 std::vector<uint8_t> Renderer::read_back(const Picture& picture) { return impl_->read_back(picture); }

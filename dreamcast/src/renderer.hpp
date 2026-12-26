@@ -108,7 +108,7 @@ class Renderer {
 public:
     // `scale`: host pixels per game pixel, each way (the internal resolution).
     Renderer(qilin::host::Gpu& gpu, uint32_t scale);
-    ~Renderer();
+    ~Renderer();  // (good on a lost device too: qilin::host::DeviceLost, which what draws may throw on a thread that asked for it)
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
@@ -132,6 +132,10 @@ public:
     // (by their mean depth): off, triangle by triangle everywhere (tests: the
     // fallback's path, on any device).
     void set_per_pixel_sort(bool on);
+    // The room its per-pixel lists have grown to, for a renderer made in this one's place: with less, its
+    // first scenes would lack pieces where many translucent things overlap, until its own have grown.
+    uint32_t sort_room() const;
+    void expect_sort_room(uint32_t room);
     unsigned msaa() const;  // what it is now, after the device's limit
 
     // Texture packs, an enhancement. Each texture is known by a hash of what

@@ -15,7 +15,9 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -53,6 +55,9 @@ namespace {
 
 std::unique_ptr<qilin::host::Display> g_display;
 std::unique_ptr<renderer::Renderer> g_renderer;
+uint64_t g_renderers = 0;  // made so far: one after another only when the graphics device was lost
+qilin::host::Display::Options g_options;  // the display's, for one in its place
+const char* g_lost_while_held = nullptr;  // the device lost while the mouse held the window (draw_again waits for the poll's end)
 Settings g_settings;
 bool g_draw_distance_offered = false;
 std::filesystem::path g_data;
@@ -103,6 +108,28 @@ std::atomic<float> g_screen_widening{1.0f};
 
 [[noreturn]] void quit();
 bool may_quit();
+void draw_again(const char* call);
+
+// What draws: a graphics device lost in it (qilin::host::DeviceLost) is made again (draw_again), with the
+// game where it was, and the answer is false: what `draw` was at is to be done again, or left out. On the
+// window's thread only, where the next window can be made; elsewhere a lost device ends the program.
+template <class Draw>
+bool drawn(Draw draw) {
+    if (std::this_thread::get_id() != g_thread) {
+        draw();
+        return true;
+    }
+    const char* lost = nullptr;
+    const bool before = qilin::host::throw_lost(true);
+    try {
+        draw();
+    } catch (const qilin::host::DeviceLost& device) {
+        lost = device.call;
+    }
+    qilin::host::throw_lost(before);
+    if (lost) draw_again(lost);
+    return !lost;
+}
 
 // The window's events; false: the window was closed, or the system asked the program to end
 // (Ctrl+C, a closed console, the session ending), which ended it on the spot before, with a save
@@ -110,7 +137,9 @@ bool may_quit();
 // A window the player closes stays once while a save isn't on the disk (may_quit).
 bool poll_window() {
     if (qilin::host::quit_requested()) return false;
-    return g_display->poll() || (!may_quit() && g_display->stay_open());
+    const bool open = g_display->poll();
+    if (g_lost_while_held) draw_again(std::exchange(g_lost_while_held, nullptr));
+    return open || (!may_quit() && g_display->stay_open());
 }
 
 bool g_told_unsaved = false;  // the player has been asked to wait with quitting (may_quit)
@@ -279,7 +308,7 @@ void park_unfocused() {
     while (away()) {
         if (!poll_window()) quit();
         qilin::host::rest_screen(true);
-        g_display->present_again();
+        (void)drawn([] { g_display->present_again(); });
         SDL_Delay(30);
     }
     qilin::host::rest_screen(false);
@@ -452,14 +481,159 @@ bool report_incomplete_captures(const frame_tools::Captures& captures, const cha
 // Called each vblank (the menu may have changed them): only a change, or a
 // renderer it hasn't told yet, makes the paths.
 void set_texture_packs() {
-    static const void* told = nullptr;
+    static uint64_t told = 0;
     static unsigned last = 0;
     const unsigned now = (g_settings.texture_packs ? 1u : 0u) | (g_settings.dump_textures ? 2u : 0u);
-    if (told == g_renderer.get() && last == now) return;
-    told = g_renderer.get(), last = now;
+    if (told == g_renderers && last == now) return;
+    told = g_renderers, last = now;
     const std::filesystem::path folder = g_data / "textures";
     g_renderer->set_texture_packs(g_settings.texture_packs ? folder / "load" : std::filesystem::path{},
                                   g_settings.dump_textures ? folder / "dump" : std::filesystem::path{});
+}
+
+// The window's place and size and the picture, as the settings have them.
+void options_from_settings() {
+    qilin::host::Display::Options& o = g_options;
+    if (!o.headless) {
+        o.width = 1280, o.height = 960;
+        if (g_settings.window_width && g_settings.window_height) o.width = g_settings.window_width, o.height = g_settings.window_height;
+        o.x = g_settings.window_x, o.y = g_settings.window_y, o.maximized = g_settings.window_maximized;
+    }
+    o.fullscreen = g_settings.fullscreen;
+    o.monitor = g_settings.monitor;
+    o.picture = picture_of(g_settings);
+}
+
+void open_display() {
+    g_display = std::make_unique<qilin::host::Display>(g_options);
+    g_display->set_stick_deadzone(g_settings.stick_deadzone);
+    g_display->set_background_step(keep_before_leaving);
+}
+
+void make_renderer() {
+    g_renderer = std::make_unique<renderer::Renderer>(g_display->gpu(), g_scale);
+    ++g_renderers;
+    g_renderer->set_anisotropy(g_settings.anisotropy);
+    g_renderer->set_msaa(g_settings.msaa);
+    if (const size_t kept = g_renderer->keep_pipelines(g_data / "pipelines.bin"))
+        rt::log("renderer: %zu KB of pipelines from earlier runs", kept / 1024);
+    set_texture_packs();
+}
+
+void make_menu() {
+    // Run from inside SDL's event pump, which no exception may cross.
+    g_display->set_live_resize([] {
+        if (g_lost_while_held) return;
+        const bool before = qilin::host::throw_lost(true);
+        try {
+            g_display->present_again();
+        } catch (const qilin::host::DeviceLost& lost) {
+            g_lost_while_held = lost.call;
+        }
+        qilin::host::throw_lost(before);
+    });
+    g_menu = std::make_unique<Menu>(*g_display, g_settings, g_data);
+    g_menu->offer_frame_rates(game::frame_rate_choice());
+    if (g_draw_distance_offered) g_menu->offer_draw_distance();
+#if defined(QILIN_ASPECT_NOTE)  // (CMake: a game that widens its world, game::widen_to)
+    g_menu->offer_aspect(QILIN_ASPECT_NOTE);
+#endif
+    g_menu->set_running_scale(g_scale);
+    g_menu->set_frame_source([](std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
+        if (!g_renderer || !g_last_presented) return false;
+        const auto picture = g_renderer->picture(*g_last_presented);
+        if (!picture.image) return false;
+        rgba = g_renderer->read_back(*g_last_presented);
+        width = picture.width;
+        height = picture.height;
+        return !rgba.empty() && rgba.size() == size_t{width} * height * 4;
+    });
+}
+
+// The graphics device is lost: the driver stopped or reset the GPU (a driver's fault or update, a card
+// overheating, the computer woken from sleep). The game waits where it is, its time stopped; the window,
+// the device, the renderer and the menu are made again, and it goes on. Textures are decoded again from
+// video memory, the pipelines come from their file, the controllers stay open. Not brought back: the
+// pictures drawn before. The game draws the next one whole; one it drew once and only shows is black
+// until it draws again. Lost a third time in two minutes, or with no device to be had, the program ends
+// with the reason. (Billy Hatcher's.)
+void draw_again(const char* call) {
+    using clock = std::chrono::steady_clock;
+    constexpr size_t kLosses = 3;
+    constexpr int kDriverSeconds = 30;
+    static std::vector<clock::time_point> losses;
+    const auto now = clock::now();
+    std::erase_if(losses, [now](clock::time_point t) { return now - t > std::chrono::minutes(2); });
+    losses.push_back(now);
+    rt::log("%s: VK_ERROR_DEVICE_LOST: the graphics driver stopped or reset the GPU (%zu in the last two minutes)", call, losses.size());
+    const bool stopped_already = guest_clock_paused();  // (in the menu, or parked: whoever stopped it starts it again)
+    if (!stopped_already) {
+        pause_guest_time(true);
+        sound::set_paused(true);
+    }
+    if (!finish_saves()) rt::log("saves: not all are written yet");
+    const bool menu_open = g_menu && g_menu->wants_pause();
+    if (menu_open) g_menu->close();  // (its settings are saved)
+    g_settings.fullscreen = g_display->fullscreen();
+    keep_window_place();
+    options_from_settings();
+    if (g_options.headless) g_options.width = g_target_width, g_options.height = g_target_height;
+    miss_screen_shots("the graphics device was lost before presentation");
+    const uint32_t sort_room = g_renderer ? g_renderer->sort_room() : 0;
+    g_menu.reset();
+    g_renderer.reset();
+    g_display->leave_pads();
+    g_display.reset();
+    g_last_presented.reset();
+    g_screen_shots.revision = 0;
+    g_present_pending = false;
+    g_lost_while_held = nullptr;
+    if (losses.size() >= kLosses)
+        rt::fatal("The graphics driver stopped %zu times in two minutes, and the game can't go on drawing. Your saves are kept: start the game "
+                  "again. If it happens again, update the graphics driver, or lower the internal resolution in the settings.",
+                  losses.size());
+    // (A driver starting again needs a moment; one being updated, some seconds.)
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    for (int k = 0; k < kDriverSeconds && !qilin::host::Gpu::offered(); ++k) {
+        if (k == 0) rt::log("no graphics card is offered just now: waiting for its driver, for %d seconds", kDriverSeconds);
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    open_display();
+    make_renderer();
+    g_renderer->expect_sort_room(sort_room);
+    constexpr const char* kSaid = "The graphics driver stopped and was started again. The game goes on where it was.";
+    if (!g_options.headless) {
+        make_menu();
+        if (menu_open) g_menu->open_for(kSaid);
+        else g_menu->notify(kSaid);
+    }
+    measure_screen();
+    if (!stopped_already) {
+        sound::set_paused(false);
+        pause_guest_time(false);
+    }
+    rt::log("drawing again with %s, %.1f s later", g_display->device_name().c_str(), std::chrono::duration<double>(clock::now() - now).count());
+}
+
+// QILIN_LOSE_DEVICE=<picture>[,<picture>...] (tests): with that many pictures shown, the driver's answer
+// to the next work is taken for a lost device.
+void lose_device_if_asked() {
+    static std::vector<uint64_t> at = [] {
+        std::vector<uint64_t> pictures;
+        const char* value = std::getenv("QILIN_LOSE_DEVICE");
+        for (std::string_view all = value ? value : ""; !all.empty();) {
+            const size_t comma = all.find(',');
+            uint64_t picture = 0;
+            if (!frame_tools::number(all.substr(0, comma), picture) || (!pictures.empty() && picture <= pictures.back()))
+                rt::fatal("QILIN_LOSE_DEVICE: ordered picture numbers, <picture>[,<picture>...]");
+            pictures.push_back(picture);
+            all = comma == all.npos ? std::string_view{} : all.substr(comma + 1);
+        }
+        return pictures;
+    }();
+    if (at.empty() || g_pictures < at.front()) return;
+    at.erase(at.begin());
+    qilin::host::lose_device_for_test(0);
 }
 
 }  // namespace
@@ -505,13 +679,11 @@ void start() {
         g_settings.stereo = stereo;
         save_settings_soon(g_data, g_settings, [] { rt::log("settings: couldn't save the sound mode"); });
     });
-    qilin::host::Display::Options o;
-    o.width = 1280, o.height = 960;
-    if (g_settings.window_width && g_settings.window_height) o.width = g_settings.window_width, o.height = g_settings.window_height;
-    o.x = g_settings.window_x, o.y = g_settings.window_y, o.maximized = g_settings.window_maximized;
+    qilin::host::Display::Options& o = g_options;
     o.controller_db_folder = qilin::utf8_path(g_data);
     const char* headless = std::getenv("QILIN_HEADLESS");
     o.headless = headless && *headless && *headless != '0';
+    options_from_settings();
     if (o.headless) o.width = 1280, o.height = 960;
     // QILIN_SCREEN=<width>x<height>: the headless target's size (the screen's
     // shape, which the picture is widened for), 1280x960 if not given.
@@ -521,19 +693,14 @@ void start() {
         o.width = size->width;
         o.height = size->height;
     }
-    o.fullscreen = g_settings.fullscreen;
-    o.monitor = g_settings.monitor;
-    o.picture = picture_of(g_settings);
     o.wait_for_right_stick_release = false;
     qilin::host::Gpu::prefer(g_settings.gpu);
     qilin::host::take_quit_requests(!o.headless);
     if (!o.headless)
         if (const std::string why = qilin::host::begin_start(g_data); !why.empty())
             rt::log("other programs' Vulkan overlays are left out of the game: %s", why.c_str());
-    g_display = std::make_unique<qilin::host::Display>(o);
+    open_display();
     qilin::host::watch_session_end();  // (after SDL has set the program's DPI awareness)
-    g_display->set_stick_deadzone(g_settings.stick_deadzone);
-    g_display->set_background_step(keep_before_leaving);
     g_target_width = o.width, g_target_height = o.height;
     const char* screen_too = std::getenv("QILIN_SHOT_SCREEN");
     g_shot_screen = o.headless && !g_shots.folder.empty() && screen_too && *screen_too && *screen_too != '0';
@@ -551,36 +718,15 @@ void start() {
         if (!scale) rt::fatal("QILIN_SCALE must be 1 to 8");
         g_scale = *scale;
     }
-    g_renderer = std::make_unique<renderer::Renderer>(g_display->gpu(), g_scale);
-    g_renderer->set_anisotropy(g_settings.anisotropy);
-    g_renderer->set_msaa(g_settings.msaa);
-    if (const size_t kept = g_renderer->keep_pipelines(g_data / "pipelines.bin"))
-        rt::log("renderer: %zu KB of pipelines from earlier runs", kept / 1024);
-    set_texture_packs();
+    make_renderer();
     if (!o.headless) {
-        g_display->set_live_resize([] { g_display->present_again(); });
-        g_menu = std::make_unique<Menu>(*g_display, g_settings, g_data);
+        make_menu();
         if (!restore_problem.empty()) g_menu->set_restore_note(restore_problem);
         if (!restore_problem.empty() || !settings_problems.empty()) {  // (said on screen: few players read the game's messages)
             std::string text = restore_problem;
             for (const std::string& line : settings_problems) text += (text.empty() ? "" : "\n") + line;
             g_menu->notify(text);
         }
-        g_menu->offer_frame_rates(game::frame_rate_choice());
-        if (g_draw_distance_offered) g_menu->offer_draw_distance();
-#if defined(QILIN_ASPECT_NOTE)  // (CMake: a game that widens its world, game::widen_to)
-        g_menu->offer_aspect(QILIN_ASPECT_NOTE);
-#endif
-        g_menu->set_running_scale(g_scale);
-        g_menu->set_frame_source([](std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
-            if (!g_renderer || !g_last_presented) return false;
-            const auto picture = g_renderer->picture(*g_last_presented);
-            if (!picture.image) return false;
-            rgba = g_renderer->read_back(*g_last_presented);
-            width = picture.width;
-            height = picture.height;
-            return !rgba.empty() && rgba.size() == size_t{width} * height * 4;
-        });
     }
     scripted_resize();  // the initial extent can be scheduled at picture zero
     measure_screen();
@@ -625,7 +771,6 @@ static void for_submitted_strip(const ta::Scene& scene, Visitor visit) {
 
 void render() {
     if (!g_renderer) return;
-    g_renderer->set_scale(g_settings.enhanced_display ? 1 : g_scale);
     renderer::Source src;
     src.scene = &ta::scene(pvr_register(kParamBase) & 0x00FFFFFCu);  // the buffer this render's lists are in
     src.frame_buffer = pvr_register(kFbWSof1) & 0x00FFFFFCu;
@@ -704,7 +849,12 @@ void render() {
                          int(s.list), s.pcw, s.isp, s.tsp[0], s.tcw[0], s.count, x0, x1, y0, y1, z0, z1);
         });
     }
-    g_renderer->draw(src);
+    lose_device_if_asked();
+    // (A device lost in it: the scene is still in the game's memory, and is drawn whole on the next one.)
+    while (!drawn([&] {
+        g_renderer->set_scale(g_settings.enhanced_display ? 1 : g_scale);
+        g_renderer->draw(src);
+    })) {}
     if (const std::string lowered = g_renderer->take_refusal(); !lowered.empty()) {
         rt::log("renderer: %s", lowered.c_str());
         if (g_menu) g_menu->notify(lowered);
@@ -729,12 +879,12 @@ static void keep_fullscreen() {
 void run_menu() {
     if (!g_menu || std::this_thread::get_id() != g_thread) return;
     tell_save_news();
-    g_menu->tick();
+    (void)drawn([] { g_menu->tick(); });
     if (!g_menu->wants_pause()) return;
     g_display->wait_for_gameplay_release();
     pause_guest_time(true);
-    g_menu->set_parked(true);
     while (g_menu->wants_pause()) {
+        g_menu->set_parked(true);  // (each time: a lost device makes another menu)
         if (!poll_window()) {
             // The window closed with the menu open: what was changed in it is saved, as closing
             // the menu saves it (lost before, back as it was at the next start).
@@ -744,19 +894,21 @@ void run_menu() {
         qilin::host::rest_screen(true);  // (the game and its sound wait: the screen may go off)
         keep_fullscreen();
         park_in_background(true);
-        g_menu->tick();
+        if (!drawn([] { g_menu->tick(); })) continue;
         tell_save_news();
         if (g_menu->quit_requested() && may_quit()) {
             rt::log("quit from the settings menu");
             quit();
         }
         if (!g_menu->wants_pause()) break;
-        const auto picture = g_renderer->picture(g_last_presented.value_or(g_last_drawn));
-        if (picture.image)
-            g_display->present_image(picture.image, picture.view, picture.width, picture.height,
-                                     4.0f / 3.0f * picture.widen, picture.height / picture.scale, false, picture.revision);
-        else
-            g_display->present_again();
+        (void)drawn([] {
+            const auto picture = g_renderer->picture(g_last_presented.value_or(g_last_drawn));
+            if (picture.image)
+                g_display->present_image(picture.image, picture.view, picture.width, picture.height,
+                                         4.0f / 3.0f * picture.widen, picture.height / picture.scale, false, picture.revision);
+            else
+                g_display->present_again();
+        });
         if (!g_settings.vsync) SDL_Delay(8);  // without vsync the menu needn't spin
     }
     qilin::host::rest_screen(false);
@@ -799,6 +951,7 @@ static void log_presentation() {
                 stats.presents, stats.wait_ms, stats.gpu_timeouts, stats.present_timeouts, stats.acquire_timeouts);
 }
 
+static void show_blank();
 void vblank() {
     g_blank_count.fetch_add(1, std::memory_order_relaxed);
     if (g_blank_hook) g_blank_hook();
@@ -806,6 +959,10 @@ void vblank() {
     if (!g_renderer) return;
     if (std::this_thread::get_id() == g_thread) pause_for_player();
     run_menu();
+    (void)drawn(show_blank);  // (a device lost in it: the next picture is shown)
+}
+
+static void show_blank() {
     measure_screen();
     // The settings the menu may have changed: each is nothing to do while unchanged.
     g_renderer->set_anisotropy(g_settings.anisotropy);
@@ -876,7 +1033,7 @@ void vblank() {
 
 void show(uint32_t width, uint32_t height, const uint8_t* rgba) {
     if (!g_display) return;
-    g_display->present(width, height, rgba, 4.0f / 3.0f, height);
+    while (!drawn([&] { g_display->present(width, height, rgba, 4.0f / 3.0f, height); })) {}
     g_drawn_count.fetch_add(1, std::memory_order_relaxed);
     qilin::host::start_done();
 }

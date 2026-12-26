@@ -2071,14 +2071,15 @@ int renderer() {
         add_quad(smoke, ta::kTranslucent, 0, 6u << 29 | no_write, alpha_blend, 0, 40, 64, 48, 0.5f, {0, 1, 0, 0.5f});
         dreamcast::renderer::Source source = src;
         source.scene = &smoke;
-        const auto both = [&](bool presort) {
+        const auto both_by = [&](dreamcast::renderer::Renderer& by, bool presort) {
             source.presort = presort;
             source.clip_y0 = 0, source.clip_y1 = 39;
-            parts.draw(source);
+            by.draw(source);
             source.clip_y0 = 40, source.clip_y1 = 47;
-            parts.draw(source);
-            return parts.read_back();
+            by.draw(source);
+            return by.read_back();
         };
+        const auto both = [&](bool presort) { return both_by(parts, presort); };
         const auto reference = both(true);
         for (int k = 0; k < 3; ++k) both(false);
         const auto sorted = both(false);
@@ -2086,6 +2087,10 @@ int renderer() {
         for (size_t k = 0; k < sorted.size(); ++k) worst = std::max(worst, std::abs(int(sorted[k]) - int(reference[k])));
         if (worst > 12) std::printf("render_test: a picture in two parts differs by %d\n", worst);
         expect(sorted.size() == reference.size() && worst <= 12, "auto-sort: the lists grow for a picture drawn in parts of different sizes");
+        // A renderer made after a lost device: whole from its first picture with the room of the one before.
+        dreamcast::renderer::Renderer next(display.gpu(), 1);
+        next.expect_sort_room(parts.sort_room());
+        expect(both_by(next, false) == sorted, "auto-sort: a renderer in another's place has its lists' room from the first picture");
     }
 
     // More fragments a pixel than the lists hold (one a pixel at first):
@@ -2347,6 +2352,47 @@ int renderer() {
             expect(third.read_back() == px, "pipelines: drawn as before without the cache");
         }
         fs::remove_all(root, ec);
+    }
+
+    // The graphics device lost: at each of a renderer's checked calls in turn, from its first picture (its
+    // pipelines, its uploads, the picture half recorded, the submission) to the picture read back. Each time
+    // the renderer goes without waiting for what never ran, and one made after it draws the same.
+    {
+        using dreamcast::renderer::Renderer;
+        const auto lost_at = [&](int after) {
+            Renderer going(display.gpu(), 1);
+            const bool before = qilin::host::throw_lost(true);
+            bool lost = false;
+            qilin::host::lose_device_for_test(after);
+            try {
+                going.draw(src);
+                (void)going.read_back();
+            } catch (const qilin::host::DeviceLost&) {
+                lost = true;
+            }
+            qilin::host::lose_device_for_test(-1);
+            qilin::host::throw_lost(before);
+            return lost;
+        };
+        int calls = 0;
+        bool same = true;
+        while (calls < 500 && lost_at(calls)) {
+            if (calls++ % 8 == 0) {
+                Renderer next(display.gpu(), 1);
+                next.draw(src);
+                same &= next.read_back() == px;
+            }
+        }
+        expect(calls >= 10 && calls < 500, "lost device: met at every call of a picture");
+        expect(same, "lost device: the renderer after it draws the same picture");
+        expect(qilin::host::device_lost(), "lost device: known until another device is made");
+        qilin::host::Display another(o);
+        expect(!qilin::host::device_lost(), "lost device: over with the next device");
+        Renderer next(another.gpu(), 1);
+        const auto picture = next.draw(src);
+        expect(next.read_back() == px, "lost device: the same picture on the next device");
+        expect(another.present_image(picture.image, picture.view, picture.width, picture.height, 4.0f / 3.0f, 48, true, picture.revision),
+               "lost device: and it is shown");
     }
     return 0;
 }
