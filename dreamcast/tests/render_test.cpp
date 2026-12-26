@@ -85,6 +85,7 @@ void bus_write(uint32_t a, uint32_t v, unsigned n) {
     }
     std::memcpy(ram_view(a, n), &v, n);
 }
+void bus_store32(uint32_t a, uint32_t v) { bus_write(a, v, 4); }
 void bus_write_block(uint32_t, const uint8_t*, unsigned) { std::abort(); }
 }
 namespace dreamcast {

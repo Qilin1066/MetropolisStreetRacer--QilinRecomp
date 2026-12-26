@@ -41,6 +41,7 @@ bool expect(bool condition, const char* what) {
 namespace qilin::rt {
 uint32_t bus_read(uint32_t, unsigned) { std::abort(); }
 void bus_write(uint32_t, uint32_t, unsigned) { std::abort(); }
+void bus_store32(uint32_t, uint32_t) { std::abort(); }
 void log(const char* format, ...) {
     va_list args;
     va_start(args, format);

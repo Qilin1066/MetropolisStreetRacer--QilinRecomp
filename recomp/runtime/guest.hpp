@@ -224,6 +224,7 @@ inline void check_store(uint32_t, uint32_t) {}
 // anything else goes to the bus (bus.cpp): the devices the runtime maps.
 uint32_t bus_read(uint32_t a, unsigned n);
 void bus_write(uint32_t a, uint32_t v, unsigned n);
+void bus_store32(uint32_t a, uint32_t v);
 void bus_flush_store_queue(uint32_t a, uint32_t pc);
 #define QILIN_HW_LOAD(a, n) \
     if (!::qilin::rt::in_ram(a)) [[unlikely]] return ::qilin::rt::bus_read(a, n)
@@ -322,13 +323,7 @@ inline void st16(uint8_t* mem, uint32_t a, uint32_t v) {
 }
 inline void st32(uint8_t* mem, uint32_t a, uint32_t v) {
 #ifndef QILIN_CHECKED_MEMORY
-    // A store queue's word, here and not through the bus: eight of them make each 32 bytes of what
-    // the game draws.
-    if (!in_ram(a)) [[unlikely]] {
-        if ((a & 0xFC000003u) != 0xE0000000u) return bus_write(a, v, 4);
-        std::memcpy(g_store_queues + (a & 0x3Cu), &v, 4);
-        return;
-    }
+    if (!in_ram(a)) [[unlikely]] return bus_store32(a, v);
 #else
     QILIN_HW_STORE(a, 4, v);
 #endif
