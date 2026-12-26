@@ -208,6 +208,7 @@ endif()
 include(host/host.cmake)
 include(dreamcast/dreamcast.cmake)
 include(tools/shared/shared.cmake)  # the shared files' check, a test
+set(QILIN_MENU_PAGES ${CMAKE_CURRENT_SOURCE_DIR}/msr/src/retro_achievements.cpp)  # (the menu's page only this game has)
 qilin_dreamcast_tests(msr "Metropolis Street Racer")
 
 # During the bring-up: each access notes its instruction, so a stop names it

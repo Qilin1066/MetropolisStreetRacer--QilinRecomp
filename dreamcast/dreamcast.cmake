@@ -11,7 +11,8 @@
 #   qilin_dreamcast_tests(<game> <title>)
 #                                    the layer's tests, the graphical ones with qilin_host_<game>.
 # What the game's library defines for these sources: QILIN_VERSION, and
-# QILIN_ASPECT_NOTE (the menu's line under the aspect ratio: what the game draws wider).
+# QILIN_ASPECT_NOTE (the menu's line under the aspect ratio: what the game draws wider), QILIN_MENU_PAGES
+# (sources of menu pages only this game has, whose texts the menu's text test reads too).
 
 find_package(Threads REQUIRED)
 
@@ -24,7 +25,7 @@ set(QILIN_DREAMCAST_SOURCES
 # Vulkan structures are written {sType} with the rest zeroed: that's the idiom, not a mistake.
 if(NOT MSVC)
     set_source_files_properties(dreamcast/src/renderer.cpp dreamcast/src/menu.cpp dreamcast/src/video.cpp dreamcast/tests/render_test.cpp
-                                PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
+                                dreamcast/tests/menu_layout_test.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
 endif()
 
 function(qilin_dreamcast_menu game version)
@@ -102,8 +103,21 @@ function(qilin_dreamcast_tests game title)
     add_executable(dreamcast_menu_text_test dreamcast/tests/menu_text_test.cpp)
     target_include_directories(dreamcast_menu_text_test PRIVATE dreamcast/src)
     target_link_libraries(dreamcast_menu_text_test PRIVATE qilin_imgui qilin_warnings)
-    add_test(NAME dreamcast_menu_text_test COMMAND dreamcast_menu_text_test ${CMAKE_CURRENT_SOURCE_DIR}/dreamcast/src)
+    add_test(NAME dreamcast_menu_text_test COMMAND dreamcast_menu_text_test ${CMAKE_CURRENT_SOURCE_DIR}/dreamcast/src ${QILIN_MENU_PAGES})
     set_tests_properties(dreamcast_menu_text_test PROPERTIES TIMEOUT 60)
+
+    # Its pages drawn in each language, as on a computer and as on a phone: no row wider than the window.
+    if(NOT QILIN_IOS AND NOT ANDROID)
+        foreach(kind "" _phone)
+            set(test dreamcast_menu_layout${kind}_test)
+            add_executable(${test} dreamcast/tests/menu_layout_test.cpp)
+            target_link_libraries(${test} PRIVATE dreamcast_menu_${game} SDL3::SDL3-static qilin_warnings qilin_file_store)
+            target_compile_definitions(${test} PRIVATE QILIN_VERSION="0.0.0")
+            add_test(NAME ${test} COMMAND ${test})
+            set_tests_properties(${test} PROPERTIES TIMEOUT 120)
+        endforeach()
+        target_compile_definitions(dreamcast_menu_layout_phone_test PRIVATE QILIN_MENU_HANDHELD=1)
+    endif()
 
     # The controls drawn on the screen, and the menu under a finger.
     add_executable(dreamcast_touch_test dreamcast/tests/touch_test.cpp)

@@ -1,6 +1,7 @@
 // The settings menu's words in five languages (menu_text.hpp): every phrase the code shows has a line in
 // menu_phrases.inc, its places match, the menu's font has its letters, and what a phone's width leaves
-// room for. A failure names the phrase. Run with the source folder (dreamcast/src) as its argument.
+// room for. A failure names the phrase. Run with the source folder (dreamcast/src), then the source of a
+// page only this game has. (dreamcast_menu_layout_test draws the pages.)
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
@@ -26,6 +27,9 @@ namespace {
 using dreamcast::text::kLanguages;
 using dreamcast::text::kPhrases;
 using dreamcast::text::Language;
+constexpr dreamcast::text::Phrase kOfGames[] = {
+#include "menu_phrases_games.inc"
+};
 int g_failures = 0;
 void fail(const std::string& what) {
     std::printf("FAIL %s\n", what.c_str());
@@ -57,8 +61,8 @@ std::vector<Literal> literals(const std::string& code) {
             const std::size_t end = std::min(code.find('\n', i), code.size());
             const std::string directive = code.substr(i, end - i);
             if (directive.starts_with("#if")) {
-                const bool desktop = directive.find("!defined(__ANDROID__)") != std::string::npos || directive.find("_WIN32") != std::string::npos;
-                conditions.emplace_back(desktop, directive.find(" defined(QILIN_IOS) || defined(__ANDROID__)") != std::string::npos);
+                const bool desktop = directive.find("!defined(QILIN_MENU_HANDHELD)") != std::string::npos || directive.find("_WIN32") != std::string::npos;
+                conditions.emplace_back(desktop, directive.find(" defined(QILIN_MENU_HANDHELD)") != std::string::npos);
             } else if (directive.starts_with("#else") && !conditions.empty()) {
                 conditions.back().first = conditions.back().second;
             } else if (directive.starts_with("#endif") && !conditions.empty()) {
@@ -196,7 +200,7 @@ void test_as_the_launcher() {
 #endif
 }
 
-void test_code(const std::filesystem::path& folder) {
+void test_code(const std::filesystem::path& folder, const std::vector<std::filesystem::path>& pages) {
     // What of menu.cpp's texts nobody reads on screen: files' names and endings, ImGui's names of tables, a
     // report's text file (it stays English).
     const std::set<std::string_view> unseen = {
@@ -210,7 +214,8 @@ void test_code(const std::filesystem::path& folder) {
         "The settings couldn't be saved to ", ": the changes last only until the game closes", " moved here from ", "Screenshot: ",
         "The screenshot couldn't be written: ", "The folder couldn't be opened: ", ". It is ", "Captured for a report: ", "The capture couldn't be written to ",
         " - settings (the game is paused)", "Quit ", "? Progress since the game last saved is lost.", ", and the keyboard", "It couldn't be copied: ",
-        " QilinRecomp %s: a static recompilation, the game's own code compiled for this computer."};
+        " QilinRecomp %s: a static recompilation, the game's own code compiled for this computer.",
+        " QilinRecomp %s: a static recompilation, the game's own code compiled for this device."};
     std::size_t shown = 0;
     std::string all;  // every text of the sources whose messages are in the table
     for (const char* name : {"menu.cpp", "video.cpp", "settings.cpp", "renderer.cpp", "save_history.cpp"})
@@ -231,6 +236,31 @@ void test_code(const std::filesystem::path& folder) {
         if (!covered(each.text)) fail("no phrase in menu_phrases.inc for video.cpp line " + std::to_string(each.line) + ": " + each.text);
     }
     check(notices >= 5, "video.cpp's notices are found");
+    // A game's own page.
+    std::string own;
+    for (const std::filesystem::path& page : pages) {
+        std::size_t texts = 0;
+        for (const Literal& each : literals(source(page))) {
+            own += with_places(each.text) + "\n";
+            const std::string_view before = each.before;
+            const bool said = std::ranges::any_of(std::vector<const char*>{"notify(", "notify(std::string(", "message = ", "message = std::string(", "RC_OK ? ", ": "},
+                                                  [&](const char* end) { return before.ends_with(end); }) ||
+                              (before.ends_with("(") && before.find("ImGui::") != std::string_view::npos);
+            if (!said || !has_words(with_places(each.text))) continue;
+            ++texts;
+            if (!covered(with_places(each.text)) && !covered(with_places(each.text) + ".") && !covered(with_places(each.text) + "x"))
+                fail("no phrase in menu_phrases_games.inc for " + page.filename().string() + " line " + std::to_string(each.line) + ": " + with_places(each.text));
+        }
+        check(texts > 5, "the page's texts are found");
+    }
+    if (!pages.empty())
+        for (const dreamcast::text::Phrase& phrase : kOfGames) {
+            const std::string_view english = phrase.english;
+            const std::string_view words = english.substr(0, english.find('{'));
+            // (The states of an achievement are the library's words; a sentence may be put together with its dot.)
+            if (words.ends_with("ocked") || words == "Unsupported") continue;
+            if (own.find(words.substr(0, words.size() - 2)) == std::string::npos) fail(std::string("in menu_phrases_games.inc but not in the page: ") + phrase.english);
+        }
     // What the controls are called.
     for (const char* label : {"D-pad up", "D-pad down", "D-pad left", "D-pad right", "Stick up", "Stick down", "Stick left", "Stick right", "L trigger", "R trigger",
                               "Pad Up", "Pad Down", "Pad Left", "Pad Right", "Pad paddle P1", "Pad touchpad", "Mouse"}) {
@@ -241,6 +271,7 @@ void test_code(const std::filesystem::path& folder) {
     // the games' own, given by their CMakeLists.txt.)
     for (const dreamcast::text::Phrase& phrase : kPhrases) {
         const std::string_view english = phrase.english;
+        if (std::ranges::any_of(kOfGames, [&](const auto& game) { return english == game.english; })) continue;
         std::string_view longest;
         for (std::size_t from = 0; from <= english.size();) {
             const std::size_t at = dreamcast::text::next_place(english, from);
@@ -318,8 +349,8 @@ void test_widths(const std::filesystem::path& folder) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::printf("usage: dreamcast_menu_text_test <dreamcast/src>\n");
+    if (argc < 2) {
+        std::printf("usage: dreamcast_menu_text_test <dreamcast/src> [a game's own page's source...]\n");
         return 2;
     }
     // The menu's font and style as Menu's scale_style has them, with nothing drawn.
@@ -337,7 +368,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path folder = argv[1];
     test_table();
     test_as_the_launcher();
-    test_code(folder);
+    test_code(folder, {argv + 2, argv + argc});
     test_messages();
     test_widths(folder);
     ImGui::EndFrame();

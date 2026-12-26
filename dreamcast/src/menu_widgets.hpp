@@ -51,7 +51,11 @@ inline void place(float width) {
     const ImGuiWindowTempData& now = ::ImGui::GetCurrentWindow()->DC;
     if (!now.IsSameLine) return;
     const float room = has_edge() ? ::ImGui::GetContentRegionAvail().x : now.TextWrapPos > 0.0f ? now.TextWrapPos - ::ImGui::GetCursorPosX() : width;
-    if (width > room) ::ImGui::NewLine();
+    if (width <= room) return;
+    // (SameLine's step past the last widget isn't a widget: the row before is no wider for it.)
+    const float widest = now.CursorMaxPos.x;
+    ::ImGui::NewLine();
+    ::ImGui::GetCurrentWindow()->DC.CursorMaxPos.x = widest;
 }
 inline float width_of(const char* label) { return ::ImGui::CalcTextSize(named(label).c_str(), nullptr, true).x; }
 inline void place_button(const char* label) { place(width_of(label) + 2 * ::ImGui::GetStyle().FramePadding.x); }
@@ -169,8 +173,8 @@ inline bool SliderInt(const char* label, int* value, int least, int most, const 
 inline bool SliderFloat(const char* label, float* value, float least, float most, const char* format = "%.3f", ImGuiSliderFlags flags = 0) {
     return ::ImGui::SliderFloat(named(label, give_way(label)).c_str(), value, least, most, text::say(format).c_str(), flags);
 }
-inline bool InputText(const char* label, char* typed, std::size_t size) {
-    return ::ImGui::InputText(named(label, give_way(label)).c_str(), typed, size);
+inline bool InputText(const char* label, char* typed, std::size_t size, ImGuiInputTextFlags flags = 0) {
+    return ::ImGui::InputText(named(label, give_way(label)).c_str(), typed, size, flags);
 }
 inline bool BeginCombo(const char* label, const char* shown) {
     return ::ImGui::BeginCombo(named(label, give_way(label)).c_str(), text::say(shown).c_str());
@@ -183,6 +187,7 @@ inline bool Combo(const char* label, int* value, const char* const* items, int c
     return ::ImGui::Combo(named(label, give_way(label)).c_str(), value, list.data(), count);
 }
 inline bool BeginTabItem(const char* label, bool* open = nullptr, ImGuiTabItemFlags flags = 0) { return ::ImGui::BeginTabItem(named(label).c_str(), open, flags); }
+inline bool CollapsingHeader(const char* label, ImGuiTreeNodeFlags flags = 0) { return ::ImGui::CollapsingHeader(named(label).c_str(), flags); }
 inline bool TreeNode(const char* label) { return ::ImGui::TreeNode(named(label).c_str()); }
 inline bool TreeNode(const char* name, const char* format, ...) IM_FMTARGS(2);
 inline bool TreeNode(const char* name, const char* format, ...) {

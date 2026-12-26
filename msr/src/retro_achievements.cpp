@@ -21,6 +21,7 @@
 #include "clock.hpp"
 #include "frame_rate.hpp"
 #include "menu.hpp"
+#include "menu_widgets.hpp"
 #include "video.hpp"
 
 namespace msr::ra {
@@ -45,6 +46,7 @@ std::string hash_disc(std::span<const uint8_t> ip, std::span<const uint8_t> boot
     return hash;
 }
 
+namespace ImGui = dreamcast::widgets;  // (each text shown is said in the menu's language)
 namespace {
 
 constexpr std::string_view kService = "https://retroachievements.org/";
@@ -293,8 +295,8 @@ void page() {
                     ImGui::SeparatorText(bucket.label);
                     for (uint32_t j = 0; j < bucket.num_achievements; ++j) {
                         const auto& achievement = *bucket.achievements[j];
-                        ImGui::TextUnformatted(achievement.title);
-                        ImGui::TextWrapped("%s", achievement.description);
+                        ::ImGui::TextWrapped("%s", achievement.title);  // (the set's own words, as they are)
+                        ::ImGui::TextWrapped("%s", achievement.description);
                     }
                 }
                 rc_client_destroy_achievement_list(list);
