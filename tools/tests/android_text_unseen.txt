@@ -1,0 +1,27 @@
+# android_text_test.py: texts of the Android app that no player reads in the app: the logs' and reports', the self-test's,
+# names, and faults of the app's own kit.
+Invalid path in the compiler kit
+ was ended by Android; again\n
+Invalid imported game selection.
+Cannot read the imported game selection
+Replacing an unreadable imported game selection
+Cannot remove the previous game copy
+ at once; 
+ kept from an earlier build\n
+Cannot add a compile's log to the build log
+Self-test compiler version
+Self-test recompiler
+Self-test audio recompiler
+The self-test linked an empty library.
+Preparing the game on this device\n
+Could not make the game runtime read-only.
+Metropolis Street Racer (USA)
+Android doesn't say how the game ended
+Android 13+ · ARM64 · Vulkan 1.3
+SELFTEST OK\n
+SELFTEST FAILED: 
+EIO (
+ENODEV (
+ENXIO (
+ENOTCONN (
+Cannot start the foreground service

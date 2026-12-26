@@ -202,6 +202,8 @@ find_package(Threads REQUIRED)
 # its menu per game and its tests; tools/shared/shared.cmake: the check that they are the
 if(Python3_Interpreter_FOUND)
     # The headers a kit gives the player's compiler: every one the lifted code reads, and no other.
+    # The Android app's texts: every one has a phrase in each language (tools/player-kit/android, Say.java).
+    add_test(NAME qilin_android_text_test COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/tests/android_text_test.py)
     add_test(NAME qilin_kit_headers_test COMMAND Python3::Interpreter -B ${CMAKE_SOURCE_DIR}/tools/player-kit/check-kit-includes.py)
 endif()
 # master's (docs/shared-code.md).

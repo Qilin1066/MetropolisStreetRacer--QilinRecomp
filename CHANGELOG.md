@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Added
+
+- Android: the app speaks German, French, Spanish and Italian as well as English: your phone's language, or the one chosen for the app in Android's settings.
+
 - On a computer busy with other programs the game keeps its speed: each picture begins at its time, however late the system wakes the game. A race that needed most of its time for a picture could drop to half its speed.
 - Linux, Steam Deck, Mac and Android: on a device busy with other programs the game's work goes first, as it already did on Windows. On Android the system is also told how much time the game's pictures need, so that it gives them fast enough processor cores.
 - Macs, phones and other ARM devices: pausing can no longer put the game's clock back by a hair (under a ten-thousandth of a millisecond), which could upset one of the game's timers. Found and checked with a stress test on an Apple M1; not seen in play.
