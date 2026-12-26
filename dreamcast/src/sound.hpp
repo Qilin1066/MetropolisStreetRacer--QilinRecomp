@@ -91,6 +91,11 @@ void block_dc(bool on);
 void set_device(std::string name);
 // The mixer thread and the host's output; after attach.
 void start();
+// An exact run (clock.hpp): the frames played so far and the hash of their samples.
+struct Heard {
+    uint64_t frames = 0, hash = 0xCBF29CE484222325u;
+};
+Heard exact_heard();
 // Close a development WAV after the last complete block.
 void finish_capture();
 // The output's volume, 0 to 100, or muted (the settings).

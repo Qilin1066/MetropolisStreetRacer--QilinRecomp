@@ -1219,6 +1219,45 @@ void finish_capture() {
     if (result != 0) rt::fatal("QILIN_WAV: cannot close the capture");
 }
 
+namespace {
+// One round of the mixer: the chip up to the present (less the hold), the driver's work, and what
+// is heard moved to `block`.
+void mix_present(std::vector<int16_t>& block) {
+    auto held = lock();
+    // The driver's work (the tick) can stop, as on the game's
+    // thread (a message ring out of place): reported here, where
+    // nothing above would catch it.
+    try {
+        const uint64_t present = samples_at(guest_ns(), kRate), hold = g_hold_back.load(std::memory_order_relaxed);
+        sync_to(present > hold ? present - hold : 0);
+        if (g_tick) g_tick();
+    } catch (const rt::Stop& s) {
+        for (std::FILE* out : {stderr, rt::log_file()}) {  // (and into the log file)
+            if (!out) continue;
+            std::fprintf(out, "(in the sound mixer's thread)\n");
+            rt::report(out, s, nullptr);
+        }
+        rt::end(3);
+    }
+    take_samples(block);
+}
+
+Heard g_heard;
+// The mixer in an exact run: a step on the guest's thread, a round every 5 ms of guest time.
+void exact_mixer() {
+    static unsigned steps = 0;
+    if (++steps % (5'000'000u / kExactStep)) return;
+    static std::vector<int16_t> block;
+    const std::lock_guard capture(g_wav_mutex);
+    mix_present(block);
+    write_wav(block);
+    g_heard.frames += block.size() / 2;
+    for (const int16_t s : block) g_heard.hash = (g_heard.hash ^ static_cast<uint16_t>(s)) * 0x100000001B3u;
+}
+}  // namespace
+
+Heard exact_heard() { return g_heard; }
+
 void start() {
     // The sound starts now, not at guest time 0: the time before (MSR's intro
     // movie, played first) had no sound of the chip's, and rendering it all
@@ -1229,7 +1268,7 @@ void start() {
         block_dc(true);
     }
     const char* headless = std::getenv("QILIN_HEADLESS");
-    if (!(headless && *headless && *headless != '0')) g_device = std::make_unique<qilin::host::AudioOut>(g_device_name, kRate);
+    if (!(headless && *headless && *headless != '0') && !exact_time()) g_device = std::make_unique<qilin::host::AudioOut>(g_device_name, kRate);
     if (const std::string path = qilin::env_utf8("QILIN_WAV"); !path.empty()) {  // (any characters, on Windows too)
         g_wav = qilin::open_utf8(path, "wb");
         if (!g_wav) rt::fatal("QILIN_WAV: cannot write %s", path.c_str());
@@ -1237,6 +1276,10 @@ void start() {
         if (std::fflush(g_wav) != 0) rt::fatal("QILIN_WAV: cannot flush the WAV header");
         g_wav_header_due = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         g_capturing.store(true, std::memory_order_relaxed);
+    }
+    if (exact_time()) {
+        g_capturing.store(true, std::memory_order_relaxed);  // nothing left out, and the disc's sectors waited for
+        return add_exact_step(exact_mixer);
     }
     qilin::host::needed_thread([capture = g_wav != nullptr] {
         qilin::host::keep_crash_stack();  // (a crash here is reported, a used-up stack too)
@@ -1261,24 +1304,9 @@ void start() {
             // shutdown cannot close the stream between mixing and writing.
             std::unique_lock capture_lock(g_wav_mutex, std::defer_lock);
             if (capture) capture_lock.lock();
+            mix_present(block);
             {
-                auto held = lock();
-                // The driver's work (the tick) can stop, as on the game's
-                // thread (a message ring out of place): reported here, where
-                // nothing above would catch it.
-                try {
-                    const uint64_t present = samples_at(guest_ns(), kRate), hold = g_hold_back.load(std::memory_order_relaxed);
-                    sync_to(present > hold ? present - hold : 0);
-                    if (g_tick) g_tick();
-                } catch (const rt::Stop& s) {
-                    for (std::FILE* out : {stderr, rt::log_file()}) {  // (and into the log file)
-                        if (!out) continue;
-                        std::fprintf(out, "(in the sound mixer's thread)\n");
-                        rt::report(out, s, nullptr);
-                    }
-                    rt::end(3);
-                }
-                take_samples(block);
+                const auto held = lock();
                 discarded += std::exchange(g_discarded, uint64_t{0});
             }
             if (capture) {

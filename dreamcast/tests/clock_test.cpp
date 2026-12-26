@@ -1,4 +1,5 @@
 // The clock used by video, timers and the two audio threads, without a game.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -46,7 +47,34 @@ void timer_interrupt(qilin::rt::Context&, uint32_t event) {
 }
 }  // namespace dreamcast::game
 
-int main() {
+// An exact run's clock (QILIN_EXACT=1, which dreamcast_exact_clock_test sets): counted by the polls,
+// the same however long the host takes, and its steps every half millisecond, in the order added.
+int exact_clock() {
+    static std::vector<int> steps;
+    static uint64_t late = 0;
+    static uint32_t left = 0;
+    dreamcast::exact_start(&left);
+    dreamcast::add_exact_step([] { steps.push_back(1), late = std::max(late, dreamcast::guest_ns() % dreamcast::kExactStep); });
+    dreamcast::add_exact_step([] { steps.push_back(2); });
+    bool ok = dreamcast::exact_time() && dreamcast::guest_ns() == 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    ok = ok && dreamcast::guest_ns() == 0;
+    // As the runtime polls: counted down where nothing is due, with the time right in between, and
+    // now and then a grant given up half way.
+    unsigned served = 0;
+    for (uint64_t k = 1; k <= 100'000; ++k) {
+        if (left > 1) --left;
+        else ++served, dreamcast::exact_poll(), dreamcast::exact_grant(1'000'010);
+        ok = ok && dreamcast::guest_ns() == k * 25;
+        if (k % 7'777 == 0) dreamcast::exact_expire();
+    }
+    ok = ok && late < 25 && served < 60'100 && steps == std::vector<int>{1, 2, 1, 2, 1, 2, 1, 2, 1, 2};
+    if (!ok) std::fprintf(stderr, "clock_test: an exact run's clock\n");
+    return ok ? 0 : 1;
+}
+
+int main(int argc, char**) {
+    if (argc > 1) return exact_clock();
     using namespace std::chrono_literals;
     std::atomic<unsigned> failures{0};
     const auto check = [&](bool ok, const char* what) {

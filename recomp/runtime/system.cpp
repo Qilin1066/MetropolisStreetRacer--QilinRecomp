@@ -278,6 +278,7 @@ void watch_store(uint32_t a, uint32_t n) {
 #endif
 
 void request_irq_poll() {
+    if (g_exact_expire) g_exact_expire();
     g_irq_pending.store(true, std::memory_order_seq_cst);
     if (g_idle_waiters.load(std::memory_order_seq_cst) == 0) return;
     { std::lock_guard lock(g_idle_mutex); }

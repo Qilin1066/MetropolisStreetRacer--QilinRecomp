@@ -170,6 +170,10 @@ constexpr uint16_t kRoot = 255, kFat = 254, kFatBlocks = 1, kDirectory = 253, kD
 constexpr uint16_t kDefaultLayout[] = {kBlocks - 1, 0, kRoot, kFat, kFatBlocks, kDirectory, kDirectoryBlocks, 0, kUserBlocks, kExtraBlocks, 0, 0};
 
 bool local_now(std::tm& date) {
+    if (exact_time()) {  // (clock.hpp: the same date in every such run, Thursday 30 November 2000, noon)
+        date.tm_year = 100, date.tm_mon = 10, date.tm_mday = 30, date.tm_hour = 12, date.tm_wday = 4;
+        return true;
+    }
     const std::time_t now = std::time(nullptr);
     if (now == static_cast<std::time_t>(-1)) return false;
 #if defined(_WIN32)

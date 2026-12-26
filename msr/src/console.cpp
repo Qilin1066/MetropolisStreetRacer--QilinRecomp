@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <ctime>
 
+#include "clock.hpp"
 #include "game.hpp"
 #include "game_places.hpp"
 #include "guest.hpp"
@@ -113,7 +114,7 @@ void time_zone_select(rt::Context& c, rt::Body body) {
     if (!g_zone_offered) {
         g_zone_offered = true;
         const char* fixed_clock = std::getenv("QILIN_CLOCK");
-        if (!(fixed_clock && *fixed_clock)) {
+        if (!(fixed_clock && *fixed_clock) && !dreamcast::exact_time()) {
             if (const auto zone = computer_zone()) {
                 rt::st32(g_time_zone, static_cast<uint32_t>(*zone));
                 rt::log("msr: Time Zone Select starts at the computer's zone, GMT %+d", *zone);

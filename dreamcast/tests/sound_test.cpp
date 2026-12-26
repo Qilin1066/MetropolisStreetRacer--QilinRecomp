@@ -340,6 +340,8 @@ bool cd_test() {
 // The guest's clock, as this test sets it.
 namespace dreamcast {
 uint64_t guest_ns() { return g_now_ns; }
+bool exact_time() { return false; }
+void add_exact_step(void (*)()) {}
 }  // namespace dreamcast
 
 // What sound.cpp needs of the runtime and the host. Nothing here opens a device: QILIN_HEADLESS.

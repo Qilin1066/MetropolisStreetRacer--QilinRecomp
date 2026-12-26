@@ -20,6 +20,11 @@ void request_irq_poll() { g_irq_pending.store(true); }
 }
 namespace dreamcast {
 uint64_t guest_ns() { return now; }
+bool exact_time() { return false; }
+void exact_start(uint32_t*) {}
+void exact_poll() {}
+void exact_grant(uint64_t) {}
+void exact_expire() {}
 void set_guest_clock_waker(void (*)()) {}
 InterruptClock::InterruptClock(void (*interrupt)()) : interrupt_(interrupt) {}
 InterruptClock::~InterruptClock() = default;

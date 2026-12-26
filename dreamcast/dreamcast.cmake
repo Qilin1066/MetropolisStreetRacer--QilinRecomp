@@ -59,6 +59,8 @@ function(qilin_dreamcast_tests game title)
     target_link_libraries(dreamcast_clock_test PRIVATE qilin_warnings Threads::Threads)
     add_test(NAME dreamcast_clock_test COMMAND dreamcast_clock_test)
     set_tests_properties(dreamcast_clock_test PROPERTIES TIMEOUT 60)
+    add_test(NAME dreamcast_exact_clock_test COMMAND dreamcast_clock_test exact)
+    set_tests_properties(dreamcast_exact_clock_test PROPERTIES TIMEOUT 60 ENVIRONMENT "QILIN_EXACT=1")
 
     # A condition variable whose timed waits sleep on Windows too (fine_condition.hpp).
     add_executable(dreamcast_fine_condition_test dreamcast/tests/fine_condition_test.cpp dreamcast/src/fine_condition.cpp)

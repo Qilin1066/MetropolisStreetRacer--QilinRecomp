@@ -29,7 +29,10 @@ namespace {
 std::atomic<uint64_t> g_blank_ns{16'666'667};
 uint64_t g_period = 16'666'667;
 uint64_t g_next_blank = g_period;
-std::optional<InterruptClock> g_clock;
+std::optional<InterruptClock> g_clock;  // none in an exact run: every poll looks
+void wake_at(InterruptClock::Source source, uint64_t deadline) {
+    if (g_clock) g_clock->schedule(source, deadline);
+}
 unsigned g_graphics_depth = 0;  // guest execution is serial, including native guest-thread handoffs
 
 struct GraphicsPass {
@@ -49,7 +52,7 @@ struct GraphicsPass {
         } else if (now >= g_next_blank) {
             g_next_blank = now + period - (now - g_next_blank) % period;
         }
-        g_clock->schedule(InterruptClock::Source::blank, g_next_blank);
+        wake_at(InterruptClock::Source::blank, g_next_blank);
     }
 };
 
@@ -70,7 +73,7 @@ void raise_blanks() {
     }
     const bool due = now >= g_next_blank;
     if (due) g_next_blank = now + period - (now - g_next_blank) % period;
-    g_clock->schedule(InterruptClock::Source::blank, g_next_blank);
+    wake_at(InterruptClock::Source::blank, g_next_blank);
     if (!due) return;
     // Blanks missed during a host stall coalesce into one interrupt.
     raise_event(3);
@@ -97,6 +100,10 @@ bool level4(rt::Context& c) {
 }
 
 void service(rt::Context& c) {
+    if (exact_time()) {
+        rt::g_irq_pending.store(true, std::memory_order_relaxed);  // the next poll too, a handler's own included
+        exact_poll();
+    }
     // Native rendering/presentation can take longer than a refresh. A poll
     // inside the guest handler must not introduce another blank and keep the
     // outer handler draining new renders while the world's update is starved.
@@ -119,7 +126,9 @@ void service(rt::Context& c) {
     if (level4(c)) rt::g_irq_waiting = true;
     uint64_t next_timer = InterruptClock::no_deadline;
     if (timer_interrupts(c, next_timer)) rt::g_irq_waiting = true;
-    g_clock->schedule(InterruptClock::Source::timer, next_timer);
+    wake_at(InterruptClock::Source::timer, next_timer);
+    // (Something held back by IMASK expires the grant as IMASK goes down, set_sr.)
+    if (exact_time()) exact_grant(g_graphics_depth ? next_timer : std::min(next_timer, g_next_blank));
 }
 
 }  // namespace
@@ -135,8 +144,13 @@ double blank_rate() { return 1e9 / static_cast<double>(g_blank_ns.load(std::memo
 void interrupt_pending() { rt::request_irq_poll(); }
 
 void start_interrupts() {
-    g_clock.emplace(interrupt_pending);
-    set_guest_clock_waker([] { g_clock->clock_changed(); });
+    if (exact_time()) {
+        exact_start(&rt::g_exact_left);
+        rt::g_exact_expire = exact_expire;
+    } else {
+        g_clock.emplace(interrupt_pending);
+        set_guest_clock_waker([] { g_clock->clock_changed(); });
+    }
     rt::g_irq_service = service;
     interrupt_pending();  // publish the first deadlines on the guest thread
 }

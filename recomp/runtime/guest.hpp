@@ -658,7 +658,16 @@ inline uint32_t get_sr(const Context& c, uint32_t t) {
 inline std::atomic<bool> g_irq_pending{false};
 inline bool g_irq_waiting = false;
 inline void (*g_irq_service)(Context&) = nullptr;
+// An exact run (dreamcast/src/clock.hpp, tests only): g_irq_pending stays set, so that every poll
+// comes to poll_irq and is counted: this many until something is due, the last of which the
+// service gets. 0 in every other run. Raising something gives the rest up (g_exact_expire).
+inline uint32_t g_exact_left = 0;
+inline void (*g_exact_expire)() = nullptr;
 inline void poll_irq(Context& c, uint32_t r15) {
+    if (g_exact_left > 1) {
+        --g_exact_left;
+        return;
+    }
     g_irq_pending.store(false, std::memory_order_relaxed);
     if (!g_irq_service) return;
     c.r[15] = r15;
@@ -674,6 +683,7 @@ void request_irq_poll();
 #define QILIN_IDLE(r15)                                                                                    \
     do {                                                                                                   \
         if (!::qilin::rt::g_irq_pending.load(std::memory_order_seq_cst)) ::qilin::rt::idle_wait();         \
+        if (::qilin::rt::g_exact_left > 1) ::qilin::rt::g_exact_left = 1; /* (the wait, in an exact run) */ \
         QILIN_POLL_IRQ(r15);                                                                               \
     } while (0)
 #define QILIN_POLL_IRQ(r15)                                                                                          \
@@ -688,7 +698,7 @@ inline void set_sr(Context& c, uint32_t v, uint32_t pc) {
     // Clearing BL or lowering IMASK can let a waiting interrupt in (18 Wheeler's fix).
     const bool unblocked = (c.sr & kSrBl) && !(v & kSrBl);
     if (g_irq_waiting && (unblocked || ((v >> 4) & 15u) < ((c.sr >> 4) & 15u)))
-        g_irq_pending.store(true, std::memory_order_seq_cst);
+        request_irq_poll();
     if ((v ^ c.sr) & kSrRb)
         for (unsigned i = 0; i < 8; ++i) std::swap(c.r[i], c.rbank[i]);
     c.t = v & 1, c.s = v >> 1 & 1, c.q = v >> 8 & 1, c.m = v >> 9 & 1;

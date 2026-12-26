@@ -30,4 +30,28 @@ void set_host_clock(int64_t (*clock)());
 // Called after a pause/resume change is published, to recheck pending deadlines.
 void set_guest_clock_waker(void (*wake)());
 
+// ---- exact runs (QILIN_EXACT, for tests) ----
+// Two runs of one build differ: the host's clock, and which thread it runs when, decide at which
+// instruction a blank, a timer or the sound CPU comes in, and the traffic is another one. With
+// QILIN_EXACT=1 (or the nanoseconds a poll counts for, 2 to 100000) the guest's time is counted, not
+// measured: each poll of the lifted code (a loop's head) is 25 ns. Everything else follows on the
+// guest's thread at fixed guest times: the blanks and timers at their poll, and every half
+// millisecond the steps below (the sound CPU, the mixer), each finished before the game goes on. The
+// console's clock starts at a fixed date (rtc.cpp), and there is no sound device. Two runs with the
+// same input and saves are then the same, instruction for instruction, however busy the computer
+// is; every 60th picture's memory is in the log (program.cpp), so two builds can be compared.
+bool exact_time();
+// The polls until something is due are counted down where they are made (the runtime's
+// g_exact_left, `left` here), so that only the last of them comes to the interrupts' service.
+void exact_start(uint32_t* left);
+// The poll that came to the service: its time, and the steps that came due.
+void exact_poll();
+// The polls until `deadline`, or the next step if that is sooner, needn't come.
+void exact_grant(uint64_t deadline);
+// The next poll comes to the service, whatever was granted (something was raised).
+void exact_expire();
+// Called every kExactStep of guest time in an exact run, on the guest's thread, in the order added.
+constexpr uint64_t kExactStep = 500'000;
+void add_exact_step(void (*step)());
+
 }  // namespace dreamcast

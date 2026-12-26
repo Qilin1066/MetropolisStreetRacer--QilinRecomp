@@ -482,6 +482,30 @@ struct AccessTime {
 // taken up to 3 ms late (the host's wake, a preempted thread) to key its channels at the wrap.
 constexpr uint32_t kHoldBack = 132;
 
+// ---- turns, in an exact run (clock.hpp) ----
+// The ARM's thread and the guest's run one at a time: the ARM runs at the guest's steps, until it
+// would wait, with the guest's time standing still; the guest goes on once it does.
+std::mutex g_turn_lock;
+std::condition_variable g_turn_changed;
+bool g_arms_turn = false;
+void set_turn(bool arms, bool wait_back) {
+    std::unique_lock held(g_turn_lock);
+    g_arms_turn = arms;
+    g_turn_changed.notify_all();
+    if (wait_back) g_turn_changed.wait(held, [&] { return g_arms_turn != arms; });
+}
+void wait_for_arms_turn() {
+    std::unique_lock held(g_turn_lock);
+    g_turn_changed.wait(held, [] { return g_arms_turn; });
+}
+void arms_step() {
+    {
+        const std::lock_guard held(g_lock);
+        if (!g_worker_started || (g_reset & kResetBit)) return;
+    }
+    set_turn(true, true);
+}
+
 void poll(arm::Context& c) {
     if (dreamcast::sound::lock_wanted()) release_ram();
     if (g_stats_on) ++g_stats.polls, report_stats();
@@ -586,8 +610,23 @@ void poll(arm::Context& c) {
         // An idle wait also ends at an SH-4 store to sound RAM (a command the driver waits for);
         // the budget's doesn't, as the chip would still be going round its loop.
         const std::optional<uint64_t> ram = idle ? std::optional<uint64_t>(seen_ram) : std::nullopt;
-        const auto start = std::chrono::steady_clock::now();
         bool reached = true;
+        if (dreamcast::exact_time()) {
+            const uint64_t end = std::min(at_ns, dreamcast::guest_ns() + uint64_t(kMaxSleep));
+            do {
+                set_turn(false, true);
+                check_reset();
+                reached = !g_waits.signalled(seen, ram);
+            } while (reached && dreamcast::guest_ns() < end);
+            if (!idle) continue;
+            if (!reached || !for_interrupt) {
+                if (g_cycles_per_sample) budget_waited(samples_now());
+                return;
+            }
+            waiting = true;
+            continue;
+        }
+        const auto start = std::chrono::steady_clock::now();
         if (sleep_ns) {
             reached = g_waits.sleep_for(sleep_ns, seen, ram);
             const int64_t slept = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
@@ -816,10 +855,17 @@ void execute() {
 void run() {
     for (;;) {
         {
-            std::unique_lock held(g_lock);
-            g_wake.wait(held, [] {
+            const auto released = [] {
                 return !(g_reset & kResetBit) && g_active_generation != g_generation.load(std::memory_order_relaxed);
-            });
+            };
+            if (dreamcast::exact_time()) wait_for_arms_turn();
+            std::unique_lock held(g_lock);
+            if (dreamcast::exact_time() && !released()) {
+                held.unlock();
+                set_turn(false, false);
+                continue;
+            }
+            g_wake.wait(held, released);
             g_active_generation = g_generation.load(std::memory_order_relaxed);
         }
         execute();
@@ -877,6 +923,7 @@ Session::Session(std::optional<std::size_t> driver_size) {
     arm::g_poll = poll;
     dreamcast::set_sound_cpu({access, sound_ram_written});
     dreamcast::sound::hold_back(kHoldBack);
+    if (dreamcast::exact_time()) dreamcast::add_exact_step(arms_step);
 }
 
 Session::~Session() {

@@ -6,6 +6,7 @@
 // rendering. Depth, its write and its compare are dynamic state.
 #include "renderer.hpp"
 #include "aspect.hpp"
+#include "clock.hpp"
 #include "volume_tree.hpp"
 
 #include <algorithm>
@@ -1928,7 +1929,9 @@ struct Renderer::Impl {
         d.count = uint32_t(indices.size()) - d.first;
         if (d.count == 0) return;
         d.set = s.textured ? binding_for(src, tsp, s.tcw[vol]) : set_for(white, 0);
-        if (!draws.empty() && draws.back().same_state(d) && draws.back().first + draws.back().count == d.first) draws.back().count += d.count;
+        // (Fragments of one draw at the same depth are blended in the order the GPU met them, which two
+        // runs needn't share: sun glares lying over each other. An exact run draws each on its own, in order.)
+        if (!draws.empty() && draws.back().same_state(d) && !(translucent && exact_time()) && draws.back().first + draws.back().count == d.first) draws.back().count += d.count;
         else draws.push_back(d);
     }
 

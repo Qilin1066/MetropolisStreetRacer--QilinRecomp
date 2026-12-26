@@ -44,7 +44,10 @@ int64_t local_seconds(int y, unsigned mo, unsigned d, int h, int mi, int s) {
 std::optional<int64_t> fixed_start() {
     static const std::optional<int64_t> start = []() -> std::optional<int64_t> {
         const char* text = std::getenv("QILIN_CLOCK");
-        if (!text || !*text) return std::nullopt;
+        if (!text || !*text) {
+            if (!dreamcast::exact_time()) return std::nullopt;
+            text = "2000-11-30T12:00:00";
+        }
         int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
         char end = 0;
         if (std::sscanf(text, "%4d-%2d-%2dT%2d:%2d:%2d%c", &y, &mo, &d, &h, &mi, &s, &end) != 6 ||

@@ -15,6 +15,8 @@
 #include <filesystem>
 #include <system_error>
 
+#include "aica.hpp"
+#include "clock.hpp"
 #include "guest.hpp"
 #include "path.hpp"
 #include "qilin/host/crash_report.hpp"
@@ -22,8 +24,11 @@
 #include "qilin/host/paths.hpp"
 #include "qilin/host/short_memory.hpp"
 #include "qilin/host/writes_under_way.hpp"
+#include "pvr.hpp"
 #include "save_history.hpp"
+#include "sound.hpp"
 #include "system.hpp"
+#include "video.hpp"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -200,7 +205,32 @@ void tell_stop(const char* reason) {
 
 const char* build_line() { return kBuildLine; }
 
+// An exact run (clock.hpp): every 60th picture, a line with the guest's time and the hashes of its
+// memories and of the sound so far. Two runs are the same as far as these lines are.
+static void log_exact_state() {
+    static uint64_t last = 0;
+    const uint64_t pictures = video::pictures_shown();
+    if (pictures == last) return;
+    last = pictures;
+    if (pictures % 60) return;
+    const auto hash = [](const uint8_t* bytes, size_t n) {
+        uint64_t h = 0xCBF29CE484222325u, word = 0;
+        for (size_t k = 0; k < n; k += 8) {
+            std::memcpy(&word, bytes + k, 8);
+            h = (h ^ word) * 0x9E3779B97F4A7C15u;
+            h ^= h >> 32;
+        }
+        return static_cast<unsigned long long>(h);
+    };
+    const sound::Heard heard = sound::exact_heard();
+    rt::log("exact: picture %llu, %.6f s: RAM %016llx, video %016llx, sound RAM %016llx, sound registers %016llx, heard %llu %016llx",
+            static_cast<unsigned long long>(pictures), double(guest_ns()) / 1e9,
+            hash(rt::g_mem + 0x8C000000u, 16u << 20), hash(vram(), 8u << 20), hash(sound_ram(), 2u << 20),
+            hash(sound_registers(), 0x10000), static_cast<unsigned long long>(heard.frames), static_cast<unsigned long long>(heard.hash));
+}
+
 void open_log() {
+    if (exact_time()) add_exact_step(log_exact_state);
     static bool opened = false;  // (the iPad's main opens it before it looks for the disc, and run again)
     if (opened) return;
     opened = true;

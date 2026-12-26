@@ -631,6 +631,8 @@ void sh4_timers() {
 
 namespace dreamcast {
 uint64_t guest_ns() { return guest_time; }
+bool exact_time() { return false; }
+void add_exact_step(void (*)()) {}
 void interrupt_pending() { ++interrupts; }
 }
 

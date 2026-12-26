@@ -1,7 +1,9 @@
 #include "clock.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 
@@ -24,8 +26,21 @@ std::atomic<int64_t (*)()> g_host_clock{nullptr};
 std::atomic<int64_t> g_seen{-1};
 std::atomic<unsigned> g_gaps{0};
 constexpr int64_t kNote = 50'000'000, kGap = 2'000'000'000;
+// An exact run's time a poll (0: no exact run), and its clock.
+const uint64_t g_exact_poll_ns = [] {
+    const char* text = std::getenv("QILIN_EXACT");
+    const unsigned long value = text ? std::strtoul(text, nullptr, 10) : 0;
+    return uint64_t{value == 1 ? 25 : std::min(value, 100'000ul)};
+}();
+// The guest's thread's; the sound CPU's reads them while the guest waits for it (sound_cpu.cpp's turns).
+uint64_t g_exact_ns = 0, g_exact_next = kExactStep;
+uint32_t g_exact_none = 0, g_exact_granted = 0, *g_exact_left = &g_exact_none;
+uint64_t exact_now() { return g_exact_ns + uint64_t{g_exact_granted - *g_exact_left} * g_exact_poll_ns; }
+void (*g_exact_steps[4])() = {};
+
 int64_t since_start() {
     if (int64_t (*const clock)() = g_host_clock.load(std::memory_order_acquire)) return clock();
+    if (g_exact_poll_ns) return static_cast<int64_t>(exact_now());
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - g_start).count();
 }
 struct ClockReading {
@@ -113,6 +128,36 @@ void set_host_clock(int64_t (*clock)()) {
 }
 
 void set_guest_clock_waker(void (*wake)()) { g_wake.store(wake); }
+
+bool exact_time() { return g_exact_poll_ns != 0; }
+void exact_start(uint32_t* left) { g_exact_left = left; }
+void exact_expire() {
+    g_exact_ns = exact_now();
+    g_exact_granted = *g_exact_left = 0;
+}
+void exact_poll() {
+    if (*g_exact_left) --*g_exact_left;
+    else g_exact_ns += g_exact_poll_ns;
+    exact_expire();
+    if (g_exact_ns < g_exact_next) return;
+    g_exact_next += kExactStep;
+    for (void (*const step)() : g_exact_steps)
+        if (step) step();
+}
+void exact_grant(uint64_t deadline) {
+    exact_expire();
+    const uint64_t until = std::min(deadline, g_exact_next);
+    const uint64_t polls = until > g_exact_ns ? (until - g_exact_ns + g_exact_poll_ns - 1) / g_exact_poll_ns : 1;
+    g_exact_granted = *g_exact_left = static_cast<uint32_t>(polls);
+}
+void add_exact_step(void (*step)()) {
+    for (auto& place : g_exact_steps)
+        if (!place) {
+            place = step;
+            return;
+        }
+    std::abort();  // (more kinds of step than there are)
+}
 
 void pause_guest_time(bool paused) {
     {

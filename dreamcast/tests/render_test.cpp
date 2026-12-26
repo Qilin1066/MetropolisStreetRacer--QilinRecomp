@@ -88,6 +88,7 @@ void bus_write(uint32_t a, uint32_t v, unsigned n) {
 void bus_write_block(uint32_t, const uint8_t*, unsigned) { std::abort(); }
 }
 namespace dreamcast {
+bool exact_time() { return false; }
 namespace {
 Dma2 channel2{};
 uint32_t completed_bytes = 0;
