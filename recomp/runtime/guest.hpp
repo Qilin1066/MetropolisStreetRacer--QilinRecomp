@@ -225,6 +225,7 @@ inline void check_store(uint32_t, uint32_t) {}
 uint32_t bus_read(uint32_t a, unsigned n);
 void bus_write(uint32_t a, uint32_t v, unsigned n);
 void bus_store32(uint32_t a, uint32_t v);
+void bus_store_pair(uint32_t a, uint32_t low, uint32_t high);
 void bus_flush_store_queue(uint32_t a, uint32_t pc);
 #define QILIN_HW_LOAD(a, n) \
     if (!::qilin::rt::in_ram(a)) [[unlikely]] return ::qilin::rt::bus_read(a, n)
@@ -506,11 +507,7 @@ inline void st_pair(uint32_t a, const uint32_t* bank, unsigned n) {
         return;
     }
 #else
-    if (!in_ram(a)) [[unlikely]] {
-        bus_write(a, bank[n + kPairLow], 4);
-        bus_write(a + 4, bank[n + 1 - kPairLow], 4);
-        return;
-    }
+    if (!in_ram(a)) [[unlikely]] return bus_store_pair(a, bank[n + kPairLow], bank[n + 1 - kPairLow]);
 #endif
     check_store(a, 8);
     std::memcpy(g_mem + view(a), &bank[n + kPairLow], 4);
@@ -636,9 +633,39 @@ inline double turn_sin(uint32_t angle) {
     if (v == 0.0) return 0.0;  // a whole or half turn: +0, never -0
     return quadrant >= 2 ? -v : v;
 }
-inline void fsca(uint32_t fpul, uint32_t* bank, unsigned n) {
+inline void fsca_worked_out(uint32_t fpul, uint32_t* bank, unsigned n) {
     bank[n] = out(static_cast<float>(turn_sin(fpul)));
     bank[n + 1] = out(static_cast<float>(turn_sin(fpul + 0x4000)));  // cos x = sin(x + quarter turn)
+}
+// The same from a table of a quarter turn, made once at the start, rounded to nearest: the games turn
+// hundreds of things a picture. (Rounding toward zero, which they ask for around a few conversions,
+// changes the last bit: worked out then.)
+struct SineTable {
+    uint32_t quarter[0x4001];
+    SineTable() {
+        for (uint32_t k = 0; k <= 0x4000; ++k) quarter[k] = out(static_cast<float>(turn_sin(k)));
+    }
+    uint32_t operator()(uint32_t angle) const {
+        const uint32_t r = angle & 0x3FFFu, v = quarter[angle & 0x4000u ? 0x4000u - r : r];
+        return v && (angle & 0x8000u) ? v | 0x80000000u : v;  // (a whole or half turn: +0)
+    }
+};
+inline const SineTable g_sine;
+inline bool rounds_to_nearest() {
+#if defined(QILIN_FTRV_SSE2)
+    return (_mm_getcsr() & 0x6000u) == 0;
+#elif defined(__aarch64__) && defined(__GNUC__)
+    uint64_t fpcr;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    return (fpcr >> 22 & 3u) == 0;
+#else
+    return std::fegetround() == FE_TONEAREST;
+#endif
+}
+inline void fsca(uint32_t fpul, uint32_t* bank, unsigned n) {
+    if (!rounds_to_nearest()) [[unlikely]] return fsca_worked_out(fpul, bank, n);
+    bank[n] = g_sine(fpul);
+    bank[n + 1] = g_sine(fpul + 0x4000u);
 }
 
 // SR as stc sr reads it, with T in a local.

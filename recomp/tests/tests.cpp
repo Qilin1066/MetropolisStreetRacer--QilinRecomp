@@ -1485,6 +1485,18 @@ void test_floating_point() {
     CHECK(bank[0] == 0x3F3504F3u && bank[1] == 0x3F3504F3u);
     fsca(0x1C000, bank, 0);  // three quarters (bits above 16 ignored)
     CHECK(bank[0] == bits(-1.0f) && bank[1] == 0);
+    // Every angle, from the table or worked out, in both rounding modes.
+    for (const int mode : {FE_TONEAREST, FE_TOWARDZERO}) {
+        std::fesetround(mode);
+        unsigned differ = 0;
+        for (uint32_t angle = 0; angle < 0x10000u; ++angle) {
+            uint32_t a[2], b[2];
+            fsca(angle, a, 0), fsca_worked_out(angle, b, 0);
+            differ += a[0] != b[0] || a[1] != b[1];
+        }
+        std::fesetround(FE_TONEAREST);
+        CHECK(differ == 0);
+    }
     // Loading FPSCR: no exception enables (round to zero is tested with the helpers).
     uint32_t fpscr = 0;
     lds_fpscr(fpscr, 0x00040000u, 0);
@@ -3096,6 +3108,11 @@ void test_gdrom_calls() {
     const uint32_t read = call(0, 17, kParams);
     CHECK(events == 3 && std::memcmp(rt::g_mem + kBuffer, s.at(45001), 4096) == 0);
     CHECK(call(1, read, kStatus) == 2 && rt::ld32(kStatus + 8) == 4096);
+    // The game's handler reports the end (call 5), which acknowledges the event, once a call.
+    static uint32_t cleared = 0, acknowledged = 0;
+    cleared = acknowledged = 0;
+    rt::map({0x005F6900u, 0x005F6904u, "the system bus's status", nullptr, [](uint32_t, uint32_t v, unsigned) { cleared |= v, ++acknowledged; }});
+    CHECK(call(5, 0, 0) == 0 && cleared == 1u << 14 && acknowledged == 1);
     // The high-density area's table of contents: each track's control, adr 1 and frame address;
     // the first and last tracks; the lead-out.
     rt::st32(kParams, 1), rt::st32(kParams + 4, kBuffer);
