@@ -6,20 +6,24 @@
 // envelope (attack, decays, release, key-rate scaling, LPSLNK, the monitor's
 // stage and level), the filter and its envelope, the LFO's level and the effects DSP (sends, coefficients, TEMP's ring,
 // the memory ring's float words, the effect mixer's level and pan); ADPCM's 15-bit difference and the output's DC blocking;
-// a thread's access time (sync_to).
+// a thread's access time (sync_to); CD audio from a drive that is asleep for 3 seconds: at a track's
+// start, in its middle, at its loop, at a change of track, at the disc's end, and stopped during a read.
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "cd_audio.hpp"
 #include "qilin/host/audio.hpp"
 #include "sound.hpp"
 #include "system.hpp"
@@ -111,6 +115,209 @@ struct Adpcm {
         return signal;
     }
 };
+
+// A disc of two audio tracks whose samples say where they are from, in a drive that can fall asleep: a
+// read then takes until it is woken, or 3 seconds.
+constexpr uint32_t kFirstTrack = 1000, kSecondTrack = 1600, kDiscEnd = 2200, kDamaged = 1500;  // 8 seconds each
+struct Drive {
+    std::mutex mutex;
+    std::condition_variable woken;
+    bool asleep = false;
+    unsigned reads = 0;  // begun
+    void sleep() {
+        const std::lock_guard held(mutex);
+        asleep = true;
+    }
+    void wake() {
+        {
+            const std::lock_guard held(mutex);
+            asleep = false;
+        }
+        woken.notify_all();
+    }
+    // Until it has nothing more to read.
+    void settle() {
+        for (unsigned before = ~0u;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            const std::lock_guard held(mutex);
+            if (reads == before) return;
+            before = reads;
+        }
+    }
+} g_drive;
+int16_t disc_left(uint32_t sector) { return static_cast<int16_t>(sector * 3); }
+int16_t disc_right(uint32_t frame) { return static_cast<int16_t>(frame + 1); }
+struct Disc final : dreamcast::CdAudio {
+    struct Reader final : dreamcast::CdAudioReader {
+        std::expected<void, std::string> read(uint32_t sector, uint32_t count, std::vector<int16_t>& out) override {
+            std::unique_lock held(g_drive.mutex);
+            ++g_drive.reads;
+            g_drive.woken.wait_for(held, std::chrono::seconds(3), [] { return !g_drive.asleep; });
+            if (sector < kFirstTrack || sector + count > kDiscEnd) return std::unexpected("outside the disc");
+            if (sector <= kDamaged && kDamaged < sector + count) return std::unexpected("a damaged sector");
+            out.clear();
+            for (uint32_t s = sector; s < sector + count; ++s)
+                for (uint32_t k = 0; k < 588; ++k) out.push_back(disc_left(s)), out.push_back(disc_right(k));
+            return {};
+        }
+    };
+    std::vector<dreamcast::CdTrack> tracks() const override {
+        return {{1, false, 0, 500}, {2, true, kFirstTrack, kSecondTrack}, {3, true, kSecondTrack, kDiscEnd}};
+    }
+    std::unique_ptr<dreamcast::CdAudioReader> reader() const override { return std::make_unique<Reader>(); }
+};
+
+// What comes out over some seconds, against what the play from sector `start` (up to `end`, then again from
+// the start) should give there, with an effect of one level on both sides all the time.
+struct Heard {
+    uint64_t music = 0, silent = 0, wrong = 0;
+    uint64_t first_silent = UINT64_MAX;  // frames into this listening
+    bool place = true;                   // the guest's view of the play, at every step
+    double longest = 0;                  // seconds a step held the caller
+};
+struct Listener {
+    uint32_t start, end;
+    bool repeats;
+    int effect;
+    uint64_t played = 0;  // frames since the play began
+    Heard listen(double seconds) {
+        Heard h;
+        const uint64_t length = uint64_t{end - start} * 588;
+        for (uint64_t left = static_cast<uint64_t>(seconds * dreamcast::sound::kRate), done = 0; left;) {
+            const uint64_t step = std::min<uint64_t>(left, 441);
+            const auto began = std::chrono::steady_clock::now();
+            const std::vector<int16_t> out = play(step);
+            h.longest = std::max(h.longest, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+            for (uint64_t k = 0; k < step; ++k, ++played, ++done) {
+                const bool on = repeats || played < length;
+                const auto sector = static_cast<uint32_t>(start + played % length / 588), frame = static_cast<uint32_t>(played % length % 588);
+                const int l = out[2 * k] - effect, r = out[2 * k + 1] - effect;
+                if (on && sector != kDamaged && l == disc_left(sector) && r == disc_right(frame)) ++h.music;
+                else if (l == 0 && r == 0) {
+                    if (on) ++h.silent, h.first_silent = std::min(h.first_silent, done);
+                } else ++h.wrong;
+            }
+            const auto held = dreamcast::sound::lock();
+            const auto state = dreamcast::sound::cd_state();
+            const bool on = repeats || played < length;
+            h.place = h.place && state.playing == on && state.completed == !on &&
+                      state.at == 150 + (on ? static_cast<uint32_t>(start + played % length / 588) : end);
+            left -= step;
+        }
+        return h;
+    }
+};
+
+bool cd_test() {
+    namespace sound = dreamcast::sound;
+    bool passed = true;
+    static const Disc disc;
+    {
+        auto held = sound::lock();
+        sound::attach(g_regs, g_ram, &disc);
+    }
+    word(0x2040, 0xF1F), word(0x2044, 0xF0F);  // the disc's left to the left, its right to the right, at full level
+    // An effect that goes on through it all: a loop of one level.
+    constexpr int kEffect = 1500;
+    for (unsigned k = 0; k < 8; ++k) {
+        const int16_t level = kEffect;
+        std::memcpy(g_ram + 0xA000 + 2 * k, &level, 2);
+    }
+    set_up(30, [] { Voice v; v.address = 0xA000; v.loop = true; v.lea = 8; return v; }());
+    key(30, true);
+    play(100);
+
+    const auto start = [&](unsigned track, uint32_t repeats) {
+        auto held = sound::lock();
+        sound::cd_play(track, track, repeats);
+        return Listener{track == 2 ? kFirstTrack : kSecondTrack, track == 2 ? kSecondTrack : kDiscEnd, repeats != 0, kEffect};
+    };
+    const auto frames = [](double seconds) { return static_cast<uint64_t>(seconds * sound::kRate); };
+    const auto sound_goes_on = [&](const Heard& h, const char* where) {
+        const std::string at = where;
+        passed &= expect(h.wrong == 0, (at + ": the music is its own samples at their place, or silence, and the effect goes on").c_str());
+        passed &= expect(h.place, (at + ": the guest sees the play where the console has it").c_str());
+        passed &= expect(h.longest < 0.5, (at + ": the mixer never waits for the drive").c_str());
+    };
+
+    // The drive is asleep when a track starts: its first second is there already, then the music is silent
+    // until the drive has woken, and goes on at its place.
+    g_drive.settle();
+    g_drive.sleep();
+    Listener music = start(2, 15);
+    Heard h = music.listen(3);
+    sound_goes_on(h, "asleep at a track's start");
+    passed &= expect(h.first_silent >= frames(1.2) && h.silent > frames(1), "asleep at a track's start: over a second of it plays all the same");
+    g_drive.wake();
+    g_drive.settle();
+    h = music.listen(0.5);
+    passed &= expect(h.silent == 0 && h.wrong == 0, "the drive awake: the music goes on at the right place");
+
+    // In the middle: 3 seconds are bridged (but for the one sector that can't be read).
+    g_drive.settle();
+    g_drive.sleep();
+    h = music.listen(3);
+    sound_goes_on(h, "asleep in the middle");
+    passed &= expect(h.silent == 0, "asleep in the middle: 3 seconds are bridged");
+    g_drive.wake();
+    g_drive.settle();
+    h = music.listen(0.6);
+    passed &= expect(h.silent == 588 && h.wrong == 0, "a sector that can't be read is silent, and nothing beside it");
+
+    // At the loop.
+    g_drive.settle();
+    g_drive.sleep();
+    h = music.listen(3);
+    sound_goes_on(h, "asleep at the loop");
+    passed &= expect(h.silent == 0 && music.played > uint64_t{600} * 588, "asleep at the loop: 3 seconds over it are bridged");
+
+    // A change of track, the drive still asleep, then the disc's end.
+    music = start(3, 0);
+    h = music.listen(1.2);
+    sound_goes_on(h, "asleep at a change of track");
+    passed &= expect(h.silent == 0, "asleep at a change of track: the new one starts at once");
+    g_drive.wake();
+    g_drive.settle();
+    h = music.listen(4.5);  // (played faster than a drive is ever asked for it: only the place counts here)
+    passed &= expect(h.wrong == 0 && h.place, "the track plays on");
+    g_drive.settle();
+    g_drive.sleep();
+    h = music.listen(3);
+    sound_goes_on(h, "asleep at the end of the disc");
+    passed &= expect(h.silent == 0 && music.played > uint64_t{600} * 588, "asleep at the end of the disc: the last seconds are bridged, and it ends in time");
+
+    // Stopped during a read, and on again.
+    music = start(2, 0);
+    h = music.listen(2);
+    {
+        const auto began = std::chrono::steady_clock::now();
+        auto held = sound::lock();
+        sound::cd_pause();
+        const auto state = sound::cd_state();
+        passed &= expect(!state.playing && !state.completed && state.at == 150 + kFirstTrack + 150, "stopped during a read: the place stays");
+        passed &= expect(std::chrono::steady_clock::now() - began < std::chrono::milliseconds(500), "a stop doesn't wait for the read");
+    }
+    {
+        const auto out = play(2000);
+        passed &= expect(std::ranges::all_of(out, [](int16_t s) { return s == kEffect; }), "stopped: the effect alone");
+    }
+    g_drive.wake();
+    g_drive.settle();
+    {
+        auto held = sound::lock();
+        sound::cd_resume();
+    }
+    h = music.listen(1);
+    passed &= expect(h.silent == 0 && h.wrong == 0 && h.place, "on again: from where it was stopped");
+    {
+        auto held = sound::lock();
+        sound::cd_pause();
+        sound::attach(g_regs, g_ram, nullptr);
+    }
+    stop(30);
+    word(0x2040, 0), word(0x2044, 0);
+    return passed;
+}
 
 }  // namespace
 
@@ -675,5 +882,6 @@ int main() {
         sound::block_dc(false);
     }
 
+    passed &= cd_test();
     return passed ? 0 : 1;
 }

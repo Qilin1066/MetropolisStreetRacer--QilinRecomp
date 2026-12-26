@@ -67,7 +67,6 @@
 #include <cstring>
 #include <exception>
 #include <numbers>
-#include <future>
 #include <initializer_list>
 #include <memory>
 #include <system_error>
@@ -76,6 +75,7 @@
 #include <vector>
 
 #include "cd_audio.hpp"
+#include "cd_stream.hpp"
 #include "clock.hpp"
 #include "path.hpp"
 #include "qilin/host/audio.hpp"
@@ -527,126 +527,22 @@ void skip_channel(Channel& c, uint32_t lsa, uint32_t lea, bool loop, uint32_t pi
     }
 }
 
-// CD audio: the drive's play.
+// A capture is on (QILIN_WAV): every sample goes into it, none dropped as stale (sync()).
+std::atomic<bool> g_capturing{false};
+
+// CD audio: the drive's play, by guest time; its samples come from a thread that reads ahead (cd_stream.hpp).
 struct Cd {
     bool playing = false;
     uint32_t start = 0, end = 0, repeats = 0, at = 0;
     uint32_t frame = 0;  // the sample frame within the sector at `at`
-    std::vector<int16_t> buffer;  // sectors from `buffered`
-    uint32_t buffered = 0;
-    // The disc is read off the sound lock, ahead of the play: the sectors
-    // after the buffer's (or the play's start again, at its end with a repeat
-    // left) are read into `ahead` by a task while the buffer plays. The
-    // reader keeps the track's file open; only that task or, when none is
-    // running, the lock's holder uses it.
-    std::unique_ptr<CdAudioReader> reader;
-    std::vector<int16_t> ahead;
-    std::vector<int16_t> recovery; // Reused while retrying smaller reads on demand.
-    uint32_t ahead_from = 0, ahead_count = 0;
-    bool read_error_reported = false;
-    bool read_ahead_unavailable = false;
-    // Destroy the future first so the task finishes before its reader and output go away.
-    std::future<bool> reading;
+    uint64_t silent = 0;  // frames in a row the drive hasn't given in time
 } g_cd;
-// The read-ahead: 64 sectors, 853 ms of play to read the next in. (16, 213 ms, was too little for a busy
-// disk: the mixer then waited for the read under the sound lock and its sound was thrown away as stale.)
-constexpr uint32_t kFrameOffset = 150, kFramesPerSector = 588, kReadAhead = 64, kFirstRead = 16;
-constexpr size_t kSamplesPerSector = 2 * kFramesPerSector;
+std::unique_ptr<CdStream> g_cd_stream;  // null: no disc, or none with audio
+std::atomic<bool> g_cd_error_reported{false};  // (set by the reading thread, cleared at a play)
+constexpr uint32_t kFrameOffset = 150, kFramesPerSector = 588;
 
-std::expected<void, std::string> read_cd_samples(uint32_t sector, uint32_t count, std::vector<int16_t>& samples) {
-    try {
-        if (!g_cd.reader) g_cd.reader = g_disc->reader();
-        if (auto read = g_cd.reader->read(sector, count, samples); !read) return read;
-        if (samples.size() != count * kSamplesPerSector)
-            return std::unexpected("the disc reader returned an incomplete PCM buffer");
-        return {};
-    } catch (const std::exception& e) {
-        return std::unexpected(e.what());
-    }
-}
-
-// A read can cross a data track, a gap, or a damaged sector. Retry smaller
-// ranges to retain the audio on either side. A failed leaf remains silent.
-void recover_cd_range(uint32_t sector, uint32_t count, int16_t* output, bool split = false) {
-    if (!split) {
-        const auto read = read_cd_samples(sector, count, g_cd.recovery);
-        if (read) {
-            std::copy(g_cd.recovery.begin(), g_cd.recovery.end(), output);
-            return;
-        }
-        if (count == 1) {
-            if (!g_cd.read_error_reported) {
-                rt::log("sound: CD audio at sector %u: %s; playing silence for unreadable sectors", sector, read.error().c_str());
-                g_cd.read_error_reported = true;
-            }
-            return;
-        }
-    }
-    const uint32_t half = count / 2;
-    recover_cd_range(sector, half, output);
-    recover_cd_range(sector + half, count - half, output + half * kSamplesPerSector);
-}
-
-// Use completed read-ahead even if playback advanced into the middle of it.
-void cd_fill(uint32_t sector) {
-    const uint32_t end = g_cd.end - kFrameOffset;
-    const bool prefetched = g_cd.reading.valid() && g_cd.reading.get();
-    uint32_t next;
-    if (prefetched && sector >= g_cd.ahead_from && sector - g_cd.ahead_from < g_cd.ahead_count) {
-        g_cd.buffered = g_cd.ahead_from;
-        next = std::min(end, g_cd.ahead_from + g_cd.ahead_count);
-        g_cd.buffer.swap(g_cd.ahead);
-        g_cd.buffer.resize((next - g_cd.buffered) * kSamplesPerSector);
-    } else {
-        const uint32_t count = std::min(kFirstRead, end - sector);  // (read while the mixer waits: a short one)
-        g_cd.buffered = sector;
-        next = sector + count;
-        if (auto read = read_cd_samples(sector, count, g_cd.buffer); !read) {
-            g_cd.buffer.assign(count * kSamplesPerSector, 0);
-            if (count > 1) {
-                recover_cd_range(sector, count, g_cd.buffer.data(), true);
-            } else if (!g_cd.read_error_reported) {
-                rt::log("sound: CD audio at sector %u: %s; playing silence for unreadable sectors", sector, read.error().c_str());
-                g_cd.read_error_reported = true;
-            }
-        }
-    }
-    if (g_cd.read_ahead_unavailable || !g_cd.reader) return;
-    // What plays next, as far as the play is known now.
-    if (next >= end) {
-        if (g_cd.repeats == 0) return;
-        next = g_cd.start - kFrameOffset;
-    }
-    g_cd.ahead_from = next, g_cd.ahead_count = std::min(kReadAhead, end - next);
-    try {
-        g_cd.reading = std::async(std::launch::async, [from = next, n = g_cd.ahead_count] {
-            return read_cd_samples(from, n, g_cd.ahead).has_value();
-        });
-    } catch (const std::exception& e) {
-        g_cd.read_ahead_unavailable = true;
-        rt::log("sound: CD audio read-ahead unavailable (%s); reading on demand", e.what());
-    }
-}
-
-// The play's first sectors, read off the lock from the moment the play starts, so the mixer
-// (or the guest's thread, whichever syncs first) waits only for what is left of the read rather
-// than making all of it under the sound lock. A read still running for an earlier play is
-// waited for by this one's task, in order: both use the one reader and buffer.
-void cd_read_first() {
-    if (g_cd.read_ahead_unavailable || !g_disc) return;
-    const uint32_t from = g_cd.start - kFrameOffset, count = std::min(kFirstRead, g_cd.end - g_cd.start);
-    std::future<bool> previous = std::move(g_cd.reading);
-    g_cd.ahead_from = from, g_cd.ahead_count = count;
-    try {
-        g_cd.reading = std::async(std::launch::async, [earlier = std::move(previous), from, count]() mutable {
-            if (earlier.valid()) earlier.wait();
-            return read_cd_samples(from, count, g_cd.ahead).has_value();
-        });
-    } catch (const std::exception& e) {
-        g_cd.read_ahead_unavailable = true;
-        g_cd.ahead_count = 0;
-        rt::log("sound: CD audio read-ahead unavailable (%s); reading on demand", e.what());
-    }
+CdStream::Play cd_place() {
+    return {g_cd.start - kFrameOffset, g_cd.end - kFrameOffset, g_cd.repeats, g_cd.at - kFrameOffset};
 }
 
 void skip_cd(uint64_t frames) {
@@ -695,20 +591,27 @@ struct Stereo {
 };
 
 // `raw`, if not null: the disc's own samples, for the DSP's inputs (EXTS).
+// What the drive hasn't given yet is silence, and the play goes on: this runs with the sound lock held.
 void mix_cd(Stereo* out, size_t frames, const float (&left)[2], const float (&right)[2], Stereo* raw) {
     while (frames && g_cd.playing) {
-        const uint32_t sector = g_cd.at - kFrameOffset;
-        const size_t buffered_sectors = g_cd.buffer.size() / kSamplesPerSector;
-        if (sector < g_cd.buffered || sector - g_cd.buffered >= buffered_sectors) cd_fill(sector);
-
-        const size_t first = size_t{sector - g_cd.buffered} * kFramesPerSector + g_cd.frame;
-        const size_t count = std::min(frames, g_cd.buffer.size() / 2 - first);
-        const int16_t* pcm = g_cd.buffer.data() + 2 * first;
-        for (size_t i = 0; i < count; ++i) {
-            const float l = pcm[2 * i], r = pcm[2 * i + 1];
-            out[i].left += l * left[0] + r * left[1];
-            out[i].right += l * right[0] + r * right[1];
-            if (raw) raw[i] = {l, r};
+        uint32_t sectors = 1;
+        const int16_t* pcm = nullptr;
+        // (A capture is the record of what the chip played: it waits, on a run that isn't played by ear.)
+        if (g_cd_stream) pcm = g_capturing.load(std::memory_order_relaxed) ? g_cd_stream->wait(cd_place(), sectors) : g_cd_stream->find(cd_place(), sectors);
+        const size_t count = std::min(frames, size_t{sectors} * kFramesPerSector - g_cd.frame);
+        if (pcm) {
+            if (g_cd.silent >= kRate / 10)
+                rt::log("sound: the disc's drive was late: %.1f s of the music were silent", double(g_cd.silent) / kRate);
+            g_cd.silent = 0;
+            pcm += size_t{2} * g_cd.frame;
+            for (size_t i = 0; i < count; ++i) {
+                const float l = pcm[2 * i], r = pcm[2 * i + 1];
+                out[i].left += l * left[0] + r * left[1];
+                out[i].right += l * right[0] + r * right[1];
+                if (raw) raw[i] = {l, r};
+            }
+        } else {
+            g_cd.silent += count;
         }
         skip_cd(count);
         frames -= count;
@@ -995,8 +898,10 @@ void render(size_t samples, uint64_t skipped) {
                 cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
             }
         } else {
-            // Keep drive position and repeats current without reading muted PCM.
+            // Keep drive position and repeats current without mixing muted PCM; the read-ahead follows,
+            // so the music is there when it is turned up again.
             skip_cd(samples);
+            if (uint32_t sectors = 0; g_cd.playing && g_cd_stream) (void)g_cd_stream->find(cd_place(), sectors);
             if (!count) return;
         }
     }
@@ -1101,8 +1006,6 @@ std::mutex g_wav_mutex;
 std::FILE* g_wav = nullptr;
 uint32_t g_wav_bytes = 0;
 std::chrono::steady_clock::time_point g_wav_header_due{};  // the next time the header is brought up to date
-// A capture is on (QILIN_WAV): every sample goes into it, none dropped as stale (sync()).
-std::atomic<bool> g_capturing{false};
 
 void wav_header() {
     auto le32 = [](uint8_t* p, uint32_t v) { for (int k = 0; k < 4; ++k) p[k] = static_cast<uint8_t>(v >> (8 * k)); };
@@ -1151,8 +1054,13 @@ bool lock_wanted() { return g_lock_waiters.load(std::memory_order_relaxed) != 0;
 
 void attach(const uint8_t* registers, uint8_t* ram, const CdAudio* disc) {
     if (disc != g_disc) {
-        if (g_cd.reading.valid()) g_cd.reading.wait();
+        g_cd_stream.reset();  // (a read under way ends first: it uses the disc)
         g_cd = Cd{};
+        if (disc && std::ranges::any_of(disc->tracks(), &CdTrack::audio))
+            g_cd_stream = std::make_unique<CdStream>(*disc, [](uint32_t sector, const char* why) {
+                if (!g_cd_error_reported.exchange(true))
+                    rt::log("sound: CD audio at sector %u: %s; playing silence for unreadable sectors", sector, why);
+            });
     }
     g_regs = registers, g_ram = ram, g_disc = disc;
 }
@@ -1258,11 +1166,10 @@ void cd_play(unsigned first, unsigned last, uint32_t repeats) {
         rt::fatal("sound: CD play of tracks %u to %u, %u repeats", first, last, repeats);
     static const bool trace = std::getenv("QILIN_TRACE_SOUND") != nullptr;
     if (trace) std::fprintf(stderr, "sound: CD play of tracks %u to %u, %u repeats\n", first, last, repeats);
-    g_cd.playing = true, g_cd.repeats = repeats, g_cd.frame = 0;
+    g_cd.playing = true, g_cd.repeats = repeats, g_cd.frame = 0, g_cd.silent = 0;
     g_cd.start = from->start + kFrameOffset, g_cd.end = to->end + kFrameOffset, g_cd.at = g_cd.start;
-    g_cd.buffer.clear();
-    g_cd.read_error_reported = false;
-    cd_read_first();
+    g_cd_error_reported.store(false);
+    if (g_cd_stream) g_cd_stream->begin(cd_place());
 }
 void cd_pause() {
     sync();
