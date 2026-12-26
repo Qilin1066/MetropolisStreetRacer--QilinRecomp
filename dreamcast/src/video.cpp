@@ -33,6 +33,7 @@
 #include "qilin/host/audio.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/picture_rate.hpp"
+#include "qilin/host/player_language.hpp"
 #include "qilin/host/quit_request.hpp"
 #include "qilin/host/screen_rest.hpp"
 #include "qilin/host/start_mark.hpp"
@@ -488,6 +489,15 @@ void start() {
         rt::log("saves: restore request: %s", restore_problem.c_str());
     std::vector<std::string> settings_problems;
     g_settings = load_settings(g_data, &settings_problems);
+    const char* const no_window = std::getenv("QILIN_HEADLESS");
+    if (g_settings.first_start && !(no_window && *no_window && *no_window != '0')) {
+        const int own = qilin::host::players_language({"ja", "en", "de", "fr", "es"}, game::has_language);
+        if (own > 0 && unsigned(own) != g_settings.language) {
+            g_settings.language = unsigned(own);
+            save_settings(g_data, g_settings);
+            rt::log("settings: the first start, in this computer's language (%d)", own);
+        }
+    }
     game::set_console(g_settings.language, g_settings.stereo);
     sound::set_device(g_settings.sound_device);
     // The game's own sound option writes the console's setting: keep it.

@@ -20,6 +20,8 @@ void timer_interrupt(qilin::rt::Context& c, uint32_t intevt);
 // The console's own settings the game reads: its language (1 English,
 // 2 German, 3 French, 4 Spanish) and stereo or mono sound.
 void set_console(unsigned language, bool stereo);
+// The disc is known to have its text in this language: the first start then takes the player's own.
+bool has_language(unsigned language);
 // Called when the game changes the console's sound mode itself (the system
 // software writes it to flash memory): the settings file keeps it.
 void on_sound_mode(void (*save)(bool stereo));

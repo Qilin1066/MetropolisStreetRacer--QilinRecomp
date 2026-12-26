@@ -38,7 +38,16 @@ namespace {
 
 constexpr uint64_t kHintMs = 8000;     // how long the hint shows at the start
 constexpr uint64_t kCaptureMs = 6000;  // how long a control waits to be pressed
+#if defined(__ANDROID__)
+constexpr const char* kHint = "Back (controller: Back + Start): settings";
+constexpr const char* kKeys = "Back (controller: Back + Start): this menu.";
+#elif defined(QILIN_IOS)
+constexpr const char* kHint = "Controller: Back + Start (keyboard: F1 or Esc): settings";
+constexpr const char* kKeys = "Controller: Back + Start (keyboard: F1 or Esc): this menu.";
+#else
 constexpr const char* kHint = "F1 or Esc (controller: Back + Start): settings";
+constexpr const char* kKeys = "F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: capture frames for a report. F11 or Alt+Enter: full screen.";
+#endif
 constexpr uint64_t kBannerMs = 6000;    // how long a capture's file name shows
 constexpr unsigned kCaptureFrames = 4;  // F9: this many pictures in a row
 constexpr const char* kLanguages[] = {"", "English", "German", "French", "Spanish"};
@@ -935,7 +944,7 @@ void Menu::controls_page() {
         note_.clear();
     }
     ImGui::TextDisabled("An input on one control moves there from another.");
-    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: capture frames for a report. F11 or Alt+Enter: full screen.");
+    ImGui::TextDisabled("%s", kKeys);
 }
 
 void Menu::display_page() {
@@ -1224,8 +1233,10 @@ void Menu::game_page() {
     if (ImGui::Button("Open the data folder")) open_data_folder();
 #endif
     if (!about_note_.empty()) ImGui::TextWrapped("%s", about_note_.c_str());
-    ImGui::TextWrapped("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: capture frames for a report. F11 or Alt+Enter: "
-                       "full screen. F12: a screenshot (screenshots/ in the data folder).");
+    ImGui::TextWrapped("%s", kKeys);
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+    ImGui::TextWrapped("F12: a screenshot (screenshots/ in the data folder).");
+#endif
     ImGui::TextWrapped(QILIN_APP_TITLE " QilinRecomp %s: a static recompilation, the game's own code compiled for this computer.",
                        QILIN_VERSION);
     ImGui::TextWrapped("Graphics: Vulkan; SMAA and AMD FidelityFX FSR 1 (MIT). Window, sound and input: SDL3 (zlib). Menu: Dear ImGui (MIT).");
