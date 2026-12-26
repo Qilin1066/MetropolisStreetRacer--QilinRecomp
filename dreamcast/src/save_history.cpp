@@ -4,6 +4,7 @@
 #include "path.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <cerrno>
 #include <chrono>
@@ -132,6 +133,7 @@ namespace {
 
 std::mutex g_writers_m;
 std::vector<SaveWriter*> g_writers;  // (static writers: never removed)
+std::atomic<bool> g_news{false};     // a writer has news_ (take_save_news)
 
 }  // namespace
 
@@ -142,6 +144,7 @@ void SaveWriter::set_file(const fs::path& file) {
     file_ = file;
     next_.clear();
     failed_ = false;
+    news_ = SaveNews::none;
     last_post_.reset();
     backup_pending_ = false;
 }
@@ -166,7 +169,7 @@ void SaveWriter::post(const uint8_t* data, size_t n) {
         if (!last_post_ || posted - *last_post_ > std::chrono::seconds(2)) backup_pending_ = true;
         last_post_ = posted;
         if (!pending_) qilin::host::write_posted();  // (a crash waits for it: settle_writes)
-        pending_ = true;
+        pending_ = true, again_ = false;
     }
     wake_.notify_one();
 }
@@ -176,13 +179,18 @@ bool SaveWriter::failed() const {
     return failed_;
 }
 
+SaveNews SaveWriter::take_news() {
+    const std::lock_guard lock(m_);
+    return std::exchange(news_, SaveNews::none);
+}
+
 void SaveWriter::finish(bool retry_failed) {
     std::unique_lock lock(m_);
     const auto idle = [&] { return !pending_ && !busy_; };
     idle_.wait(lock, idle);
     if (!retry_failed || !failed_) return;
     qilin::host::write_posted();
-    pending_ = true;
+    pending_ = again_ = true;
     wake_.notify_one();
     idle_.wait(lock, idle);
 }
@@ -191,8 +199,18 @@ void SaveWriter::run() {
     std::vector<uint8_t> bytes;
     std::unique_lock lock(m_);
     for (;;) {
-        wake_.wait(lock, [&] { return pending_; });
+        const auto posted = [&] { return pending_; };
+        if (!failed_) {
+            wake_.wait(lock, posted);
+        } else if (!wake_.wait_for(lock, retry_, posted)) {
+            // A failed save's last block was tried again only by the next save or on quitting: the
+            // game believed it saved, and a program ended from outside lost it.
+            if (!failed_ || next_.empty()) continue;  // (another file by now)
+            qilin::host::write_posted();
+            pending_ = again_ = true;
+        }
         bytes.swap(next_);
+        const bool again = std::exchange(again_, false);  // (said and logged the first time)
         const bool backup = std::exchange(backup_pending_, false);
         pending_ = false, busy_ = true;
         // set_file waits for busy_ to clear, so the destination stays valid.
@@ -206,11 +224,11 @@ void SaveWriter::run() {
             // history folder not writable) is said, and the save is written all the same: the
             // game's save matters more than its history, and refusing it failed every save after.
             if (backup && !backup_save(file.parent_path(), qilin::utf8_path(file.filename()), error)) {
-                qilin::rt::log("saves: no history copy of %s before this save: %s (saved all the same)", what_, error.c_str());
+                if (!again) qilin::rt::log("saves: no history copy of %s before this save: %s (saved all the same)", what_, error.c_str());
                 error.clear();
             }
             ok = write_file_safely(file, bytes.data(), bytes.size(), error);
-            if (!ok) {
+            if (!ok && !again) {
                 qilin::rt::log("saves: cannot save %s to %s: %s", what_, qilin::utf8_path(file).c_str(), error.c_str());
             }
         } catch (const std::exception& error) {
@@ -225,10 +243,33 @@ void SaveWriter::run() {
             if (!pending_) bytes.swap(next_);
             if (backup) backup_pending_ = true;
         }
+        if (ok && failed_) {
+            qilin::rt::log("saves: %s is written now, after a write that failed", what_);
+            news_ = SaveNews::written, g_news = true;
+        } else if (!ok && !again) {
+            news_ = SaveNews::waits, g_news = true;
+        }
         failed_ = !ok;
         busy_ = false;
         if (!pending_) idle_.notify_all();
     }
+}
+
+SaveNews take_save_news() {
+    if (!g_news.exchange(false)) return SaveNews::none;
+    std::vector<SaveWriter*> writers;
+    {
+        const std::lock_guard all(g_writers_m);
+        writers = g_writers;
+    }
+    SaveNews news = SaveNews::none;
+    bool waiting = false;
+    for (SaveWriter* writer : writers) {
+        const SaveNews one = writer->take_news();
+        if (one == SaveNews::waits || news == SaveNews::none) news = one;
+        waiting |= writer->failed();
+    }
+    return news == SaveNews::written && waiting ? SaveNews::none : news;
 }
 
 bool finish_saves() {

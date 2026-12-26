@@ -59,6 +59,7 @@ public:
     // the game has parked, builds the menu's (or the hint's) drawing.
     void tick();
     bool quit_requested() const { return quit_; }
+    void quit_refused() { quit_ = false; }  // (a save the disk doesn't take: said first, video.cpp)
     // Said in the hint's place for a while, and in the menu (the settings file's mistakes at start).
     void notify(const std::string& text, uint64_t ms = 20000);
     // Opens the menu for the player, saying why (the game parks at its next vertical blank).

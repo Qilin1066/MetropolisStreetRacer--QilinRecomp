@@ -11,6 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- A save that can't be written (a full or locked drive, one taken out) is told on the screen, kept, and tried again every few seconds until it is written. If the last part of a save failed, the game said it had saved and only the log knew. Closing the game with such a save warns you once first.
 - Smoke, explosions and parts of the display no longer lose square or ragged pieces when many see-through things overlap in a picture the game draws in two parts.
 - Sound: on a Bluetooth headset whose microphone is in use, and other devices of a low sample rate, music and voices no longer have a harsh hiss or ringing over them. Every other device sounds exactly as before.
 - Music from the disc no longer stops the other sounds or holds up the game when the drive is slow to answer (one that was asleep, a card reader, a network folder). More than four seconds are read ahead; if the drive takes longer, only the music is silent, and it goes on at the right place.

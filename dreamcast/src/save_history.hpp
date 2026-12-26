@@ -48,6 +48,8 @@ bool cancel_save_restore(const std::filesystem::path& folder, std::string& error
 // the disk, then renamed over it, so a failure or a crash leaves the old one.
 bool write_file_safely(const std::filesystem::path& file, const uint8_t* data, size_t n, std::string& error);
 
+enum class SaveNews { none, waits, written };
+
 // A save file written off the game's thread. Each write replaces the whole
 // file safely (write_file_safely: a temporary file flushed to the disk, then
 // renamed), about 10 ms on an SSD and far more on a slow card, and a save is
@@ -61,16 +63,20 @@ class SaveWriter {
 public:
     // `what`: for the log ("the memory card"). Its thread runs until the
     // process ends: make it once and never destroy it (`*new SaveWriter`).
-    explicit SaveWriter(const char* what) : what_(what) {}
+    // `retry`: how long after a write that failed the same contents are tried again.
+    explicit SaveWriter(const char* what, std::chrono::milliseconds retry = std::chrono::seconds(5)) : what_(what), retry_(retry) {}
     SaveWriter(const SaveWriter&) = delete;
     SaveWriter& operator=(const SaveWriter&) = delete;
     // Set before the first post. Changing files waits for writes to the old one.
     void set_file(const std::filesystem::path& file);
     // The file's new contents, written soon.
     void post(const uint8_t* data, size_t n);
-    // Whether the last write failed (logged; the next post tries again with
-    // its contents): the caller tells the game its save didn't go through.
+    // Whether the last write failed (logged). Its contents are kept and tried again every few
+    // seconds, and at the next post with that one's, until they are written.
     bool failed() const;
+    // What to tell the player since the last call: a save that couldn't be written now (again at
+    // the next post that can't), or that one that had to wait is written.
+    SaveNews take_news();
     // Wait for posted writes. When requested, retry the latest failed image
     // once so shutdown can recover even if the game never posts again.
     void finish(bool retry_failed = false);
@@ -78,6 +84,8 @@ public:
 private:
     void run();
     const char* what_;
+    const std::chrono::milliseconds retry_;
+    SaveNews news_ = SaveNews::none;
     std::filesystem::path file_;
     mutable std::mutex m_;
     std::condition_variable wake_, idle_;
@@ -85,9 +93,13 @@ private:
     std::optional<std::chrono::steady_clock::time_point> last_post_;
     bool backup_pending_ = false;
     bool pending_ = false, busy_ = false, failed_ = false, started_ = false;
+    bool again_ = false;  // what is pending is a failed write's contents, and nothing newer
 };
 // Drain every writer and retry any final failed image once before quit or restart.
 bool finish_saves();
+// Every writer's news together (SaveWriter::take_news): a save that waits before one that was
+// written, and `written` only once none waits. Cheap: asked at every picture.
+SaveNews take_save_news();
 
 // Start this program again with its command line (the menu's "Restore and
 // restart"); main records the command line first.

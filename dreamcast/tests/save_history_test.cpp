@@ -507,6 +507,30 @@ int main() {
         check(!writer.failed() && !fs::exists(new_file), "switching files clears the old destination's failure");
     }
 
+    // The last write of a save fails, and the game writes nothing more: the player is told, and the
+    // writer tries again by itself until it is written.
+    {
+        const fs::path folder = dir / "retry";
+        const fs::path file = folder / "memory_card_a1.bin";
+        auto& writer = *new dreamcast::SaveWriter("the drive that comes back", std::chrono::milliseconds(20));
+        (void)dreamcast::take_save_news();
+        writer.set_file(file);
+        const auto last = image("the save's last block");
+        writer.post(reinterpret_cast<const uint8_t*>(last.data()), last.size());
+        writer.finish();
+        check(writer.failed() && dreamcast::take_save_news() == dreamcast::SaveNews::waits, "a save that can't be written is news");
+        check(!dreamcast::finish_saves() && !dreamcast::finish_saves(), "quitting tries it again, and knows it isn't written");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        check(writer.failed() && dreamcast::take_save_news() == dreamcast::SaveNews::none, "the tries in between are no news");
+        fs::create_directories(folder);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (writer.failed() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        check(!writer.failed() && read(file) == last, "written by itself once the drive is back");
+        check(dreamcast::take_save_news() == dreamcast::SaveNews::written && dreamcast::take_save_news() == dreamcast::SaveNews::none,
+              "that is news too, once");
+        check(dreamcast::finish_saves(), "nothing is left to write");
+    }
+
     // Saves written off the caller's thread (SaveWriter): a burst of posts
     // ends with the last one on the disk, the file as it was before the burst
     // kept in the history; a write that fails is reported, and the next post

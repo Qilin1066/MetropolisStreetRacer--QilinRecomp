@@ -615,7 +615,7 @@ struct Display::Impl {
     using WindowReader = std::function<void(std::vector<uint8_t>, uint32_t, uint32_t)>;
     std::vector<WindowReader> window_readers;
     uint64_t window_read_epoch = 0;
-    bool window_closed = false;
+    bool window_closed = false, closed_by_player = false;
 
     void finish_window_reads(std::vector<WindowReader>& readers, uint64_t epoch,
                              std::vector<uint8_t> pixels, uint32_t width, uint32_t height) {
@@ -1364,6 +1364,14 @@ bool Display::Impl::finish_gpu_work(std::chrono::milliseconds limit) {
     return !leaving_pending;
 }
 
+bool Display::stay_open() {
+    Impl& d = *impl_;
+    if (!d.window_closed || !d.closed_by_player) return false;
+    SDL_FlushEvent(SDL_EVENT_QUIT);  // (SDL adds it to the last window's close)
+    d.window_closed = d.closed_by_player = false;
+    return true;
+}
+
 bool Display::poll() {
     Impl& d = *impl_;
     if (!d.window) return true;
@@ -1432,6 +1440,12 @@ bool Display::poll() {
             clear_focus_input();
         }
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+            // (A Mac's Cmd+Q comes as the quit event alone.)
+#if defined(__APPLE__) && !defined(QILIN_IOS)
+            d.closed_by_player = true;
+#else
+            d.closed_by_player = e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+#endif
             d.close_window_reads();
             return false;
         }
