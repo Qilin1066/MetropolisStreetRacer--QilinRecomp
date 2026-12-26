@@ -147,6 +147,16 @@ void bus_store32(uint32_t a, uint32_t v) {
     if ((a & 0xFC000003u) != 0xE0000000u || g_trace) [[unlikely]] return bus_write(a, v, 4);
     std::memcpy(g_store_queues + (a & 0x3Cu), &v, 4);
 }
+// The same for a pair of registers.
+void bus_store_pair(uint32_t a, uint32_t low, uint32_t high) {
+    if ((a & 0xFC000007u) != 0xE0000000u || g_trace) [[unlikely]] {
+        bus_write(a, low, 4);
+        bus_write(a + 4, high, 4);
+        return;
+    }
+    std::memcpy(g_store_queues + (a & 0x38u), &low, 4);
+    std::memcpy(g_store_queues + (a & 0x38u) + 4, &high, 4);
+}
 
 void bus_write_block(uint32_t a, const uint8_t* data, unsigned n) {
     if (n % 4) nothing_there(a);

@@ -39,11 +39,13 @@
 #include "disc_audio.hpp"
 #include "frame_rate.hpp"
 #include "launcher.hpp"
+#include "loading.hpp"
 #include "movie.hpp"
 #include "program.hpp"
 #include "pvr.hpp"
 #include "rtc.hpp"
 #include "save_history.hpp"
+#include "scene.hpp"
 #include "sound.hpp"
 #include "sh4.hpp"
 #include "ta.hpp"
@@ -397,6 +399,8 @@ int run(int argc, char** argv) {
         argument_block = places->argument_block;
         msr::install_console_settings(*places);
         msr::install_time_zone(*places);
+        msr::install_scene(*places);
+        msr::install_loading(*places);
         // The refresh the program starts with, from its file (where it's loaded: kProgram).
         double own_refresh = 60.0;
         if (const uint32_t at = places->frame_rate.refresh - kProgram; at < disc.program.size() && disc.program.size() - at >= 4) {

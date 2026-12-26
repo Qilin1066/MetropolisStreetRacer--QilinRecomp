@@ -450,9 +450,15 @@ void gd_abort(rt::Context& c) {
 // system software then calls r4(r5). That callback is how the game's loader learns a stream's
 // piece has arrived (0x8C02E114, setting the flag 0x8C02DD28 waits for). Called once for each
 // DMA that has ended; other calls (the handler runs for other events too) do nothing.
+// It acknowledges the event first, as the handler leaves that to it: the event's bit in the system
+// bus's interrupt status, written back. (Left set, the interrupt came again and again from a game's
+// first DMA on: the handler ran thousands of times a picture, for nothing.) Before the callback,
+// whose own DMA's end is the next event.
+constexpr uint32_t kBusStatus = 0xA05F6900u, kDmaEndBit = 1u << 14;  // event 0xA40, the normal ones' fifteenth
 void gd_dma_end(rt::Context& c) {
     const uint32_t fn = c.r[4], arg = c.r[5];
     c.r[0] = 0;
+    rt::bus_write(kBusStatus, kDmaEndBit, 4);
     if (!g_dma_end_unreported) return;
     g_dma_end_unreported = false;  // reported, with a function to call or none
     if (fn == 0) return;

@@ -2,6 +2,7 @@
 #include "system.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -64,6 +65,10 @@ std::vector<Wrapper>& wrapper_registry() {
     static std::vector<Wrapper> r;
     return r;
 }
+// The wrappers again, by their entry: some are called for every byte of a file, or thousands of
+// times a picture. (One whose place is taken is found in the list.)
+std::array<Wrapper, 256> g_wrapper_at{};
+Wrapper& wrapper_at(uint32_t entry) { return g_wrapper_at[(entry >> 1 ^ entry >> 9) & 255u]; }
 }  // namespace
 
 void provide_wrappers(std::span<const Wrapper> wrappers) {
@@ -72,13 +77,19 @@ void provide_wrappers(std::span<const Wrapper> wrappers) {
         if (std::any_of(r.begin(), r.end(), [&](const Wrapper& o) { return o.entry == w.entry; }))
             fatal("%08X is wrapped twice (%s)", w.entry, w.name);
         r.push_back(w);
+        if (Wrapper& at = wrapper_at(w.entry); !at.fn) at = w;
     }
 }
 
 void wrapped(Context& c, uint32_t fn, Body body) {
+    if (const Wrapper& w = wrapper_at(fn); w.entry == fn && w.fn) [[likely]] {
+        c.ret = c.pr;  // where an empty function returns; the body sets it again when it runs
+        w.fn(c, body);
+        return;
+    }
     for (const Wrapper& w : wrapper_registry())
         if (w.entry == fn) {
-            c.ret = c.pr;  // where an empty function returns; the body sets it again when it runs
+            c.ret = c.pr;
             w.fn(c, body);
             return;
         }

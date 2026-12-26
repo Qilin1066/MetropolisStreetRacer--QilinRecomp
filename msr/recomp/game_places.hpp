@@ -32,6 +32,27 @@ struct FrameRatePlaces {
     friend bool operator==(const FrameRatePlaces&, const FrameRatePlaces&) = default;
 };
 
+// The race's scenery (scene.cpp): the routines, and what they read.
+struct ScenePlaces {
+    uint32_t points = 0, points_clipped = 0, vertices = 0;
+    uint32_t strips = 0, indexed = 0, indexed_reversed = 0;
+    uint32_t number_records = 0;  // makes a list's numbers of records their addresses
+    uint32_t field = 0;           // bits out of a halfword
+    uint32_t view = 0;            // the view's edges, as GamePlaces::view
+    uint32_t lists = 0;           // the materials, 24 bytes each, and kListTable on, where the picture's lists are
+    uint32_t facing_only = 0;     // a word: 0 sends every triangle
+    static constexpr uint32_t kListTable = 0xDCA0u;
+};
+
+// The game's file reader (loading.cpp): its routines and its state.
+struct LoadingPlaces {
+    uint32_t unpack_byte = 0, read_byte = 0;                 // a packed file's next byte; a sector's
+    uint32_t wait_done = 0, read_ahead = 0, next_sector = 0;  // the three that wait
+    uint32_t done = 0, status = 0, request = 0;              // what they ask, and the read they start
+    uint32_t reader = 0;                                     // its state
+    uint32_t reads = 0;                                      // a word: reads started
+};
+
 struct GamePlaces {
     std::string_view sha256;  // the game's program (MSR.BIN), as its KnownBuild
     // Shinobi's settings library (console.cpp): the work area it keeps, and its three queries.
@@ -55,6 +76,8 @@ struct GamePlaces {
     // (a word: hours from GMT, -11 to +12), wrapped to start it at the computer's own zone.
     uint32_t time_zone_select = 0;
     uint32_t time_zone = 0;
+    ScenePlaces scene;
+    LoadingPlaces loading;
 };
 
 // The row for a build by its program's SHA-256; null for one the port doesn't know.

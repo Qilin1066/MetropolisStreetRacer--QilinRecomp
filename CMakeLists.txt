@@ -324,8 +324,10 @@ else()
 endif()
 
 # ---- The game's own port (msr/src): the launcher's replacement, the ADX decoder, the
-# console settings and the frame rate, built without the lifted code too ----
-add_library(msr_port STATIC msr/src/launcher.cpp msr/src/adx.cpp msr/src/console.cpp msr/src/frame_rate.cpp)
+# console settings, the frame rate, and the native routines for the scenery and the file reader,
+# built without the lifted code too ----
+add_library(msr_port STATIC msr/src/launcher.cpp msr/src/adx.cpp msr/src/console.cpp msr/src/frame_rate.cpp
+    msr/src/scene.cpp msr/src/loading.cpp)
 target_include_directories(msr_port PUBLIC msr/src)
 target_link_libraries(msr_port PUBLIC shinobi_hw qilin_runtime qilin_disc PRIVATE qilin_warnings Threads::Threads)
 if(QILIN_HOST)
@@ -488,6 +490,21 @@ add_test(NAME qilin_tests COMMAND qilin_tests)
 add_executable(shinobi_port_test shinobi/tests/port_test.cpp recomp/runtime/dispatch.cpp recomp/runtime/system.cpp recomp/runtime/bus.cpp)
 target_link_libraries(shinobi_port_test PRIVATE qilin_runtime qilin_platform shinobi_hw qilin_warnings)
 add_test(NAME shinobi_port_test COMMAND shinobi_port_test)
+
+# The native routines for the race's scenery (msr/src/scene.cpp): their vectors against the same
+# file without them, on random points and strips; and the file reader's (msr/src/loading.cpp): files
+# packed by the test, and its waits.
+add_library(msr_scene_scalar OBJECT msr/src/scene.cpp)
+target_compile_definitions(msr_scene_scalar PRIVATE QILIN_VECTORS_SCALAR)
+target_include_directories(msr_scene_scalar PRIVATE msr/recomp)
+target_link_libraries(msr_scene_scalar PRIVATE qilin_runtime qilin_warnings)
+add_executable(msr_scene_test msr/tests/scene_test.cpp msr/src/scene.cpp $<TARGET_OBJECTS:msr_scene_scalar>)
+add_executable(msr_loading_test msr/tests/loading_test.cpp msr/src/loading.cpp)
+foreach(test msr_scene_test msr_loading_test)
+    target_include_directories(${test} PRIVATE msr/recomp)
+    target_link_libraries(${test} PRIVATE qilin_runtime qilin_warnings)
+    add_test(NAME ${test} COMMAND ${test})
+endforeach()
 
 # Lifted code, run, with no game files: small SH-4 and ARM programs written for the purpose
 # (recomp/tests/lift_programs.hpp) are lifted by this build's qilin at build time, compiled as
