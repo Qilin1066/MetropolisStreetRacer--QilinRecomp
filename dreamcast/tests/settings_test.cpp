@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <random>
 #include <string>
 #include <stdexcept>
 #include <vector>
@@ -438,7 +439,7 @@ int main() {
     }
     {
         // The file with mistakes: the game starts, the file as it was is kept beside it, and a clean one written.
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / std::filesystem::path(u8"dreamcast_settings_test_設定_bad");
+        const std::filesystem::path dir = (std::filesystem::temp_directory_path() / std::filesystem::path(u8"dreamcast_settings_test_設定_bad")).concat("-" + std::to_string(std::random_device{}()));
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         const std::string ini = QILIN_APP ".ini";

@@ -15,6 +15,8 @@
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <random>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -2147,7 +2149,7 @@ int renderer() {
     // packs, the original again.
     {
         namespace fs = std::filesystem;
-        const fs::path root = fs::temp_directory_path() / "qilin_render_test_packs";
+        const fs::path root = (fs::temp_directory_path() / "qilin_render_test_packs").concat("-" + std::to_string(std::random_device{}()));
         std::error_code ec;
         fs::remove_all(root, ec);
         r.set_texture_packs({}, root / "dump");
@@ -2243,7 +2245,7 @@ int renderer() {
     {
         namespace fs = std::filesystem;
         std::error_code ec;
-        const fs::path root = fs::temp_directory_path() / "qilin_render_test_pipelines";
+        const fs::path root = (fs::temp_directory_path() / "qilin_render_test_pipelines").concat("-" + std::to_string(std::random_device{}()));
         fs::remove_all(root, ec);
         fs::create_directories(root, ec);
         const fs::path file = root / "pipelines.bin";
