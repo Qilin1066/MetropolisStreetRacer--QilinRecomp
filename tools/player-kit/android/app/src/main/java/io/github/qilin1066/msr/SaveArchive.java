@@ -1,5 +1,6 @@
 package io.github.qilin1066.msr;
 
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -10,7 +11,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
+import java.util.zip.ZipException;
 import java.util.zip.ZipOutputStream;
 
 // The launcher's saves zip (Back up saves, Restore saves): the app's qilin/ folder (the memory card,
@@ -71,14 +72,14 @@ final class SaveArchive {
     }
 
     // An exported zip read back into `root`: every entry unpacked into a staging folder first, so a
-    // damaged or foreign file changes nothing; then each file moved over the one it replaces. Files
+    // damaged or foreign file changes nothing; then each file moved over the one it replaces (put). Files
     // the zip doesn't hold are left as they are. Returns how many files were restored.
     static int restore(InputStream in, Path root) throws IOException {
-        Path staging = root.resolve("qilin.restoring");
+        Path staging = root.resolve(STAGING);
         clear(staging);
         java.util.Set<Path> files = new java.util.LinkedHashSet<>();  // (a name twice: the last one)
         try {
-            try (ZipInputStream zip = new ZipInputStream(in)) {
+            try (WholeZip zip = new WholeZip(in)) {
                 byte[] buffer = new byte[65536];
                 for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                     if (entry.isDirectory()) continue;
@@ -93,17 +94,60 @@ final class SaveArchive {
                     }
                     files.add(relative);
                 }
+                zip.check();
+            } catch (EOFException | IllegalArgumentException | ZipException e) {  // (the second: a name in no encoding it knows)
+                throw new IOException("The saves file can't be read: it is damaged, or wasn't copied whole.", e);
             }
             if (files.isEmpty()) throw new IOException("This saves file holds no saves.");
-            for (Path relative : files) {
-                Path destination = root.resolve(relative);
-                Files.createDirectories(destination.getParent());
-                Files.move(staging.resolve(relative), destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            }
+            put(root, staging, files);
             return files.size();
         } finally {
             clear(staging);
         }
+    }
+
+    private static final String STAGING = "qilin.restoring", REPLACED = "qilin.replaced";
+
+    // Each of `files` moved from `staging` to its place. Everything that stands there is copied before anything is
+    // replaced, and all of it is put back if one fails (a full phone, a folder in a save's place): half of the
+    // saves were the backup's then, and half the present ones. (The launcher's Undo has its own backup.)
+    private static void put(Path root, Path staging, java.util.Set<Path> files) throws IOException {
+        Path replaced = root.resolve(REPLACED);
+        clear(replaced);
+        java.util.ArrayDeque<Path> moved = new java.util.ArrayDeque<>();
+        try {
+            for (Path relative : files) {
+                if (Files.isDirectory(root.resolve(relative))) throw new IOException("A folder stands where the file " + relative + " goes.");
+                copyAside(root, replaced, relative);
+            }
+            for (Path relative : files) {
+                Path destination = root.resolve(relative);
+                Files.createDirectories(destination.getParent());
+                moved.push(relative);
+                Files.move(staging.resolve(relative), destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            }
+        } catch (IOException e) {
+            for (Path relative : moved) {
+                Path destination = root.resolve(relative), before = replaced.resolve(relative);
+                try {  // (one that can't be put back doesn't keep the others from it)
+                    if (Files.exists(before)) Files.move(before, destination, StandardCopyOption.REPLACE_EXISTING);
+                    else Files.deleteIfExists(destination);
+                } catch (IOException again) {
+                    e.addSuppressed(again);
+                }
+            }
+            if (e.getSuppressed().length == 0) clear(replaced);  // (else the copies are all there is of them)
+            throw e;
+        }
+        clear(replaced);
+    }
+    // A copy, so that the save stays in its place whatever happens; false where there is none.
+    private static boolean copyAside(Path root, Path replaced, Path relative) throws IOException {
+        Path file = root.resolve(relative), copy = replaced.resolve(relative);
+        if (!Files.isRegularFile(file)) return false;
+        Files.createDirectories(copy.getParent());
+        Files.copy(file, copy);
+        return true;
     }
 
     private static void clear(Path folder) throws IOException {
