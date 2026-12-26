@@ -38,10 +38,20 @@ uint32_t g_exact_none = 0, g_exact_granted = 0, *g_exact_left = &g_exact_none;
 uint64_t exact_now() { return g_exact_ns + uint64_t{g_exact_granted - *g_exact_left} * g_exact_poll_ns; }
 void (*g_exact_steps[4])() = {};
 
+// ARM reads its counter out of order with the memory around it: without this a pause could begin a tick
+// or two before a time another thread had been given, and the clock went back by that.
+void in_order() {
+#if defined(__aarch64__)
+    asm volatile("isb" ::: "memory");
+#endif
+}
 int64_t since_start() {
     if (int64_t (*const clock)() = g_host_clock.load(std::memory_order_acquire)) return clock();
     if (g_exact_poll_ns) return static_cast<int64_t>(exact_now());
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - g_start).count();
+    in_order();
+    const Clock::time_point now = Clock::now();
+    in_order();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(now - g_start).count();
 }
 struct ClockReading {
     uint64_t ns;
