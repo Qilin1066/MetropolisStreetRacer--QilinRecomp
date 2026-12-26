@@ -1,0 +1,28 @@
+// Phrases of a page only one game has, as menu_phrases.inc's. These too are machine translations that no
+// native speaker has read yet. The test looks for them in that game's source, where it is given.
+
+// Metropolis Street Racer: msr/src/retro_achievements.cpp.
+{"RetroAchievements (Casual mode)", {"RetroAchievements (Casual-Modus)", "RetroAchievements (mode Casual)", "RetroAchievements (modo Casual)", "RetroAchievements (modalità Casual)"}},
+{"This disc's RetroAchievements hash could not be calculated.", {"Der RetroAchievements-Hash dieser Disc konnte nicht berechnet werden.", "Le hash RetroAchievements de ce disque n'a pas pu être calculé.", "No se ha podido calcular el hash de RetroAchievements de este disco.", "Impossibile calcolare l'hash RetroAchievements di questo disco."}},
+{"Signed in as {0}", {"Angemeldet als {0}", "Connecté en tant que {0}", "Sesión iniciada como {0}", "Accesso eseguito come {0}"}},
+{"Sign in", {"Anmelden", "Se connecter", "Iniciar sesión", "Accedi"}},
+{"Sign out", {"Abmelden", "Se déconnecter", "Cerrar sesión", "Esci dall'account"}},
+{"Achievements", {"Erfolge", "Succès", "Logros", "Obiettivi"}},
+{"Locked", {"Noch offen", "Verrouillés", "Bloqueados", "Bloccati"}},
+{"Unlocked", {"Freigeschaltet", "Débloqués", "Desbloqueados", "Sbloccati"}},
+{"Unsupported", {"Nicht unterstützt", "Non pris en charge", "No compatibles", "Non supportati"}},
+{"Signing in connects to RetroAchievements to load and record your achievements for this session.", {"Die Anmeldung verbindet mit RetroAchievements, um die eigenen Erfolge für diese Sitzung zu laden und aufzuzeichnen.", "La connexion à RetroAchievements charge et enregistre vos succès pour cette session.", "Al iniciar sesión se conecta con RetroAchievements para cargar y registrar tus logros en esta sesión.", "L'accesso si collega a RetroAchievements per caricare e registrare i tuoi obiettivi in questa sessione."}},
+{"Username", {"Benutzername", "Nom d'utilisateur", "Usuario", "Nome utente"}},
+{"Password", {"Passwort", "Mot de passe", "Contraseña", "Password"}},
+{"Connecting to RetroAchievements...", {"Verbindung zu RetroAchievements...", "Connexion à RetroAchievements...", "Conectando con RetroAchievements...", "Connessione a RetroAchievements..."}},
+{"Casual achievements are active.", {"Casual-Erfolge sind aktiv.", "Les succès Casual sont actifs.", "Los logros Casual están activos.", "Gli obiettivi Casual sono attivi."}},
+{"Could not load achievements for this disc.", {"Die Erfolge für diese Disc konnten nicht geladen werden.", "Impossible de charger les succès de ce disque.", "No se han podido cargar los logros de este disco.", "Impossibile caricare gli obiettivi di questo disco."}},
+{"Check the supported disc and your connection.", {"Prüfen, ob die Disc unterstützt wird und die Verbindung steht.", "Vérifiez que le disque est pris en charge, et votre connexion.", "Comprueba que el disco sea compatible y tu conexión.", "Controlla che il disco sia supportato e la connessione."}},
+{"Could not sign in.", {"Anmeldung fehlgeschlagen.", "Connexion impossible.", "No se ha podido iniciar sesión.", "Accesso non riuscito."}},
+{"Check your username, password and connection.", {"Benutzername, Passwort und Verbindung prüfen.", "Vérifiez votre nom d'utilisateur, votre mot de passe et votre connexion.", "Comprueba tu usuario, tu contraseña y tu conexión.", "Controlla nome utente, password e connessione."}},
+{"Achievement unlocked: {0}", {"Erfolg freigeschaltet: {0}", "Succès débloqué : {0}", "Logro desbloqueado: {0}", "Obiettivo sbloccato: {0}"}},
+{"Every achievement of the set earned.", {"Alle Erfolge des Sets erreicht.", "Tous les succès de la série sont obtenus.", "Has conseguido todos los logros del conjunto.", "Hai ottenuto tutti gli obiettivi della serie."}},
+{"RetroAchievements: no connection; unlocks are kept and sent when it's back.", {"RetroAchievements: keine Verbindung; Freigeschaltetes bleibt gespeichert und wird später gesendet.", "RetroAchievements : pas de connexion ; les succès débloqués sont gardés et envoyés à son retour.", "RetroAchievements: sin conexión; lo desbloqueado se guarda y se envía cuando vuelva.", "RetroAchievements: nessuna connessione; gli sblocchi vengono tenuti e inviati quando torna."}},
+{"RetroAchievements: connected again; every unlock has been sent.", {"RetroAchievements: wieder verbunden; alles Freigeschaltete ist gesendet.", "RetroAchievements : de nouveau connecté ; tous les succès débloqués ont été envoyés.", "RetroAchievements: conectado de nuevo; se ha enviado todo lo desbloqueado.", "RetroAchievements: di nuovo connesso; tutti gli sblocchi sono stati inviati."}},
+{"RetroAchievements could not complete a server request.", {"RetroAchievements konnte eine Serveranfrage nicht abschließen.", "RetroAchievements n'a pas pu terminer une requête au serveur.", "RetroAchievements no ha podido completar una petición al servidor.", "RetroAchievements non è riuscito a completare una richiesta al server."}},
+{"RetroAchievements could not complete a server request: {0}", {"RetroAchievements konnte eine Serveranfrage nicht abschließen: {0}", "RetroAchievements n'a pas pu terminer une requête au serveur : {0}", "RetroAchievements no ha podido completar una petición al servidor: {0}", "RetroAchievements non è riuscito a completare una richiesta al server: {0}"}},

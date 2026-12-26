@@ -1260,7 +1260,7 @@ void Menu::display_page() {
         ImGui::TextWrapped("Resume the game to compare. Untick Original to use your display settings.");
         return;
     }
-#if !defined(QILIN_IOS)  // iPadOS: the whole screen, always
+#if !defined(QILIN_MENU_HANDHELD)  // a phone or tablet: the whole screen, always
     ImGui::SeparatorText("Window");
     bool full = display_.fullscreen();
     if (ImGui::Checkbox("Full screen (F11 or Alt+Enter)", &full)) {
@@ -1360,8 +1360,12 @@ void Menu::display_page() {
             ImGui::EndCombo();
         }
     }
+#if defined(QILIN_MENU_HANDHELD)
+    ImGui::Checkbox("Frame times", &s_.performance_overlay);
+#else
     ImGui::Checkbox("Frame times (F3)", &s_.performance_overlay);
-#if !defined(QILIN_IOS)  // iPadOS: the display's own refresh, no modes to choose
+#endif
+#if !defined(QILIN_MENU_HANDHELD)  // a phone or tablet: the display's own refresh, no modes to choose
     ImGui::SeparatorText("Refresh rate");
     const bool was_match = s_.match_refresh, was_vrr = s_.variable_refresh;
     ImGui::Checkbox("Fullscreen at a multiple of 60 Hz (120 Hz on a 144 Hz monitor)", &s_.match_refresh);
@@ -1380,11 +1384,15 @@ void Menu::display_page() {
     int size = int(s_.menu_size);
     if (ImGui::SliderInt("Menu size", &size, int(Settings::kMenuSizeLeast), int(Settings::kMenuSizeMost), "%d%%", ImGuiSliderFlags_AlwaysClamp))
         s_.menu_size = unsigned(size);
-    if (asked(static_cast<SDL_Window*>(display_.sdl_window()), "Picture settings back to the defaults",
-              "Every setting of the picture goes back to its default,\nbut the window, the display and the graphics device.",
+#if defined(QILIN_MENU_HANDHELD)
+    constexpr const char* kKept = "Every setting of the picture goes back to its default,\nbut the graphics device.";
+#else
+    constexpr const char* kKept = "Every setting of the picture goes back to its default,\nbut the window, the display and the graphics device.";
+#endif
+    if (asked(static_cast<SDL_Window*>(display_.sdl_window()), "Picture settings back to the defaults", kKept,
               "Keep mine", "Back to the defaults")) {
         default_picture(s_);
-#if !defined(QILIN_IOS)
+#if !defined(QILIN_MENU_HANDHELD)
         if (display_.fullscreen()) {
             display_.set_picture(picture_of(s_));
             display_.set_fullscreen(true);
@@ -1521,7 +1529,9 @@ void Menu::game_page() {
     ImGui::SeparatorText("Sound");
     int volume = int(s_.volume);
     if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = unsigned(volume);
+#if !defined(QILIN_MENU_HANDHELD)
     ImGui::Checkbox("Mute when another window has the keyboard", &s_.mute_unfocused);
+#endif
 #if !defined(QILIN_IOS)
     // The playback device: the system's default (followed when it changes), or one by name.
     // (Not on iPadOS: the system chooses where sound goes.)
@@ -1535,13 +1545,13 @@ void Menu::game_page() {
     }
 #endif
 
-#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+#if !defined(QILIN_MENU_HANDHELD)
     ImGui::SeparatorText("Pause by itself");
     ImGui::Checkbox("Pause when another window has the focus", &s_.pause_unfocused);
     ImGui::Checkbox("Pause when the computer sleeps", &s_.pause_asleep);
 #else
     ImGui::SeparatorText("Pause by itself");
-#if defined(__ANDROID__)
+#if !defined(QILIN_IOS)  // (iPadOS holds an app out of the front by itself)
     ImGui::Checkbox("Pause when another app is in front", &s_.pause_unfocused);  // (split screen, the notifications, a call's screen)
 #endif
 #endif
@@ -1552,17 +1562,21 @@ void Menu::game_page() {
         about_note_ = SDL_SetClipboardText(report_details().c_str()) ? "Copied: paste it into your report." : std::string("It couldn't be copied: ") + SDL_GetError();
     ImGui::SameLine();
     if (ImGui::Button("Save a screenshot")) screenshot();
-#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+#if !defined(QILIN_MENU_HANDHELD)
     ImGui::SameLine();
     if (ImGui::Button("Open the data folder")) open_data_folder();
 #endif
     if (!about_note_.empty()) ImGui::TextWrapped("%s", about_note_.c_str());
     ImGui::TextWrapped("%s", kKeys);
-#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+#if !defined(QILIN_MENU_HANDHELD)
     ImGui::TextWrapped("F12: a screenshot (screenshots/ in the data folder).");
 #endif
+#if defined(QILIN_MENU_HANDHELD)
+    ImGui::TextWrapped(QILIN_APP_TITLE " QilinRecomp %s: a static recompilation, the game's own code compiled for this device.", QILIN_VERSION);
+#else
     ImGui::TextWrapped(QILIN_APP_TITLE " QilinRecomp %s: a static recompilation, the game's own code compiled for this computer.",
                        QILIN_VERSION);
+#endif
     ImGui::TextWrapped("Graphics: Vulkan; SMAA and AMD FidelityFX FSR 1 (MIT). Window, sound and input: SDL3 (zlib). Menu: Dear ImGui (MIT).");
     ImGui::TextWrapped("Settings file: %s", qilin::utf8_path(settings_file(folder_)).c_str());
     ImGui::TextWrapped("Saves and the memory card: %s", qilin::utf8_path(folder_).c_str());

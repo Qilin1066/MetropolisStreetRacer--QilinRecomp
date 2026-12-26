@@ -47,6 +47,12 @@ struct ImDrawList;
 struct ImFont;
 union SDL_Event;
 
+// A phone or tablet: the menu leaves out what only a computer has (a window, monitors and their refresh
+// rates, other windows). dreamcast_menu_layout_phone_test sets it on a computer.
+#if (defined(__ANDROID__) || defined(QILIN_IOS)) && !defined(QILIN_MENU_HANDHELD)
+#define QILIN_MENU_HANDHELD 1
+#endif
+
 namespace dreamcast {
 
 class Menu {
@@ -114,6 +120,7 @@ public:
     void close();
 
 private:
+    friend struct MenuLayoutTest;  // (tests/menu_layout_test.cpp draws its pages)
     qilin::MenuShortcut menu_shortcut_;
     qilin::MenuPreviewInput preview_input_;
     bool handle(const void* sdl_event);
@@ -178,7 +185,7 @@ private:
     MenuTouch menu_touch_;
     MenuTouch::Step menu_step_;
     unsigned scroll_window_ = 0;    // the ImGui window the finger scrolls (its id; 0: none yet)
-#if defined(__ANDROID__) || defined(QILIN_IOS)
+#if defined(QILIN_MENU_HANDHELD)
     const bool touch_device_ = true;
 #else
     const bool touch_device_ = false;

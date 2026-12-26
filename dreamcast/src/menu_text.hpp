@@ -44,6 +44,7 @@ struct Phrase {
 };
 inline constexpr Phrase kPhrases[] = {
 #include "menu_phrases.inc"
+#include "menu_phrases_games.inc"  // (of one game's own page)
 };
 
 // The next {0} to {9} in `text` from `from`, or npos.
