@@ -1,5 +1,6 @@
 // The saves' history and the restart (save_history.hpp; from Punch-Out's).
 #include "save_history.hpp"
+#include "file_time.hpp"
 #include "path.hpp"
 
 #include <algorithm>
@@ -452,7 +453,7 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
             std::string name, why;
             int64_t ticks = 0;
             if (!backup_path(folder, it->path(), name, why, &ticks)) continue;
-            const auto whole_seconds = ticks / 1000000;
+            const auto whole_seconds = qilin::kept_at(it->path(), ticks) / 1000000;
             const char* when = "Unknown date";
             char formatted[40]{};
             if (std::in_range<std::time_t>(whole_seconds)) {

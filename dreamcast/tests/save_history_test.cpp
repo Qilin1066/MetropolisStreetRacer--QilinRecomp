@@ -377,8 +377,8 @@ int main() {
     const auto future = broken.parent_path() / "09223372036854775807-000000.bak";
     write(future, image("far future timestamp"));
     list = dreamcast::save_backups(dir);
-    check(!list.empty() && list.front().file == future && list.front().label.ends_with("Unknown date"),
-          "an unrepresentable local date has a readable fallback instead of a bogus calendar date");
+    check(!list.empty() && list.front().file == future && list.front().label.find("Unknown date") == std::string::npos,
+          "a copy named by a time to come is dated by when it was written");
     fs::remove(future);
 #endif
     write(dir / "restore-save.txt", std::string(1025, 'x'));
