@@ -251,3 +251,8 @@
 {"Frame times", {"Bildzeiten", "Temps par image", "Tiempos por imagen", "Tempi per immagine"}},
 {"but the graphics device.", {"nur das Grafikgerät nicht.", "sauf le périphérique graphique.", "menos el dispositivo gráfico.", "tranne il dispositivo grafico."}},
 {"{0} QilinRecomp {1}: a static recompilation, the game's own code compiled for this device.", {"{0} QilinRecomp {1}: eine statische Rekompilierung, der eigene Code des Spiels, für dieses Gerät kompiliert.", "{0} QilinRecomp {1} : une recompilation statique, le code même du jeu compilé pour cet appareil.", "{0} QilinRecomp {1}: una recompilación estática, el propio código del juego compilado para este dispositivo.", "{0} QilinRecomp {1}: una ricompilazione statica, il codice stesso del gioco compilato per questo dispositivo."}},
+// What a PlayStation pad's buttons are called.
+{"Cross", {"Kreuz", "Croix", "Cruz", "Croce"}},
+{"Circle", {"Kreis", "Rond", "Círculo", "Cerchio"}},
+{"Square", {"Quadrat", "Carré", "Cuadrado", "Quadrato"}},
+{"Triangle", {"Dreieck", "Triangle", "Triángulo", "Triangolo"}},

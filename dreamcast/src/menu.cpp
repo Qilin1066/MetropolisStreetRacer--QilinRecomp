@@ -29,6 +29,7 @@
 #include "qilin/host/file_writer.hpp"
 #include "qilin/host/image.hpp"
 #include "menu_widgets.hpp"
+#include "pad_words.hpp"
 #include "system.hpp"
 
 #ifndef QILIN_VERSION
@@ -816,6 +817,7 @@ void Menu::tick() {
     }
     if (open_) {
         touch_drawn_ = {};
+        dreamcast::text::name_buttons();
         ImGui_ImplVulkan_NewFrame();
         follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, sized_, s_.menu_size, finger_sized_, finger_menu_);
         ImGui_ImplSDL3_NewFrame();
@@ -859,6 +861,7 @@ void Menu::tick() {
     if (drawn_ && picture.show != TouchControls::Show::None && picture == touch_drawn_) return;
     touch_drawn_ = picture;
     if (hint_ || banner || s_.performance_overlay || touch) {
+        dreamcast::text::name_buttons();
         ImGui_ImplVulkan_NewFrame();
         follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, sized_, s_.menu_size, finger_sized_, false);
         ImGui_ImplSDL3_NewFrame();

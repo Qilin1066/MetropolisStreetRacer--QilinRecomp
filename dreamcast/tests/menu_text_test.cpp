@@ -218,7 +218,7 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
         " QilinRecomp %s: a static recompilation, the game's own code compiled for this device."};
     std::size_t shown = 0;
     std::string all;  // every text of the sources whose messages are in the table
-    for (const char* name : {"menu.cpp", "video.cpp", "settings.cpp", "renderer.cpp", "save_history.cpp"})
+    for (const char* name : {"menu.cpp", "pad_words.hpp", "video.cpp", "settings.cpp", "renderer.cpp", "save_history.cpp"})
         for (const Literal& each : literals(source(folder / name))) all += with_places(each.text) + "\n";
     for (const Literal& each : literals(source(folder / "menu.cpp"))) {
         if (each.before.ends_with("log(") || each.before.ends_with("#include ") || unseen.contains(each.text)) continue;
@@ -346,6 +346,21 @@ void test_widths(const std::filesystem::path& folder) {
     check(measured > 200, "menu.cpp's widgets are found");
 }
 
+// The names on the player's controller stand in for an Xbox 360 pad's (pad_words.hpp).
+void test_button_names() {
+    namespace say = dreamcast::text;
+    static constexpr say::ButtonWords kPad{"Create + Options", {"Cross", nullptr, nullptr, nullptr}};
+    const Language before = say::g_language.exchange(Language::English);
+    say::g_buttons = &kPad;
+    check(say::say("(controller: Back + Start)") == "(controller: Create + Options)", "a controller's own Back and Start");
+    check(say::say("Pad A") == "Pad Cross" && say::say("Pad B") == "Pad B" && say::say("Pad Back") == "Pad Back", "a controller's own letters");
+    say::g_language = Language::German;
+    check(say::say("Pad A") == "Pad Kreuz", "a controller's own letters in German");
+    say::g_buttons = nullptr;
+    check(say::say("Back + Start") == "Back + Start", "an Xbox 360 pad's names");
+    say::g_language = before;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -370,6 +385,7 @@ int main(int argc, char** argv) {
     test_as_the_launcher();
     test_code(folder, {argv + 2, argv + argc});
     test_messages();
+    test_button_names();
     test_widths(folder);
     ImGui::EndFrame();
     ImGui::DestroyContext();
