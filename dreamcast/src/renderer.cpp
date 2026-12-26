@@ -1004,8 +1004,8 @@ struct Renderer::Impl {
 
     // Read by the per-pixel sort, copied from by resolve_clip, or else kept in no memory where the device can.
     VkImageUsageFlags multisampled_usage() const {
-        const VkImageUsageFlags read = (sorting && (sort_sample_counts & samples) ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u) |
-                                       (gpu.portability ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
+        const VkImageUsageFlags read = (sorting && (sort_sample_counts & samples) ? VkImageUsageFlags{VK_IMAGE_USAGE_SAMPLED_BIT} : 0u) |
+                                       (gpu.portability ? VkImageUsageFlags{VK_IMAGE_USAGE_TRANSFER_SRC_BIT} : 0u);
         return VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (read ? read : VkImageUsageFlags{VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT});
     }
 
