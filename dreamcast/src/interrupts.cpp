@@ -150,6 +150,8 @@ void start_interrupts() {
     } else {
         g_clock.emplace(interrupt_pending);
         set_guest_clock_waker([] { g_clock->clock_changed(); });
+        rt::g_sleep_idle = [] { g_clock->sleep(rt::g_irq_pending, g_blank_ns.load(std::memory_order_relaxed)); };
+        rt::g_wake_idle = [] { g_clock->wake(); };
     }
     rt::g_irq_service = service;
     interrupt_pending();  // publish the first deadlines on the guest thread

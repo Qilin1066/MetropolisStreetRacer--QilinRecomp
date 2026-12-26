@@ -257,6 +257,7 @@ std::atomic<unsigned> g_idle_waiters{0};
 // The waiter counts itself, then checks for a pending interrupt under the lock; a raiser sets
 // g_irq_pending first and then looks for waiters, so one of the two sees the other.
 void idle_wait() {
+    if (g_sleep_idle) return g_sleep_idle();
     std::unique_lock lock(g_idle_mutex);
     g_idle_waiters.fetch_add(1, std::memory_order_seq_cst);
     const auto pending = [] { return g_irq_pending.load(std::memory_order_seq_cst); };
@@ -291,6 +292,7 @@ void watch_store(uint32_t a, uint32_t n) {
 void request_irq_poll() {
     if (g_exact_expire) g_exact_expire();
     g_irq_pending.store(true, std::memory_order_seq_cst);
+    if (g_wake_idle) g_wake_idle();
     if (g_idle_waiters.load(std::memory_order_seq_cst) == 0) return;
     { std::lock_guard lock(g_idle_mutex); }
     g_idle_wake.notify_all();

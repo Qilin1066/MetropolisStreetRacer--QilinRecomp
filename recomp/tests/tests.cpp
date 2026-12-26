@@ -3010,6 +3010,27 @@ void test_interrupt_unblock() {
     rt::g_irq_pending.store(false);
 }
 
+// A wait loop sleeps only if no interrupt was let in since it last looked: what one changed after the look is seen at once.
+void test_idle_after_interrupt() {
+    namespace rt = qilin::rt;
+    static unsigned slept;
+    slept = 0;
+    rt::Context c{};
+    rt::g_irq_pending.store(false);
+    rt::g_idle_seen = rt::g_irq_served;
+    rt::g_sleep_idle = [] { ++slept, rt::g_irq_pending.store(true); };
+    QILIN_IDLE(c.r[15]);
+    CHECK(slept == 1 && !rt::g_irq_pending.load());
+    QILIN_IDLE(c.r[15]);
+    CHECK(slept == 2);
+    rt::poll_irq(c, c.r[15]);  // by something the loop calls
+    QILIN_IDLE(c.r[15]);
+    CHECK(slept == 2);
+    QILIN_IDLE(c.r[15]);
+    CHECK(slept == 3);
+    rt::g_sleep_idle = nullptr;
+}
+
 // ldtlb: privileged, and done by the port's hook (rt::g_load_tlb); with none, it stops.
 void test_ldtlb_hook() {
     namespace rt = qilin::rt;
@@ -3147,6 +3168,7 @@ int main() {
     test_store_queue();
     test_tlb_arrays();
     test_interrupt_unblock();
+    test_idle_after_interrupt();
     test_ldtlb_hook();
     test_rtc();
     test_sha256();

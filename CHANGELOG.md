@@ -11,6 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- On a computer busy with other programs the game keeps its speed: each picture begins at its time, however late the system wakes the game. A race that needed most of its time for a picture could drop to half its speed.
 - Macs, phones and other ARM devices: pausing can no longer put the game's clock back by a hair (under a ten-thousandth of a millisecond), which could upset one of the game's timers. Found and checked with a stress test on an Apple M1; not seen in play.
 - When the graphics driver stops or restarts (a driver update, a graphics card overheating, the PC woken from sleep), the game goes on where it was, each player with the same controller. It ended, and what wasn't saved was lost. If it happens three times within two minutes, the game ends and says why.
 - Phones and tablets: play without a controller. Touch the screen and the Dreamcast controller is drawn on it: the stick under one thumb, L and R under the other, pressed further the higher your thumb is. Slide from L or R onto A, B, X or Y to hold both. Size, strength and a left-handed layout are in the menu, and they go away when you connect a controller.

@@ -13,6 +13,7 @@
 #include "guest.hpp"
 #include "interrupt_clock.hpp"
 #include "sh4.hpp"
+#include "wake_margin.hpp"
 
 namespace {
 std::atomic<int64_t> host_time{0};  // the host clock of the sleep's check
@@ -22,6 +23,7 @@ constexpr uint32_t kTmu = 0xFFD80000u, kIpra = 0xFFD00004u;
 qilin::rt::Device timer_device{}, dmac_device{}, timer_area7{}, dmac_area7{};
 uint32_t ipra = 0;
 bool disable_timer0 = false;
+std::atomic<bool> asked{false};  // the sleeping guest's interrupt
 std::vector<uint32_t> timer_events;
 }
 
@@ -229,6 +231,61 @@ int main(int argc, char**) {
         check(wait_for_notification(2), "earlier timer deadline wakes the scheduler");
         std::this_thread::sleep_for(5ms);
         check(notifications.load() == 2, "consumed deadlines do not wake the guest again");
+        dreamcast::set_guest_clock_waker(nullptr);
+    }
+    {
+        // How long before a blank the guest's thread wakes.
+        dreamcast::WakeMargin m;
+        for (int i = 0; i < 400; ++i) m.woke(5'000);
+        check(m.ns() == dreamcast::WakeMargin::kLeast, "a computer that wakes it in time: hardly before");
+        m.woke(1'500'000);
+        check(m.ns() > 900'000 && m.ns() < 1'200'000, "one late wake counts half");
+        for (int i = 0; i < 8; ++i) m.woke(1'200'000);
+        check(m.ns() > 1'200'000 && m.ns() < dreamcast::WakeMargin::kMost, "always as late: ahead of that");
+        for (int i = 0; i < 20; ++i) m.woke(12'000'000);
+        check(m.ns() == dreamcast::WakeMargin::kMost, "never more than the most");
+    }
+    {
+        // The guest's thread asleep in the clock.
+        using Clock = dreamcast::InterruptClock;
+        constexpr uint64_t period = 16'666'667;
+        Clock clock([] {
+            asked = true;
+            deadline_clock->wake();
+        });
+        deadline_clock = &clock;
+        dreamcast::set_guest_clock_waker([] { deadline_clock->clock_changed(); });
+        bool early = false;
+        for (int i = 0; i < 20; ++i) {
+            asked = false;
+            const uint64_t due = dreamcast::guest_ns() + 500'000 * uint64_t(i % 8);
+            clock.schedule(i % 2 ? Clock::Source::blank : Clock::Source::timer, due);
+            clock.sleep(asked, period);
+            early |= !asked || dreamcast::guest_ns() < due;
+        }
+        check(!early, "the guest sleeps until its deadline, and not less");
+        asked = true;
+        clock.sleep(asked, period);  // (would wait for ever)
+        asked = false;
+        std::thread other([&] {
+            std::this_thread::sleep_for(5ms);
+            asked = true;
+            clock.wake();
+        });
+        clock.sleep(asked, period);
+        other.join();
+        check(asked, "an interrupt with no deadline wakes the guest");
+        asked = false;
+        const uint64_t due = dreamcast::guest_ns() + 20'000'000;
+        clock.schedule(Clock::Source::blank, due);
+        std::thread menu([] {
+            dreamcast::pause_guest_time(true);
+            std::this_thread::sleep_for(40ms);
+            dreamcast::pause_guest_time(false);
+        });
+        clock.sleep(asked, period);
+        check(asked && dreamcast::guest_ns() >= due, "a pause while the guest sleeps puts its deadline off");
+        menu.join();
         dreamcast::set_guest_clock_waker(nullptr);
     }
     {

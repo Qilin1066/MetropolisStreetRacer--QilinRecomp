@@ -697,12 +697,20 @@ inline void (*g_irq_service)(Context&) = nullptr;
 // service gets. 0 in every other run. Raising something gives the rest up (g_exact_expire).
 inline uint32_t g_exact_left = 0;
 inline void (*g_exact_expire)() = nullptr;
+// How often interrupts were let in, and that number at the last wait's end: a wait sleeps only if none was let in since,
+// that is, since what the loop asks for was last looked at. (One let in by something the loop calls, after its look, was
+// slept over: a whole picture late.) The guest's thread's own.
+inline uint32_t g_irq_served = 0, g_idle_seen = 0;
+// How the port sleeps until something is pending, and wakes that sleeper (InterruptClock); none: a plain wait.
+inline void (*g_sleep_idle)() = nullptr;
+inline void (*g_wake_idle)() = nullptr;
 inline void poll_irq(Context& c, uint32_t r15) {
     if (g_exact_left > 1) {
         --g_exact_left;
         return;
     }
     g_irq_pending.store(false, std::memory_order_relaxed);
+    ++g_irq_served;
     if (!g_irq_service) return;
     c.r[15] = r15;
     g_irq_service(c);
@@ -716,9 +724,11 @@ void request_irq_poll();
 #ifndef QILIN_CHECKED_MEMORY
 #define QILIN_IDLE(r15)                                                                                    \
     do {                                                                                                   \
-        if (!::qilin::rt::g_irq_pending.load(std::memory_order_seq_cst)) ::qilin::rt::idle_wait();         \
+        if (::qilin::rt::g_irq_served == ::qilin::rt::g_idle_seen &&                                       \
+            !::qilin::rt::g_irq_pending.load(std::memory_order_seq_cst)) ::qilin::rt::idle_wait();         \
         if (::qilin::rt::g_exact_left > 1) ::qilin::rt::g_exact_left = 1; /* (the wait, in an exact run) */ \
         QILIN_POLL_IRQ(r15);                                                                               \
+        ::qilin::rt::g_idle_seen = ::qilin::rt::g_irq_served;                                              \
     } while (0)
 #define QILIN_POLL_IRQ(r15)                                                                                          \
     do {                                                                                                             \

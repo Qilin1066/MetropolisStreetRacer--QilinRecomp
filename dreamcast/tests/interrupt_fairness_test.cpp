@@ -32,6 +32,8 @@ void InterruptClock::schedule(Source source, uint64_t deadline) {
     if (source == Source::blank) blank_deadline = deadline;
 }
 void InterruptClock::clock_changed() {}
+void InterruptClock::sleep(const std::atomic<bool>&, uint64_t) {}
+void InterruptClock::wake() {}
 uint32_t pvr_register(uint32_t at) {
     if (at == 0x005F6900u) return pending;
     if (at == 0x005F6930u) return (1u << 3) | (1u << 4);
