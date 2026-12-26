@@ -1,5 +1,5 @@
 // Dear ImGui's functions that show words, for menu.cpp: the words translated (menu_text.hpp), and a
-// label too long for its place broken in lines. As the launcher's launcher_widgets.hpp. A widget keeps
+// label too long for its place broken in lines, or begun on the next line when it follows another widget. As the launcher's launcher_widgets.hpp. A widget keeps
 // its English label as its ImGui name, so a change of language leaves an open list open.
 #pragma once
 
@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include "menu_text.hpp"
 
@@ -18,18 +19,22 @@ namespace dreamcast::widgets {
 
 using namespace ::ImGui;
 
-// `label`'s words translated, in lines no wider than `room` (0: as they are), and its English for its name.
-inline std::string named(const char* label, float room = 0.0f) {
-    const std::string_view all(label);
-    const std::string_view shown = all.substr(0, all.find("##"));
-    if (shown.empty()) return std::string(all);
-    std::string words = text::say(shown);
+// `words` in lines no wider than `room` (0: as they are).
+inline std::string broken(std::string words, float room) {
     std::size_t line = 0;
     for (std::size_t at = words.find(' '); room > 0.0f && at != std::string::npos; at = words.find(' ', at + 1)) {
         const std::size_t next = words.find(' ', at + 1), end = next == std::string::npos ? words.size() : next;
         // (Each space the text up to the next one doesn't fit after becomes a line's end.)
         if (at > line && ::ImGui::CalcTextSize(words.c_str() + line, words.c_str() + end).x > room) words[at] = '\n', line = at + 1;
     }
+    return words;
+}
+// `label`'s words translated, in lines no wider than `room` (0: as they are), and its English for its name.
+inline std::string named(const char* label, float room = 0.0f) {
+    const std::string_view all(label);
+    const std::string_view shown = all.substr(0, all.find("##"));
+    if (shown.empty()) return std::string(all);
+    std::string words = broken(text::say(shown), room);
     if (words.ends_with('#')) words += ' ';  // (a key called #: ImGui would take its # for the first of the ### and show nothing)
     return words + "###" + label;
 }
@@ -38,6 +43,43 @@ inline float tick_room() { return room_for_label(::ImGui::GetFrameHeight() + ::I
 inline float button_room() { return room_for_label(2 * ::ImGui::GetStyle().FramePadding.x); }
 // (A list's, a slider's or a field's label, to its right.)
 inline float beside_room() { return room_for_label(::ImGui::CalcItemWidth() + ::ImGui::GetStyle().ItemInnerSpacing.x); }
+
+// (A window as wide as its words has no edge to keep them in: its caller sets one, with PushTextWrapPos.)
+inline bool has_edge() { return (::ImGui::GetCurrentWindow()->Flags & ImGuiWindowFlags_AlwaysAutoResize) == 0; }
+// After SameLine: what is `width` wide goes to the next line where this one has no room for it.
+inline void place(float width) {
+    const ImGuiWindowTempData& now = ::ImGui::GetCurrentWindow()->DC;
+    if (!now.IsSameLine) return;
+    const float room = has_edge() ? ::ImGui::GetContentRegionAvail().x : now.TextWrapPos > 0.0f ? now.TextWrapPos - ::ImGui::GetCursorPosX() : width;
+    if (width > room) ::ImGui::NewLine();
+}
+inline float width_of(const char* label) { return ::ImGui::CalcTextSize(named(label).c_str(), nullptr, true).x; }
+inline void place_button(const char* label) { place(width_of(label) + 2 * ::ImGui::GetStyle().FramePadding.x); }
+inline void place_tick(const char* label) { place(width_of(label) + ::ImGui::GetFrameHeight() + ::ImGui::GetStyle().ItemInnerSpacing.x); }
+inline void lines(const std::string& words) {
+    // (With most of the line left, as after a bullet, its lines begin where it does.)
+    if (::ImGui::GetContentRegionAvail().x < 0.6f * ::ImGui::GetWindowWidth()) place(::ImGui::CalcTextSize(words.c_str()).x);
+    const bool wrap = has_edge() && ::ImGui::GetCurrentWindow()->DC.TextWrapPos < 0.0f;
+    if (wrap) ::ImGui::PushTextWrapPos(0.0f);
+    ::ImGui::TextUnformatted(words.c_str());
+    if (wrap) ::ImGui::PopTextWrapPos();
+}
+
+// A slider, list or field gives up some of its width to a label whose longest word its place can't hold.
+inline float give_way(const char* label) {
+    const std::string words = text::say(std::string_view(label).substr(0, std::string_view(label).find("##")));
+    float longest = 0.0f;
+    for (std::size_t at = 0; at < words.size();) {
+        const std::size_t end = words.find(' ', at) == std::string::npos ? words.size() : words.find(' ', at);
+        const float width = ::ImGui::CalcTextSize(words.c_str() + at, words.c_str() + end).x;
+        longest = width > longest ? width : longest, at = end + 1;
+    }
+    if (longest > beside_room()) {
+        const float least = 6 * ::ImGui::GetFontSize(), left = room_for_label(longest + ::ImGui::GetStyle().ItemInnerSpacing.x);
+        ::ImGui::SetNextItemWidth(left > least ? left : least);
+    }
+    return beside_room();
+}
 
 inline ImVec2 CalcTextSize(const char* words) { return ::ImGui::CalcTextSize(text::say(words).c_str()); }
 
@@ -52,14 +94,14 @@ inline std::string formatted(const char* format, va_list args) {
     out.resize(static_cast<std::size_t>(size));
     return text::say(out);
 }
-inline void TextUnformatted(const char* words) { ::ImGui::TextUnformatted(text::say(words).c_str()); }
+inline void TextUnformatted(const char* words) { lines(text::say(words)); }
 inline void Text(const char* format, ...) IM_FMTARGS(1);
 inline void Text(const char* format, ...) {
     va_list args;
     va_start(args, format);
     const std::string words = formatted(format, args);
     va_end(args);
-    ::ImGui::TextUnformatted(words.c_str());
+    lines(words);
 }
 inline void TextDisabled(const char* format, ...) IM_FMTARGS(1);
 inline void TextDisabled(const char* format, ...) {
@@ -67,7 +109,9 @@ inline void TextDisabled(const char* format, ...) {
     va_start(args, format);
     const std::string words = formatted(format, args);
     va_end(args);
-    ::ImGui::TextDisabled("%s", words.c_str());
+    ::ImGui::PushStyleColor(ImGuiCol_Text, ::ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    lines(words);
+    ::ImGui::PopStyleColor();
 }
 inline void TextWrapped(const char* format, ...) IM_FMTARGS(1);
 inline void TextWrapped(const char* format, ...) {
@@ -83,14 +127,20 @@ inline void TextColored(const ImVec4& colour, const char* format, ...) {
     va_start(args, format);
     const std::string words = formatted(format, args);
     va_end(args);
-    ::ImGui::TextColored(colour, "%s", words.c_str());
+    ::ImGui::PushStyleColor(ImGuiCol_Text, colour);
+    lines(words);
+    ::ImGui::PopStyleColor();
 }
-inline void SeparatorText(const char* words) { ::ImGui::SeparatorText(text::say(words).c_str()); }
+inline void SeparatorText(const char* words) { ::ImGui::SeparatorText(broken(text::say(words), ::ImGui::GetContentRegionAvail().x - 2 * ::ImGui::GetStyle().SeparatorTextPadding.x).c_str()); }
 
-inline bool Button(const char* label) { return ::ImGui::Button(named(label, button_room()).c_str()); }
+inline bool Button(const char* label) {
+    place_button(label);
+    return ::ImGui::Button(named(label, button_room()).c_str());
+}
 // (Dear ImGui cuts a small button's words at the button's foot, and with them the tails of g, j and p:
 // here they are drawn over it whole, a little higher.)
 inline bool SmallButton(const char* label) {
+    place_button(label);
     const std::string name = named(label);
     ::ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 0, 0, 0));
     const bool pressed = ::ImGui::SmallButton(name.c_str());
@@ -100,28 +150,37 @@ inline bool SmallButton(const char* label) {
                                           ::ImGui::GetColorU32(ImGuiCol_Text), name.c_str(), name.c_str() + name.find("##"));
     return pressed;
 }
-inline bool Checkbox(const char* label, bool* on) { return ::ImGui::Checkbox(named(label, tick_room()).c_str(), on); }
-inline bool RadioButton(const char* label, bool on) { return ::ImGui::RadioButton(named(label, tick_room()).c_str(), on); }
-inline bool RadioButton(const char* label, int* value, int mine) { return ::ImGui::RadioButton(named(label, tick_room()).c_str(), value, mine); }
+inline bool Checkbox(const char* label, bool* on) {
+    place_tick(label);
+    return ::ImGui::Checkbox(named(label, tick_room()).c_str(), on);
+}
+inline bool RadioButton(const char* label, bool on) {
+    place_tick(label);
+    return ::ImGui::RadioButton(named(label, tick_room()).c_str(), on);
+}
+inline bool RadioButton(const char* label, int* value, int mine) {
+    place_tick(label);
+    return ::ImGui::RadioButton(named(label, tick_room()).c_str(), value, mine);
+}
 inline bool Selectable(const char* label, bool selected = false) { return ::ImGui::Selectable(named(label).c_str(), selected); }
 inline bool SliderInt(const char* label, int* value, int least, int most, const char* format = "%d", ImGuiSliderFlags flags = 0) {
-    return ::ImGui::SliderInt(named(label, beside_room()).c_str(), value, least, most, text::say(format).c_str(), flags);
+    return ::ImGui::SliderInt(named(label, give_way(label)).c_str(), value, least, most, text::say(format).c_str(), flags);
 }
 inline bool SliderFloat(const char* label, float* value, float least, float most, const char* format = "%.3f", ImGuiSliderFlags flags = 0) {
-    return ::ImGui::SliderFloat(named(label, beside_room()).c_str(), value, least, most, text::say(format).c_str(), flags);
+    return ::ImGui::SliderFloat(named(label, give_way(label)).c_str(), value, least, most, text::say(format).c_str(), flags);
 }
 inline bool InputText(const char* label, char* typed, std::size_t size) {
-    return ::ImGui::InputText(named(label, beside_room()).c_str(), typed, size);
+    return ::ImGui::InputText(named(label, give_way(label)).c_str(), typed, size);
 }
 inline bool BeginCombo(const char* label, const char* shown) {
-    return ::ImGui::BeginCombo(named(label, beside_room()).c_str(), text::say(shown).c_str());
+    return ::ImGui::BeginCombo(named(label, give_way(label)).c_str(), text::say(shown).c_str());
 }
 inline bool Combo(const char* label, int* value, const char* const* items, int count) {
     std::vector<std::string> words;
     std::vector<const char*> list;
     for (int i = 0; i < count; ++i) words.push_back(text::say(items[i]));
     for (const std::string& each : words) list.push_back(each.c_str());
-    return ::ImGui::Combo(named(label, beside_room()).c_str(), value, list.data(), count);
+    return ::ImGui::Combo(named(label, give_way(label)).c_str(), value, list.data(), count);
 }
 inline bool BeginTabItem(const char* label, bool* open = nullptr, ImGuiTabItemFlags flags = 0) { return ::ImGui::BeginTabItem(named(label).c_str(), open, flags); }
 inline bool TreeNode(const char* label) { return ::ImGui::TreeNode(named(label).c_str()); }

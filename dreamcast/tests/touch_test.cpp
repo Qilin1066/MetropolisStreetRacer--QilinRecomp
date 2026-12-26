@@ -52,7 +52,8 @@ void layouts() {
                 }
                 CHECK(inside);
                 CHECK(apart);
-                CHECK(l.at(TouchKey::R).w > l.at(TouchKey::A).w && l.at(TouchKey::A).w > l.at(TouchKey::Settings).w);
+                CHECK(l.at(TouchKey::R).w > l.at(TouchKey::A).w && (size < 100 || l.at(TouchKey::A).w > l.at(TouchKey::Settings).w));
+                CHECK(l.at(TouchKey::Settings).w >= touch_layout(screen.safe, screen.unit, 100, left).at(TouchKey::Settings).w);  // never too small to hit
                 CHECK((l.stick.x < l.middle) != left && (l.at(TouchKey::R).x > l.middle) != left);
                 CHECK(l.at(TouchKey::X).x < l.at(TouchKey::B).x && l.at(TouchKey::Y).y < l.at(TouchKey::A).y);  // the diamond isn't turned round
             }

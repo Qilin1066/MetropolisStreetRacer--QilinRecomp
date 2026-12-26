@@ -94,6 +94,23 @@ void usable_area(SDL_Window* window, ImVec2& pos, ImVec2& size) {
     if (x1 > x0 && y1 > y0) pos = ImVec2(x0, y0), size = ImVec2(x1 - x0, y1 - y0);
 }
 
+// A question over the menu: in the middle of what the system leaves free, its words no wider than that
+// (end_question pops the edge).
+bool begin_question(SDL_Window* window, const char* name) {
+    ImVec2 at, size;
+    usable_area(window, at, size);
+    const ImGuiStyle& st = ImGui::GetStyle();
+    ImGui::SetNextWindowPos(ImVec2(at.x + size.x / 2, at.y + size.y / 2), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), size);
+    if (!ImGui::BeginPopupModal(name, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return false;
+    ImGui::PushTextWrapPos(std::max(1.0f, size.x - 2 * st.WindowPadding.x));
+    return true;
+}
+void end_question() {
+    ImGui::PopTextWrapPos();
+    ImGui::EndPopup();
+}
+
 float menu_scale(SDL_Window* window) {
     float dpi = SDL_GetWindowDisplayScale(window);
     // ImGui's framebuffer scale already accounts for physical pixels per window coordinate.
@@ -134,11 +151,11 @@ void follow_scale(SDL_Window* window, float& dpi, unsigned& sized, unsigned size
 }
 
 // A button that asks first: true once "do it" is chosen. `question`: what would be lost.
-bool asked(const char* button, const char* question, const char* keep, const char* go) {
+bool asked(SDL_Window* window, const char* button, const char* question, const char* keep, const char* go) {
     bool yes = false;
     ImGui::PushID(button);
     if (ImGui::Button(button)) ImGui::OpenPopup("Sure?");
-    if (ImGui::BeginPopupModal("Sure?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+    if (begin_question(window, "Sure?")) {
         ImGui::TextUnformatted(question);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         if (ImGui::Button(keep) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
@@ -147,7 +164,7 @@ bool asked(const char* button, const char* question, const char* keep, const cha
             yes = true;
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndPopup();
+        end_question();
     }
     ImGui::PopID();
     return yes;
@@ -566,13 +583,16 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
     const float u = l.unit, solid = float(s_.touch_opacity) / 100.0f;
     const uint32_t pressed = touch_.pressed();
     const auto ink = [&](float grey, float alpha) { return ImGui::GetColorU32(ImVec4(grey, grey, grey, alpha * solid)); };
+    // (Words a good deal more solid than their buttons: a blue B over a blue sky.)
+    const float words = std::min(1.0f, solid * 1.6f);
     const auto held = [&](TouchKey k) { return ((pressed >> unsigned(k)) & 1u) != 0; };
-    const auto label = [&](ImVec2 at, const char* text, float size, ImU32 colour) {
+    const auto label = [&](ImVec2 at, const char* text, float size, ImVec4 colour) {
         ImFont* const font = touch_font_ ? touch_font_ : ImGui::GetFont();
         const ImVec2 box = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
         const ImVec2 from(std::round(at.x - box.x / 2), std::round(at.y - box.y / 2));
-        to->AddText(font, size, ImVec2(from.x + u, from.y + u), ink(0, 0.6f), text);
-        to->AddText(font, size, from, colour, text);
+        to->AddText(font, size, ImVec2(from.x + u, from.y + u), ImGui::GetColorU32(ImVec4(0, 0, 0, 0.7f * words)), text);
+        colour.w = words;
+        to->AddText(font, size, from, ImGui::GetColorU32(colour), text);
     };
     // Round, or a bar with round ends.
     const auto plate = [&](const TouchSpot& s, ImVec4 fill, bool lit, float corner) {
@@ -585,13 +605,14 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
     const auto small = [](const TouchSpot& s) { return std::min(s.w, s.h); };
     {  // the settings' cog
         const auto& s = l.at(TouchKey::Settings);
+        const float v = s.w / 18;  // (it doesn't shrink with the rest)
         const bool lit = held(TouchKey::Settings);
         plate(s, lit ? ImVec4(1, 1, 1, 0.5f) : ImVec4(0, 0, 0, 0.35f), lit, small(s));
         for (int k = 0; k < 8; ++k) {
             const float angle = float(k) * 0.7853982f, c = std::cos(angle), n = std::sin(angle);
-            to->AddLine(ImVec2(s.x + c * 6 * u, s.y + n * 6 * u), ImVec2(s.x + c * 11 * u, s.y + n * 11 * u), ink(1, 1), 3.6f * u);
+            to->AddLine(ImVec2(s.x + c * 6 * v, s.y + n * 6 * v), ImVec2(s.x + c * 11 * v, s.y + n * 11 * v), ink(1, 1), 3.6f * v);
         }
-        to->AddCircle(ImVec2(s.x, s.y), 6 * u, ink(1, 1), 0, 3.4f * u);
+        to->AddCircle(ImVec2(s.x, s.y), 6 * v, ink(1, 1), 0, 3.4f * v);
     }
     if (!whole) return;
     // The triggers fill from the foot as far as they are pressed.
@@ -600,25 +621,24 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
         const float corner = 14 * u, far = touch_.trigger(key);
         plate(s, ImVec4(0, 0, 0, 0.35f), far > 0, corner);
         if (far > 0) to->AddRectFilled(ImVec2(s.x - s.w, s.y + s.h - 2 * s.h * far), ImVec2(s.x + s.w, s.y + s.h), ink(1, 0.5f), corner);
-        label(ImVec2(s.x, s.y), name, 30 * u, ink(1, 1));
+        label(ImVec2(s.x, s.y), name, 30 * u, ImVec4(1, 1, 1, 1));
     }
     struct Key {
         TouchKey key;
         const char* name;
         ImVec4 colour;  // the Dreamcast controller's own
-        float text;
+        float text;  // its height, where the button is this high: twice 29, or Start's 32
+        float half;
     };
     static const Key kFaces[] = {
-        {TouchKey::A, "A", ImVec4(1.0f, 0.38f, 0.33f, 1), 28},   {TouchKey::B, "B", ImVec4(0.45f, 0.68f, 1.0f, 1), 28},
-        {TouchKey::X, "X", ImVec4(1.0f, 0.85f, 0.3f, 1), 28},    {TouchKey::Y, "Y", ImVec4(0.35f, 0.85f, 0.35f, 1), 28},
-        {TouchKey::Start, "START", ImVec4(1, 1, 1, 1), 14}};
+        {TouchKey::A, "A", ImVec4(1.0f, 0.38f, 0.33f, 1), 28, 29},   {TouchKey::B, "B", ImVec4(0.45f, 0.68f, 1.0f, 1), 28, 29},
+        {TouchKey::X, "X", ImVec4(1.0f, 0.85f, 0.3f, 1), 28, 29},    {TouchKey::Y, "Y", ImVec4(0.35f, 0.85f, 0.35f, 1), 28, 29},
+        {TouchKey::Start, "START", ImVec4(1, 1, 1, 1), 14, 16}};
     for (const Key& k : kFaces) {
         const auto& s = l.at(k.key);
         const bool lit = held(k.key);
         plate(s, lit ? ImVec4(k.colour.x, k.colour.y, k.colour.z, 0.75f) : ImVec4(0, 0, 0, 0.35f), lit, small(s));
-        ImVec4 text = k.colour;
-        text.w = solid;
-        label(ImVec2(s.x, s.y), k.name, k.text * u, lit ? ink(1, 1) : ImGui::GetColorU32(text));
+        label(ImVec2(s.x, s.y), k.name, k.text * s.h / k.half, lit ? ImVec4(1, 1, 1, 1) : k.colour);
     }
     {  // the D-pad: a disc with four arrows
         const auto& s = l.at(TouchKey::Pad);
@@ -1051,7 +1071,9 @@ void Menu::draw_hint() {
     ImGui::Begin("##hint", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
                      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PushTextWrapPos(std::max(1.0f, size.x - 2 * pad - ImGui::GetStyle().WindowPadding.x));  // (a long one in lines, not past the edge)
     ImGui::TextUnformatted(SDL_GetTicks() < banner_until_ ? banner_.c_str() : kHint);
+    ImGui::PopTextWrapPos();
     ImGui::End();
 }
 
@@ -1073,6 +1095,7 @@ void Menu::draw_menu() {
     ImGui::SetNextWindowBgAlpha(0.88f);
     if (std::exchange(focus_next_, false)) ImGui::SetNextWindowFocus();
     ImGui::Begin("Settings", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(QILIN_APP_TITLE " - settings (the game is paused)");
     // Close and Quit, top right on every page (Quit was at the bottom of the Game page, easy to miss).
     const ImGuiStyle& st = ImGui::GetStyle();
@@ -1087,7 +1110,7 @@ void Menu::draw_menu() {
     // Quit asks first: it is one press beside Close, where the menu opens, and the game's progress
     // since its last save goes with it.
     if (ImGui::Button("Quit the game")) ImGui::OpenPopup("Quit?");
-    if (ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+    if (begin_question(static_cast<SDL_Window*>(display_.sdl_window()), "Quit?")) {
         ImGui::TextUnformatted("Quit " QILIN_APP_TITLE "? Progress since the game last saved is lost.");
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         if (ImGui::Button("Keep playing") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
@@ -1096,7 +1119,7 @@ void Menu::draw_menu() {
             quit_ = true;
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndPopup();
+        end_question();
     }
     if (!banner_.empty() && SDL_GetTicks() < banner_until_) ImGui::TextWrapped("%s", banner_.c_str());
     ImGui::Separator();
@@ -1148,7 +1171,9 @@ void Menu::controls_page() {
     else ImGui::TextDisabled("Each controller takes the next port when it first has a button pressed.");
     for (unsigned port = 0; port < 4; ++port) {
         const std::string name = display_.player_controller(port);
-        const std::string plays = name.empty() ? (port == 0 ? "the keyboard (and the first controller to press a button)" : "nobody yet")
+        const std::string plays = name.empty() ? (port != 0 ? "nobody yet"
+                                                                : touch_device_ ? "the controls on the screen (and the first controller to press a button)"
+                                                                                : "the keyboard (and the first controller to press a button)")
                                                : name + (port == 0 ? ", and the keyboard" : "");
         ImGui::Bullet();
         ImGui::Text("Port %c: %s", 'A' + port, plays.c_str());
@@ -1184,7 +1209,7 @@ void Menu::controls_page() {
             ImGui::PushID(int(c));
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
+            if (finger_menu_) ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(control_label(Control(c)));
             ImGui::TableNextColumn();
             if (capture_ == int(c)) {
@@ -1218,7 +1243,7 @@ void Menu::controls_page() {
         ImGui::EndTable();
     }
     if (!note_.empty()) ImGui::TextUnformatted(note_.c_str());
-    if (asked("Back to the default controls", "Every key and button set here goes back to its default.", "Keep mine", "Back to the defaults")) {
+    if (asked(static_cast<SDL_Window*>(display_.sdl_window()), "Back to the default controls", "Every key and button set here goes back to its default.", "Keep mine", "Back to the defaults")) {
         const Settings d = default_settings();
         for (unsigned c = 0; c < kControlCount; ++c) s_.controls[c] = d.controls[c];
         controls_changed_ = true;
@@ -1355,7 +1380,8 @@ void Menu::display_page() {
     int size = int(s_.menu_size);
     if (ImGui::SliderInt("Menu size", &size, int(Settings::kMenuSizeLeast), int(Settings::kMenuSizeMost), "%d%%", ImGuiSliderFlags_AlwaysClamp))
         s_.menu_size = unsigned(size);
-    if (asked("Picture settings back to the defaults", "Every setting of the picture goes back to its default,\nbut the window, the display and the graphics device.",
+    if (asked(static_cast<SDL_Window*>(display_.sdl_window()), "Picture settings back to the defaults",
+              "Every setting of the picture goes back to its default,\nbut the window, the display and the graphics device.",
               "Keep mine", "Back to the defaults")) {
         default_picture(s_);
 #if !defined(QILIN_IOS)
@@ -1445,6 +1471,7 @@ void Menu::game_page() {
         if (save_history_.empty()) ImGui::TextDisabled("No previous saves yet.");
         for (size_t i = 0; i < save_history_.size(); ++i) {
             ImGui::PushID(int(i));
+            ImGui::AlignTextToFramePadding();
             ImGui::TextWrapped("%s", save_history_[i].label.c_str());
             ImGui::SameLine();
             if (ImGui::Button("Restore and restart")) {
@@ -1471,7 +1498,7 @@ void Menu::game_page() {
         // The menu's own words, at once. Each language by its own name: who can't read the menu finds theirs.
         const unsigned now = s_.menu_language <= text::kLanguages.size() ? s_.menu_language : 0;
         const std::string shown = now ? std::string(text::kLanguages[now - 1].name) : text::say("As the system");
-        if (::ImGui::BeginCombo(ImGui::named("The menu's language", ImGui::beside_room()).c_str(), shown.c_str())) {
+        if (::ImGui::BeginCombo(ImGui::named("The menu's language", ImGui::give_way("The menu's language")).c_str(), shown.c_str())) {
             if (ImGui::Selectable("As the system", now == 0)) s_.menu_language = 0;
             for (unsigned i = 0; i < text::kLanguages.size(); ++i)
                 if (::ImGui::Selectable(text::kLanguages[i].name, now == i + 1)) s_.menu_language = i + 1;

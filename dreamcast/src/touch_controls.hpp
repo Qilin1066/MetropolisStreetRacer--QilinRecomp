@@ -65,8 +65,8 @@ inline TouchLayout touch_layout(const TouchArea& safe, float unit, unsigned size
     TouchLayout l;
     l.left_handed = left_handed;
     // What the controls take at 1: 480 across, 330 down.
-    const float u = std::max(0.05f, std::min({unit * float(std::clamp(size, Settings::kTouchSizeLeast, Settings::kTouchSizeMost)) / 100.0f,
-                                              safe.w / 480.0f, safe.h / 330.0f}));
+    const float most = std::min(safe.w / 480.0f, safe.h / 330.0f);
+    const float u = std::max(0.05f, std::min(unit * float(std::clamp(size, Settings::kTouchSizeLeast, Settings::kTouchSizeMost)) / 100.0f, most));
     l.unit = u;
     l.middle = safe.x + safe.w / 2;
     // A tablet is held further up its sides than its corners.
@@ -88,10 +88,10 @@ inline TouchLayout touch_layout(const TouchArea& safe, float unit, unsigned size
     face(TouchKey::Y, 0, -1);
     l.stick = put(true, 104, 96, 54, 54);
     set(TouchKey::Pad, put(true, 66, 214, 44, 44));
-    // At the top, in the middle: the settings and Start.
-    const float y = safe.y + 24 * u;
-    set(TouchKey::Settings, {l.middle - 32 * u, y, 18 * u, 18 * u});
-    set(TouchKey::Start, {l.middle + 26 * u, y, 30 * u, 16 * u});
+    // At the top, in the middle: the settings and Start, no smaller than at 100%.
+    const float v = std::max(u, std::min(unit, most)), y = safe.y + 24 * v;
+    set(TouchKey::Settings, {l.middle - 32 * v, y, 18 * v, 18 * v});
+    set(TouchKey::Start, {l.middle + 26 * v, y, 30 * v, 16 * v});
     return l;
 }
 
