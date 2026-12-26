@@ -86,7 +86,7 @@ trap cleanup EXIT
 mkdir -p "$out/lib" "$out/include" "$out/xcode"
 cp "$build/ios-kit/$game/lib/lib${game}_ios_kit.a" "$out/lib/"
 cp "$build/ios-kit/$game/build-flags.txt" "$out/"
-cp "$root"/recomp/runtime/*.hpp "$out/include/"
+python3 "$here/check-kit-includes.py" --copy "$out/include"
 cp -R "$here/ios/QilinGame.xcodeproj" "$here/ios/Assets.xcassets" "$here/ios/Info.plist" "$here/ios/QilinGame.xcconfig" \
       "$here/ios/app.c" "$out/xcode/"
 python3 "$here/ios/make_ios_icon.py" "$out/xcode/Assets.xcassets/AppIcon.appiconset/AppIcon.png"

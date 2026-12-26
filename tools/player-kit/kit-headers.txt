@@ -1,0 +1,4 @@
+# The headers the lifted code reads, and no others: what a kit's include folder is made from (check-kit-includes.py).
+recomp/runtime/arm_guest.hpp
+recomp/runtime/guest.hpp
+recomp/runtime/guest_address.hpp

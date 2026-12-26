@@ -200,6 +200,10 @@ find_package(Threads REQUIRED)
 # host/host.cmake: the file store, and (QILIN_HOST) SDL3, Vulkan, volk, Dear ImGui, FSR 1 and
 # SMAA, and the host layer per game; dreamcast/dreamcast.cmake: the Dreamcast layer's sources,
 # its menu per game and its tests; tools/shared/shared.cmake: the check that they are the
+if(Python3_Interpreter_FOUND)
+    # The headers a kit gives the player's compiler: every one the lifted code reads, and no other.
+    add_test(NAME qilin_kit_headers_test COMMAND Python3::Interpreter -B ${CMAKE_SOURCE_DIR}/tools/player-kit/check-kit-includes.py)
+endif()
 # master's (docs/shared-code.md).
 include(host/host.cmake)
 include(dreamcast/dreamcast.cmake)
