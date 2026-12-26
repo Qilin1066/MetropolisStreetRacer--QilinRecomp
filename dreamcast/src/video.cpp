@@ -32,7 +32,9 @@
 #include "qilin/host/display.hpp"
 #include "qilin/host/audio.hpp"
 #include "qilin/host/paths.hpp"
+#include "qilin/host/picture_rate.hpp"
 #include "qilin/host/quit_request.hpp"
+#include "qilin/host/screen_rest.hpp"
 #include "qilin/host/start_mark.hpp"
 #include "qilin/host/writes_under_way.hpp"
 #include "renderer.hpp"
@@ -245,9 +247,11 @@ void park_unfocused() {
     sound::set_paused(true);
     while (away()) {
         if (!poll_window()) quit();
+        qilin::host::rest_screen(true);
         g_display->present_again();
         SDL_Delay(30);
     }
+    qilin::host::rest_screen(false);
     sound::set_paused(false);
     pause_guest_time(false);
 }
@@ -696,6 +700,7 @@ void run_menu() {
             g_menu->close();
             quit();
         }
+        qilin::host::rest_screen(true);  // (the game and its sound wait: the screen may go off)
         keep_fullscreen();
         park_in_background(true);
         g_menu->tick();
@@ -712,6 +717,7 @@ void run_menu() {
             g_display->present_again();
         if (!g_settings.vsync) SDL_Delay(8);  // without vsync the menu needn't spin
     }
+    qilin::host::rest_screen(false);
     g_display->set_stick_deadzone(g_settings.stick_deadzone);
     g_display->wait_for_gameplay_release();
     g_menu->set_parked(false);
@@ -766,6 +772,9 @@ void vblank() {
     if (g_menu && g_menu->take_reload_textures()) g_renderer->reload_texture_packs();
     sound::set_volume(g_settings.volume, g_settings.mute_unfocused && g_display->sdl_window() && !g_display->focused());
     game::set_frame_rate(g_settings.frame_rate, g_settings.frame_rate == kFrameRateDisplay ? g_display->refresh_rate() : 0.0);
+    // (A number of the player's own, or the game's blanks; no wish where the pictures follow the screen, or nothing.)
+    const unsigned rate = game::frame_rate_choice() ? g_settings.frame_rate : kFrameRateOriginal;
+    qilin::host::ask_picture_rate(rate == kFrameRateOriginal ? int(std::lround(blank_rate())) : rate == kFrameRateDisplay || rate == kFrameRateUnlimited ? 0 : int(rate));
     const float strength = g_settings.rumble && !g_display->gameplay_input_blocked() ? float(g_settings.rumble_strength) / 100.0f : 0.0f;
     for (unsigned port = 0; port < 4; ++port) {
         const auto pad = g_display->pad_state(port);
