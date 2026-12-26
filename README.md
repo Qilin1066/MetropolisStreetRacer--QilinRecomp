@@ -90,7 +90,7 @@ Each release also has `MetropolisStreetRacer--QilinRecomp-X.Y.Z-android.apk`, fo
 
 1. Download the APK on the device and open it (allow your browser or file manager to install apps when Android asks). If you installed an earlier preview APK, uninstall it first: the release APK is signed with the project's own key, which is the same for every release, so later updates install over it.
 2. Open **Metropolis Street Racer** and choose your disc: **Choose game (CHD file)** for a `.chd`, or **Choose a GDI or CUE folder** for a folder holding the `.gdi` or `.cue` and its track files. It's copied into the app (only the sheet and the tracks it names), so the device needs room for the image, and more for the build. Changing to another disc keeps the current copy until the new one is complete, unless there's only room for one.
-3. Tap **Build game** and keep the app on screen until it says **Ready to play** (the screen stays on meanwhile): the app recompiles and compiles the game on the device, which takes a while. Then **Play**. Connect a game controller (or a keyboard) to play: there are no touch controls.
+3. Tap **Build game** and keep the app on screen until it says **Ready to play** (the screen stays on meanwhile): the app recompiles and compiles the game on the device, which takes a while. Then **Play**. Play with a game controller or a keyboard; without a controller, touch the screen and the Dreamcast controller is drawn on it (its size and a left-handed layout are in the settings menu, which the cog at the top opens).
 
 **Back up saves** writes your saves and settings to a zip where you choose, and **Restore saves** reads it back: Android deletes them with the app when it is uninstalled.
 

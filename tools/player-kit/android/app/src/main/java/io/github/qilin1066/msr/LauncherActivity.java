@@ -59,7 +59,7 @@ public final class LauncherActivity extends Activity {
             + "its GDI or CUE file and the track files (a folder of their own: Android doesn't let an app "
             + "open Download itself). Then build the game on this device. The USA disc "
             + "is the supported one: another release gives an experimental build and may stop early. "
-            + "Connect a game controller to play.");
+            + "Play it by touch or with a game controller.");
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);
         choose.setOnClickListener(v -> {
@@ -71,14 +71,7 @@ public final class LauncherActivity extends Activity {
         chooseFolder.setOnClickListener(v -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), IMPORT_FOLDER));
         play = new Button(this); play.setText("Play"); play.setAllCaps(false); view.addView(play);
         play.setOnClickListener(v -> {
-            if (DeviceBuild.ready(this)) {
-                if (hasController()) startGame();
-                else new AlertDialog.Builder(this).setTitle("No controller connected")
-                    .setMessage("The game is played with a game controller (or a keyboard): there are no touch "
-                        + "controls. Connect one by Bluetooth or USB first.")
-                    .setPositiveButton("Play anyway", (dialog, which) -> startGame())
-                    .setNegativeButton("Cancel", null).show();
-            }
+            if (DeviceBuild.ready(this)) startGame();
             else buildGame();
         });
         // A copy or build under way can be stopped: its compilers are ended, and what they compiled is kept for the next.
@@ -174,18 +167,6 @@ public final class LauncherActivity extends Activity {
         java.util.List<android.app.ActivityManager.RunningAppProcessInfo> all =
             getSystemService(android.app.ActivityManager.class).getRunningAppProcesses();
         return all != null && all.stream().anyMatch(p -> p.processName.endsWith(":game"));
-    }
-    // A game controller, or a full keyboard, connected now.
-    private static boolean hasController() {
-        for (int id : android.view.InputDevice.getDeviceIds()) {
-            android.view.InputDevice device = android.view.InputDevice.getDevice(id);
-            if (device == null || device.isVirtual()) continue;
-            int sources = device.getSources();
-            if ((sources & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
-                || (sources & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK
-                || device.getKeyboardType() == android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC) return true;
-        }
-        return false;
     }
     // Back from the game (or from elsewhere): Play again, and what's there now.
     @Override protected void onResume() {
