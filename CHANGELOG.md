@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Mac: textures seen from far away use the level of detail the game asks for. Metal ignored the game's own adjustment, so some were drawn too sharp (shimmering) or too soft. Tested with a drawing test on an Apple M1.
+- Smoke, explosions and parts of the display no longer lose square or ragged pieces when many see-through things overlap in a picture the game draws in two parts, as Toy Racer's races are. The space for them never grew there. Tested in Toy Racer on an Apple M1.
+- Mac: with MSAA on, the game no longer hangs the graphics (and ends) as soon as something see-through is drawn on an Apple M1, and see-through things are no longer blended two or four times over. Tested on an M1.
+- Mac: with MSAA on, a picture drawn in parts keeps the parts drawn before; each part blackened the rest. Tested on an M1.
 - The launcher's Update button finishes (launcher 43): the new version was put in place, but the launcher then stayed at "Unpacking and installing..." for good. 0.15.0 and 0.15.1 still do that when they update to this version: end the launcher (on Windows with Task Manager; restarting the computer does it too), then start it again, and the new version is there.
 - RecompLauncher shows a copy of the North American disc that matches Redump's record (a `.cue` with one `.bin` per track) as verified.
 - Sound on a device of a low rate, above all a Bluetooth headset whose microphone is in use, no longer has false notes and hiss in it: what such a device can't play came back mirrored, as loud as it was. On every other device the sound is exactly as before.

@@ -192,7 +192,7 @@ constexpr uint32_t kSortedKey = 0x200u;
 // The per-pixel lists' nodes: 20 bytes each after the clip-local header.
 constexpr VkDeviceSize kNodeBytes = 20, kNodesHeader = 32;  // SortNode in sort_node.glsl
 constexpr VkDeviceSize kSortMemoryBudget = 128u << 20;
-constexpr uint32_t kNoNode = 0xFFFFFFFFu;
+constexpr uint32_t kNoNode = 0;  // (a head is its node's index plus one)
 // A node's sort word: blend factors (31-26), sample coverage (25-18),
 // draw order (17-0). The node size is the same at every MSAA level.
 constexpr uint32_t kSortOrderMask = 0x0003FFFFu;
@@ -208,6 +208,8 @@ constexpr uint32_t kMaxVolumes = 64;  // pvr.frag's array
 constexpr uint32_t kTableFogFlag = 0x80u, kOutsideVolumesFlag = 0x100u, kInsideVolumesFlag = 0x200u, kVertexFogFlag = 0x1000u,
                    kTableFog2Flag = 0x2000u, kClampFlag = 0x4000u, kBumpFlag = 0x8000u;
 constexpr uint32_t kClipShift = 10;
+// Bits 16-19: the mip-map D adjust, for a device whose samplers have no LOD bias (Metal).
+constexpr uint32_t kLodAdjustShift = 16;
 // The frame's buffer for pvr.frag, in floats: a header of 8, the table fog's
 // colour (4), vertex fog's colour (4), the colour clamp's maximum (4) and
 // minimum (4), the table fog's density (1, then 3 unused) and table (128
@@ -870,12 +872,13 @@ struct Renderer::Impl {
         frag_sorted = module(kPvrFragSorted, sizeof kPvrFragSorted);
         // MSAA lists need post-depth sample coverage and a sampleable colour
         // attachment. Otherwise retain the existing triangle-sort fallback.
-        if (gpu.post_depth_coverage) {
+        if (gpu.post_depth_coverage && (!gpu.portability || gpu.sample_shading)) {
             VkImageFormatProperties properties{};
             if (vkGetPhysicalDeviceImageFormatProperties(gpu.physical, kColourFormat, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0, &properties) == VK_SUCCESS) {
                 sort_sample_counts |= properties.sampleCounts;
-                frag_sorted_msaa = module(kPvrFragSortedMsaa, sizeof kPvrFragSortedMsaa);
+                frag_sorted_msaa = gpu.portability ? module(kPvrFragSortedMsaaPerSample, sizeof kPvrFragSortedMsaaPerSample)
+                                                   : module(kPvrFragSortedMsaa, sizeof kPvrFragSortedMsaa);
             }
         }
         sort_module = module(kSortComp, sizeof kSortComp);
@@ -938,13 +941,14 @@ struct Renderer::Impl {
         if (node_bytes <= kNodesHeader) return false;
         const auto limit = static_cast<uint32_t>((node_bytes - kNodesHeader) / kNodeBytes);
         if (pixels > limit) return false;
-        const uint64_t wanted = std::exchange(last_sort_pixels, 0) == pixels
-            ? uint64_t{pixels} + *static_cast<const uint32_t*>(node_count.mapped) : 0;
-        // Start with some room for overlap before there's a measurement for
-        // this clip size. Even when the pool fills, every pixel keeps its first fragment.
+        // The last sorted render's measurement, whatever its clip: a picture drawn in parts of
+        // different sizes (Toy Racer's races) never has two renders of one size in a row.
+        const uint32_t measured = std::exchange(last_sort_pixels, 0);
+        const uint64_t wanted = measured ? uint64_t{measured} + *static_cast<const uint32_t*>(node_count.mapped) : 0;
+        // Start with some room for overlap before there's a measurement. Even when the pool fills, every pixel keeps its first fragment.
         const uint64_t initial = uint64_t{pixels} + pixels / 4u;
         if (wanted > limit) {
-            overflow_pixels = pixels;
+            overflow_pixels = measured;  // (the clip that overflowed, not the one about to be drawn)
             retry_sort_at = frame + 120;
         }
         if (pixels == overflow_pixels && frame < retry_sort_at) return false;
@@ -998,6 +1002,13 @@ struct Renderer::Impl {
         scale = std::min(wanted, scale_most);
     }
 
+    // Read by the per-pixel sort, copied from by resolve_clip, or else kept in no memory where the device can.
+    VkImageUsageFlags multisampled_usage() const {
+        const VkImageUsageFlags read = (sorting && (sort_sample_counts & samples) ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u) |
+                                       (gpu.portability ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
+        return VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (read ? read : VkImageUsageFlags{VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT});
+    }
+
     Target* try_target(uint32_t key, float width, uint32_t height) {
         Target& t = targets[key];
         // Its height only ever grown: renders of one frame may see it a line
@@ -1042,7 +1053,7 @@ struct Renderer::Impl {
             const uint32_t grown_w = std::max(w, multisampled.width), grown_h = std::max(h, multisampled.height);
             multisampled.destroy(gpu);
             if (!Image::try_create(multisampled, gpu, grown_w, grown_h, kColourFormat,
-                                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | ((sorting && (sort_sample_counts & samples)) ? VK_IMAGE_USAGE_SAMPLED_BIT : VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT), 1, samples))
+                                         multisampled_usage(), 1, samples))
                 return nullptr;
         }
         return &t;
@@ -1236,7 +1247,7 @@ struct Renderer::Impl {
         // detail, a bias of its log2. A texture without levels has one.
         sci.mipmapMode = (bits & 3u) >= 2 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
         sci.maxLod = VK_LOD_CLAMP_NONE;
-        if (const uint32_t d_adjust = (bits >> 6) & 0xFu) sci.mipLodBias = std::log2(float(d_adjust) / 4.0f);
+        if (const uint32_t d_adjust = (bits >> 6) & 0xFu; d_adjust && gpu.sampler_lod_bias) sci.mipLodBias = std::log2(float(d_adjust) / 4.0f);
         sci.addressModeU = mode(bits & 8u, bits & 32u);
         sci.addressModeV = mode(bits & 4u, bits & 16u);
         sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -1798,6 +1809,7 @@ struct Renderer::Impl {
         d.flags = (s.textured ? 1u : 0u) | (s.pcw & 0x04u ? 2u : 0u) | (use_alpha(tsp) ? 4u : 0u) | (ignore_texture_alpha(tsp) ? 8u : 0u) |
                   shading(tsp) << 4;
         if (s.textured && texture::format(s.tcw[vol]) == texture::kBump) d.flags |= kBumpFlag;
+        if (s.textured && !gpu.sampler_lod_bias) d.flags |= ((tsp >> 8) & 0xFu) << kLodAdjustShift;
         d.depth = background ? 7u : depth_mode(s.isp);
         d.depth_write = !z_write_off(s.isp);
         d.hud = placement;
@@ -2241,6 +2253,21 @@ struct Renderer::Impl {
         vkCmdPipelineBarrier2(cmd, &di);
     }
 
+    // The clip's samples averaged into the picture, and nothing outside it: Metal's render passes
+    // have no area, so through MoltenVK a pass's own resolve writes the whole picture.
+    void resolve_clip(const Image& colour, const VkRect2D& clip) {
+        qilin::host::transition(cmd, multisampled.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        qilin::host::transition(cmd, colour.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageResolve region{};
+        region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.srcOffset = region.dstOffset = {clip.offset.x, clip.offset.y, 0};
+        region.extent = {clip.extent.width, clip.extent.height, 1};
+        vkCmdResolveImage(cmd, multisampled.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                          colour.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        qilin::host::transition(cmd, colour.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        qilin::host::transition(cmd, multisampled.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    }
+
     // The per-pixel lists sorted and blended into the picture (sort.comp),
     // over the render's clip (the target's pixels, x1 and y1 excluded); the
     // picture is left in GENERAL layout, and the node count copied out for
@@ -2482,9 +2509,12 @@ struct Renderer::Impl {
         ca.imageView = msaa ? multisampled.view : colour.view;
         ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        ca.storeOp = msaa && !sorted ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        const bool part = t.revision && (clip.offset.x != 0 || clip.offset.y != 0 ||
+                                         clip.extent.width != colour.width || clip.extent.height != colour.height);
+        const bool resolve_after = msaa && gpu.portability && part;  // (resolve_clip)
+        ca.storeOp = msaa && !sorted && !resolve_after ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         ca.clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-        if (msaa) {  // each pixel's samples averaged into the picture at the end
+        if (msaa && !resolve_after) {  // each pixel's samples averaged into the picture at the end
             ca.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
             ca.resolveImageView = colour.view;
             ca.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -2583,6 +2613,7 @@ struct Renderer::Impl {
             vkCmdDrawIndexed(cmd, d.count, 1, d.first, 0, 0);
         }
         vkCmdEndRendering(cmd);
+        if (resolve_after) resolve_clip(colour, clip);
         if (sorted) {
             resolve_lists(colour, x0, y0, x1, y1);
             qilin::host::transition(cmd, colour.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);

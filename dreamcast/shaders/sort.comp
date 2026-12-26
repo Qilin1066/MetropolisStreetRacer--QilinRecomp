@@ -30,7 +30,7 @@ layout(push_constant) uniform Push {
 
 // A pixel's fragments beyond this many are left out (the lists are newest first: the last sent are kept).
 const uint kMax = 48u;
-const uint kNone = 0xFFFFFFFFu;
+const uint kNone = 0u;  // heads and links are a node's index plus one (pvr.frag)
 
 // A blend factor: 0 zero, 1 one, 2 the other side's colour, 3 one minus it,
 // 4 the source's alpha, 5 one minus it, 6 the destination's alpha, 7 one minus it.
@@ -69,7 +69,7 @@ void main() {
     if (q.x >= push.rect.z || q.y >= push.rect.w) return;
     uint at = heads.head[gl_GlobalInvocationID.y * nodes.width + gl_GlobalInvocationID.x];
     if (at == kNone) return;
-    const SortNode first = nodes.node[at];
+    const SortNode first = nodes.node[at - 1u];
     if (first.link == kNone) {
         // A single layer needs no local list or sorting. Keep coverage per
         // sample under MSAA, including along shared triangle edges.
@@ -94,7 +94,7 @@ void main() {
     at = first.link;
     uint n = 1u;
     while (at != kNone && n < kMax) {
-        list[n] = nodes.node[at];
+        list[n] = nodes.node[at - 1u];
         at = list[n].link;
         list[n].link = n;  // reuse the link word for the original list position
         ++n;
