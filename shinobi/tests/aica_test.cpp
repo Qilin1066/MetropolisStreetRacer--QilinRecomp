@@ -235,18 +235,19 @@ void mixer_blocks() {
            "unmuted PCM did not resume with the same pitch phase and sample history");
 }
 
-void disc_audio(qilin::GdRom& disc) {
-    using qilin::rt::bus_write;
-    namespace sound = dreamcast::sound;
+constexpr uint32_t kSectors = 17, kFrames = kSectors * 588;
+int16_t disc_sample(uint32_t frame) { return static_cast<int16_t>(static_cast<int>(frame % 1003) - 501); }
+
+// Two audio tracks in one file. (Before the chip is given the disc: it makes the CD's reader then.)
+std::filesystem::path make_disc(qilin::GdRom& disc) {
     namespace fs = std::filesystem;
-    constexpr uint32_t kSectors = 17, kSectorBytes = 2352, kFrames = kSectors * 588;
+    constexpr uint32_t kSectorBytes = 2352;
     const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto path = fs::temp_directory_path() / ("qilin_aica_cdda_" + std::to_string(id) + ".bin");
-    const auto sample = [](uint32_t frame) { return static_cast<int16_t>(static_cast<int>(frame % 1003) - 501); };
     {
         std::ofstream file(path, std::ios::binary);
         for (uint32_t i = 0; i < kFrames; ++i) {
-            const auto l = static_cast<uint16_t>(sample(i)), r = static_cast<uint16_t>(-sample(i));
+            const auto l = static_cast<uint16_t>(disc_sample(i)), r = static_cast<uint16_t>(-disc_sample(i));
             const char frame[]{static_cast<char>(l), static_cast<char>(l >> 8), static_cast<char>(r), static_cast<char>(r >> 8)};
             file.write(frame, sizeof(frame));
         }
@@ -255,6 +256,12 @@ void disc_audio(qilin::GdRom& disc) {
     }
     disc.tracks = {{1, false, false, 0, 8, kSectorBytes, 0, path},
                    {2, false, false, 8, 9, kSectorBytes, 8 * kSectorBytes, path}};
+    return path;
+}
+
+void disc_audio() {
+    using qilin::rt::bus_write;
+    namespace sound = dreamcast::sound;
     for (uint32_t voice = 0; voice < 3; ++voice) bus_write(kSlot + voice * 0x80, 0, 2);
     bus_write(kSlot, 0x8000, 2);
     {
@@ -268,34 +275,40 @@ void disc_audio(qilin::GdRom& disc) {
     bus_write(0x00702040, 0xF1F, 2);  // external left input to left output
     bus_write(0x00702044, 0xF0F, 2);  // external right input to right output
     bus_write(0x00702800, 15, 2);
-    const uint64_t start = dreamcast::samples_at(guest_time, sound::kRate);
-    std::vector<int16_t> pcm;
-    {
-        auto held = sound::lock();
-        sound::cd_play(1, 2, 1);
-        sound::take_samples(pcm);
-    }
-    constexpr uint32_t kTotal = 2 * kFrames + 17;
-    for (uint32_t at = 0; at < kTotal;) {
-        const uint32_t count = std::min(kTotal - at, 4093u);
-        play_to_sample(start + at + count);
-        auto held = sound::lock();
-        sound::sync();
-        sound::take_samples(pcm);
-        expect(pcm.size() == 2 * count, "CD audio mixer returned the wrong frame count");
-        for (uint32_t i = 0; i < count; ++i) {
-            const int16_t want = at + i < 2 * kFrames ? sample((at + i) % kFrames) : 0;
-            expect(pcm[2 * i] == want && pcm[2 * i + 1] == -want, "CD audio changed at a track, buffer or repeat boundary");
+    // The samples come from a thread that reads ahead, and what it hasn't read yet is silence, the play going on. This
+    // plays far faster than by ear: until a play had them all in time. (Once read they stay: the disc is that short.)
+    bool whole = false;
+    for (int attempt = 0; attempt < 100 && !whole; ++attempt) {
+        if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const uint64_t start = dreamcast::samples_at(guest_time, sound::kRate);
+        std::vector<int16_t> pcm;
+        {
+            auto held = sound::lock();
+            sound::cd_play(1, 2, 1);
+            sound::take_samples(pcm);
         }
-        at += count;
-    }
-    {
+        whole = true;
+        constexpr uint32_t kTotal = 2 * kFrames + 17;
+        for (uint32_t at = 0; at < kTotal;) {
+            const uint32_t count = std::min(kTotal - at, 4093u);
+            play_to_sample(start + at + count);
+            auto held = sound::lock();
+            sound::sync();
+            sound::take_samples(pcm);
+            expect(pcm.size() == 2 * count, "CD audio mixer returned the wrong frame count");
+            for (uint32_t i = 0; i < count; ++i) {
+                const int16_t want = at + i < 2 * kFrames ? disc_sample((at + i) % kFrames) : 0;
+                const bool heard = pcm[2 * i] == want && pcm[2 * i + 1] == -want;
+                expect(heard || (pcm[2 * i] == 0 && pcm[2 * i + 1] == 0), "CD audio changed at a track, buffer or repeat boundary");
+                whole &= heard;
+            }
+            at += count;
+        }
         auto held = sound::lock();
         const auto state = sound::cd_state();
         expect(!state.playing && state.at == 150 + kSectors, "CD audio did not stop at the end after its repeat");
     }
-    disc = {};
-    fs::remove(path);
+    expect(whole, "CD audio never came whole from its reader");
 }
 
 void sound_timers() {
@@ -691,7 +704,8 @@ extern const size_t g_jump_site_count = 0;
 int main() {
     using qilin::rt::bus_write;
     qilin::GdRom disc;
-    const shinobi::DiscAudio cd_audio(disc);  // (its tracks are read at each play: disc_audio sets them)
+    const auto disc_file = make_disc(disc);
+    const shinobi::DiscAudio cd_audio(disc);
     dreamcast::map_aica(&cd_audio);
     const shinobi::sound_cpu::Session sound_cpu(0);  // no driver bytes (the empty one's hash): the stand-in below runs
     // Channels 1-3's envelope: AR 31 (full level at once), D1R/D2R 0 and DL 0 (it holds in the second decay), RR 31.
@@ -730,7 +744,9 @@ int main() {
     sh4_timers();
     mixer_catch_up();
     mixer_blocks();
-    disc_audio(disc);
+    disc_audio();
+    std::error_code held_open;  // (Windows, by the reader: it stays in the temporary folder)
+    std::filesystem::remove(disc_file, held_open);
     sound_dma();
     restart_sound_cpu();
     timer_reload_from_handler();
