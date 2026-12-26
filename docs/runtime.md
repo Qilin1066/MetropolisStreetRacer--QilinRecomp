@@ -132,6 +132,16 @@ Most of the time outside a race, the game's main thread is in one loop: `0x8C12B
 
 The known-build table lists such loops (`KnownBuild::idle`). At each listed head, `qilin lift` writes `QILIN_IDLE` in place of the usual interrupt poll. The idle loop sleeps until a device event, vertical blank or SH-4 timer wakes it. The guest thread publishes deadlines to the scheduler, which parks while guest time is paused and coalesces missed blanks after stalls. A listed address that isn't a loop's head, or is in no function, stops `qilin lift`.
 
+Three more waits are in the file reader: `0x8C02D972` (a file is done), `0x8C02E30E` and `0x8C02E388` (the disc has read a sector). They look before they wait, and what they ask is often answered already, so their loops aren't in the list: they are native (`msr/src/loading.cpp`), take what is ready at once, and sleep only from the second look on. With the reader's unpacking (`0x8C097054`, a call for every byte, native in the same file) they took about a fifth of the main thread's time from the start to the first race. By the PC's clock, 6,600 pictures into that race, the thread takes 46.6 G cycles instead of 69.0 with these, the scenery below and the event after this.
+
+**An event that never went away.** The end of a GD-ROM DMA (`0xA40`, bit 14 of `0x005F6900`) is a level: its handler runs until the bit is cleared. The game's handler does nothing but the boot ROM's call 5, so the ROM must clear it. Ours didn't, and the handler ran at every chance after the first read: 19 million times in the first 6,600 pictures of a counted run. Call 5 clears it now (`gd_dma_end`, `shinobi/src/bios.cpp`).
+
+## The race's scenery
+
+Six routines that draw the race's scenery are native (`msr/src/scene.cpp`, SSE2 and NEON), as wrappers of their lifted bodies (`KnownBuild::wrapped`), which run where the native ones don't apply. Three take points through a matrix (`0x8C0DE088`, `0x8C0DE138`, `0x8C0DE0E0`), three send strips to the picture's lists (`0x8C0944CC`, `0x8C0DC63E`, `0x8C0DC586`). The file says what each reads and does.
+
+They must give what the lifted code gives, bit for bit, and let interrupts in as often, with the same registers for them to find. `msr_scene_test` compares the vectors with the same file without them, on random points and strips; `msr_loading_test` packs files and reads them back, and goes through the waits. A comparison with the lifted code itself needs a disc: compile the two tests with `QILIN_SCENE_LIFTED` or `QILIN_LOADING_LIFTED` and the lifted functions beside them. Over a whole race, `QILIN_EXACT` (`dreamcast/src/clock.hpp`).
+
 ## The console's settings
 
 The game asks Shinobi's settings library (1.68, from `0x8C1303EC`) for the console's language and sound mode. On the console, each query first copies the settings block from flash memory to the boot ROM's copy in RAM: block 5 of partition 2, through `0x8C1411D4`, into `0x8C000078`-`0x8C00007F`. The language is that copy's byte 5 (`0x8C00007D`) and the sound mode its byte 6 (`0x8C00007E`, 0 stereo, 1 mono). With blank flash memory the sound-mode query failed, and the game wrote stereo there itself at every first start.

@@ -47,12 +47,16 @@ constexpr uint32_t kMsrFrameSteps[] = {0x8C07E0D2u, 0x8C07E108u};
 // lights' fade (0x8C036310), which the cars' drawing calls every picture. And Time Zone Select's
 // set-up (0x8C05AC5C), which opens the list at the zone the game keeps (0x8C1A4110, which its
 // start-up sets to -8, Pacific time): msr/src/console.cpp starts it at the computer's zone.
+// Then the busiest routines, written natively: the race's points and strips (msr/src/scene.cpp),
+// and the file reader's unpacking and waits (msr/src/loading.cpp).
 constexpr uint32_t kMsrWrapped[] = {
     0x8C02CBBCu, 0x8C03B3E2u, 0x8C03BAD4u, 0x8C03C14Eu, 0x8C03DCBCu, 0x8C03E6F8u, 0x8C03ECDCu,
     0x8C03F818u, 0x8C03FF9Cu, 0x8C041A90u, 0x8C04334Au, 0x8C04597Eu, 0x8C04AAF2u, 0x8C04B660u,
     0x8C04C7BCu, 0x8C04DA68u, 0x8C04E8F4u, 0x8C04EBFEu, 0x8C050D18u, 0x8C0511E6u, 0x8C0516CCu,
     0x8C074204u, 0x8C07660Cu, 0x8C0AB7B8u,
-    0x8C04D834u, 0x8C074532u, 0x8C04C5A8u, 0x8C03EC14u, 0x8C01CC20u, 0x8C036310u, 0x8C05AC5Cu};
+    0x8C04D834u, 0x8C074532u, 0x8C04C5A8u, 0x8C03EC14u, 0x8C01CC20u, 0x8C036310u, 0x8C05AC5Cu,
+    0x8C0DE088u, 0x8C0DE138u, 0x8C0DE0E0u, 0x8C0944CCu, 0x8C0DC63Eu, 0x8C0DC586u,
+    0x8C097054u, 0x8C02D972u, 0x8C02E30Eu, 0x8C02E388u};
 
 // Code the game reaches only through a pointer kept in a literal pool, which the CFG's trials
 // used to reject or fold into a neighbouring function (each would stop the game with "a jump or
@@ -98,7 +102,13 @@ constexpr msr::GamePlaces kGamePlaces[] = {
      .frame_rate = {.every_blank = 0x8C02D0D0u, .every_second_blank = 0x8C02D0E6u, .blanks_per_picture = 0x8C1AC2B4u,
                     .pictures_per_second = 0x8C1BB95Cu, .refresh = 0x8C1BB960u},
      .count_pictures = 0x8C098278u, .view = 0x8C1AC3F0u, .camera_draw = 0x8C01CC20u,
-     .copy_projection = 0x8C0979B0u, .multiply = 0x8C097A4Au, .time_zone_select = 0x8C05AC5Cu, .time_zone = 0x8C1A4110u},
+     .copy_projection = 0x8C0979B0u, .multiply = 0x8C097A4Au, .time_zone_select = 0x8C05AC5Cu, .time_zone = 0x8C1A4110u,
+     .scene = {.points = 0x8C0DE088u, .points_clipped = 0x8C0DE138u, .vertices = 0x8C0DE0E0u, .strips = 0x8C0944CCu,
+               .indexed = 0x8C0DC63Eu, .indexed_reversed = 0x8C0DC586u, .number_records = 0x8C09424Eu, .field = 0x8C0987B8u,
+               .view = 0x8C1AC3F0u, .lists = 0x8C1ADC5Cu, .facing_only = 0x8C1147E0u},
+     .loading = {.unpack_byte = 0x8C097054u, .read_byte = 0x8C02E76Cu, .wait_done = 0x8C02D972u, .read_ahead = 0x8C02E30Eu,
+                 .next_sector = 0x8C02E388u, .done = 0x8C1239C8u, .status = 0x8C120DFCu, .request = 0x8C120D50u,
+                 .reader = 0x8C4E2268u, .reads = 0x8C4F37A4u}},
 };
 
 }  // namespace
