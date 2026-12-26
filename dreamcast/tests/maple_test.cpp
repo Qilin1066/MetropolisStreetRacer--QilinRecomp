@@ -258,6 +258,32 @@ int main() {
                          "a reset keeps a block written in all its parts but not yet completed");
         passed &= expect(dreamcast::finish_saves(), "drain the kept VMU block");
     }
+    {
+        // The disk doesn't take the save's last block: the game has written its save, the player is
+        // told, and it goes to the disk as soon as that takes it.
+        const auto card = data_folder / "memory_card_a1.bin";
+        std::error_code ec;
+        std::filesystem::remove(card, ec);
+        std::filesystem::create_directories(card / "in the way", ec);
+        std::array<uint32_t, 34> last{storage, 0x0C000000u};
+        for (uint32_t part = 0; part < 4; ++part) {
+            last[1] = 0x0C000000u | part << 8;
+            last[2] = 300 + part;
+            passed &= expect(send(0x01u, 12, last) == 0x00010007u, "VMU accepts the last block's parts");
+        }
+        const uint32_t last_done[] = {storage, 0x0C000400u};
+        passed &= expect(send(0x01u, 13, last_done) == 0x00010007u, "VMU accepts the last block while the disk doesn't");
+        passed &= expect(!dreamcast::finish_saves() && dreamcast::take_save_news() == dreamcast::SaveNews::waits,
+                         "the last block's failure is known without another write");
+        std::filesystem::remove_all(card, ec);
+        passed &= expect(dreamcast::finish_saves() && dreamcast::take_save_news() == dreamcast::SaveNews::written,
+                         "the kept card is written once the disk takes it");
+        std::ifstream written(card, std::ios::binary);
+        uint32_t word = 0;
+        written.seekg(12 * 512 + 3 * 128);
+        written.read(reinterpret_cast<char*>(&word), sizeof word);
+        passed &= expect(bool(written) && word == 303u, "with its last block");
+    }
     passed &= expect(send(0x01u, 0x7Fu) == 0x000100FDu &&
                      send(0x01u, 0x7Fu, unknown_vmu_function) == 0x000100FDu,
                      "unknown VMU commands return the unknown command response");

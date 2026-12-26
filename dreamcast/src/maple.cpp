@@ -133,7 +133,6 @@ struct PendingWrite {
     std::array<uint8_t, kBlockBytes> data{};
     uint32_t block = 0;
     uint32_t phases = 0;
-    bool rejected = false;
     bool completed = false;
 } g_pending_write;
 
@@ -145,29 +144,22 @@ struct PendingWrite {
 // can be undone from the menu.
 SaveWriter& g_card_writer = *new SaveWriter("the memory card");  // (never destroyed: its thread runs to the end)
 
-bool commit_block() {
+void commit_block() {
     auto* destination = g_card.data() + g_pending_write.block * kBlockBytes;
     const auto& data = g_pending_write.data;
-    // The last write failed (logged by the writer): this block is refused, as
-    // a card that can't be written refuses it, and the card as the game last
-    // had it accepted is tried again.
-    if (g_card_writer.failed()) {
-        g_card_writer.post(g_card.data(), g_card.size());
-        rt::log("maple: VMU block %u refused: the memory card's last save to %s failed", g_pending_write.block,
-                qilin::utf8_path(g_card_file).c_str());
-        return false;
-    }
-    if (std::equal(data.begin(), data.end(), destination)) return true;
+    // Taken also while the disk doesn't take the card: the writer keeps it and tries again, and the
+    // player is told (take_save_news). Refused, the save stopped at the block after the one that
+    // failed, and the half of it before went to the disk at the next try.
+    if (std::equal(data.begin(), data.end(), destination)) return;
     std::memcpy(destination, data.data(), data.size());
     g_card_writer.post(g_card.data(), g_card.size());
-    return true;
 }
 
 // A block written in all its parts but not yet completed (command 13) when another block's
 // write starts or the card is reset: a real card has written each part as it came, and the
 // game may already have read it back, so it is kept, not dropped.
 void settle_pending_write() {
-    if (g_pending_write.phases == kWriteParts && !g_pending_write.completed && !g_pending_write.rejected) (void)commit_block();
+    if (g_pending_write.phases == kWriteParts && !g_pending_write.completed) commit_block();
 }
 
 // The file system's layout, which the media information reports too: the
@@ -246,7 +238,7 @@ void load_card() {
 const uint8_t* readable_block(uint32_t block, std::array<uint8_t, kBlockBytes>& scratch) {
     const auto* accepted = g_card.data() + block * kBlockBytes;
     const auto& pending = g_pending_write;
-    if (pending.block != block || !pending.phases || pending.rejected) return accepted;
+    if (pending.block != block || !pending.phases) return accepted;
     std::memcpy(scratch.data(), accepted, scratch.size());
     std::memcpy(scratch.data(), pending.data.data(), pending.phases * (kBlockBytes / kWriteParts));
     return scratch.data();
@@ -382,7 +374,6 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
             settle_pending_write();
             pending.block = block;
             pending.phases = 0;
-            pending.rejected = false;
             pending.completed = false;
         }
         if (block != pending.block || part > pending.phases) {
@@ -410,11 +401,7 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
             return;
         }
         if (!pending.completed) {
-            if (!commit_block()) {
-                pending.rejected = true;
-                reply(to, kFileError, sender, me, nullptr, 0);
-                return;
-            }
+            commit_block();
             pending.phases = 0;
             pending.completed = true;
         }

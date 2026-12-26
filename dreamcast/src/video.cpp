@@ -33,6 +33,7 @@
 #include "qilin/host/audio.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/picture_rate.hpp"
+#include "qilin/host/player_language.hpp"
 #include "qilin/host/quit_request.hpp"
 #include "qilin/host/screen_rest.hpp"
 #include "qilin/host/start_mark.hpp"
@@ -101,11 +102,41 @@ bool present_due() {
 std::atomic<float> g_screen_widening{1.0f};
 
 [[noreturn]] void quit();
+bool may_quit();
 
 // The window's events; false: the window was closed, or the system asked the program to end
 // (Ctrl+C, a closed console, the session ending), which ended it on the spot before, with a save
 // still being written.
-bool poll_window() { return g_display->poll() && !qilin::host::quit_requested(); }
+// A window the player closes stays once while a save isn't on the disk (may_quit).
+bool poll_window() {
+    if (qilin::host::quit_requested()) return false;
+    return g_display->poll() || (!may_quit() && g_display->stay_open());
+}
+
+bool g_told_unsaved = false;  // the player has been asked to wait with quitting (may_quit)
+
+// What became of the game's saves, said where the hint goes: a save that couldn't be written was
+// only in the log, and the game had told the player it saved.
+void tell_save_news() {
+    const SaveNews news = take_save_news();
+    if (news == SaveNews::none || !g_menu) return;
+    g_told_unsaved = false;
+    if (news == SaveNews::waits)
+        g_menu->notify("The save couldn't be written: is the drive full, locked or gone? It is kept, and tried again until it is written.");
+    else
+        g_menu->notify("The save that had to wait is written now.", 8000);
+}
+
+// The player wants to quit. False, once, while a save is only in memory: it is tried again first,
+// and the player told. Asked for a second time, or by the system, the program ends.
+bool may_quit() {
+    if (finish_saves()) return true;
+    if (!g_menu || !g_display->sdl_window() || qilin::host::quit_requested() || std::exchange(g_told_unsaved, true)) return true;
+    g_menu->quit_refused();
+    g_menu->notify("Your last save isn't written yet. Make room or connect its drive, or quit once more to leave without it.", 60000);
+    rt::log("saves: asked to quit with a save that isn't written: the game stays once");
+    return false;
+}
 
 // The window's place and size as they are, for the next start.
 void keep_window_place() {
@@ -458,6 +489,15 @@ void start() {
         rt::log("saves: restore request: %s", restore_problem.c_str());
     std::vector<std::string> settings_problems;
     g_settings = load_settings(g_data, &settings_problems);
+    const char* const no_window = std::getenv("QILIN_HEADLESS");
+    if (g_settings.first_start && !(no_window && *no_window && *no_window != '0')) {
+        const int own = qilin::host::players_language({"ja", "en", "de", "fr", "es"}, game::has_language);
+        if (own > 0 && unsigned(own) != g_settings.language) {
+            g_settings.language = unsigned(own);
+            save_settings(g_data, g_settings);
+            rt::log("settings: the first start, in this computer's language (%d)", own);
+        }
+    }
     game::set_console(g_settings.language, g_settings.stereo);
     sound::set_device(g_settings.sound_device);
     // The game's own sound option writes the console's setting: keep it.
@@ -688,6 +728,7 @@ static void keep_fullscreen() {
 // shown again under the menu.
 void run_menu() {
     if (!g_menu || std::this_thread::get_id() != g_thread) return;
+    tell_save_news();
     g_menu->tick();
     if (!g_menu->wants_pause()) return;
     g_display->wait_for_gameplay_release();
@@ -704,7 +745,8 @@ void run_menu() {
         keep_fullscreen();
         park_in_background(true);
         g_menu->tick();
-        if (g_menu->quit_requested()) {
+        tell_save_news();
+        if (g_menu->quit_requested() && may_quit()) {
             rt::log("quit from the settings menu");
             quit();
         }

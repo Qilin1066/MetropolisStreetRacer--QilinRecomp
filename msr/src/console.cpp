@@ -145,6 +145,8 @@ void set_console(unsigned language, bool stereo) {
     if (language > 5) qilin::rt::fatal("language %u isn't one of Shinobi's (0 to 5)", language);
     msr::g_language = language, msr::g_sound = stereo ? 0u : 1u;
 }
+// (The USA disc's text is English whatever the setting.)
+bool has_language(unsigned language) { return language == 1; }
 void on_sound_mode(void (*save)(bool stereo)) { msr::g_save_sound_mode = save; }
 
 }  // namespace dreamcast::game

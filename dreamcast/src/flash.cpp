@@ -57,18 +57,12 @@ void load() {
 // history (save_history.hpp), as the memory card's is, so the history's few
 // copies are whole saves, not one save's steps.
 
-bool commit(std::vector<uint8_t>& image) {
-    // The last write failed (logged by the writer): this one is refused, and
-    // the flash as the game last had it accepted is tried again.
-    if (g_writer.failed()) {
-        g_writer.post(g_flash.data(), g_flash.size());
-        rt::log("flash: a write refused: the last save to %s failed", qilin::utf8_path(g_file).c_str());
-        return false;
-    }
-    if (image.empty()) return true;  // The operation did not change any flash bytes.
+// Taken also while the disk doesn't take the file: the writer keeps it and
+// tries again, and the player is told (take_save_news).
+void commit(std::vector<uint8_t>& image) {
+    if (image.empty()) return;  // The operation did not change any flash bytes.
     g_flash.swap(image);
     g_writer.post(g_flash.data(), g_flash.size());
-    return true;
 }
 
 bool inside(uint32_t offset, uint32_t n) { return offset <= kBytes && n <= kBytes - offset; }
@@ -102,7 +96,8 @@ int32_t write(uint32_t offset, uint32_t from, uint32_t n) {
         if (image.empty()) image = g_flash;
         image[index] = value;
     }
-    return commit(image) ? static_cast<int32_t>(n) : -1;
+    commit(image);
+    return static_cast<int32_t>(n);
 }
 
 int32_t erase(uint32_t offset) {
@@ -115,7 +110,8 @@ int32_t erase(uint32_t offset) {
                 image = g_flash;
                 std::fill_n(image.begin() + p.offset, p.size, uint8_t{0xFF});
             }
-            return commit(image) ? 0 : -1;
+            commit(image);
+            return 0;
         }
     return -1;
 }
