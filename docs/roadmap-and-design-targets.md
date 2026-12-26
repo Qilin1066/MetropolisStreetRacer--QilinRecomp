@@ -120,7 +120,6 @@ This runtime takes those layers rather than writing new ones, and keeps them in 
 
 Wanted, and what each takes. The shared parts (`host/`, `dreamcast/`) are done once, in Toy Commander, for the three Dreamcast ports:
 
-- **A graphics card that is lost** (a driver update or reset): the game ends with the reason. Going on takes making the device, the display, the menu's pictures and the renderer anew, with the textures taken from the console's memory again (pictures drawn to a texture are lost until drawn again), and a switch that pretends the loss to test it.
 - ✅ **Touch controls** on Android and the iPad: the shared overlay (`dreamcast/src/touch_controls.hpp`), steering at the left, gas and brake at the right.
 - ✅ **The settings menu in the player's language** (`dreamcast/src/menu_phrases.inc`; `menu_text.hpp` says how to add a phrase or a language). Left: the Android app's own texts, moved to `strings.xml`, and the RetroAchievements page.
 - **At most 30 pictures a second while a phone is hot**: the system's thermal state read once a second, and the extra pictures held back while the game keeps its speed.
