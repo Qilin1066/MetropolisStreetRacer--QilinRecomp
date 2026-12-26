@@ -14,6 +14,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -380,6 +381,8 @@ bool read_restore_selection(const fs::path& folder, const fs::path& request, fs:
         backup = (folder / kHistory / qilin::native_path(relative)).make_preferred();
     } catch (const std::system_error& e) {
         return fail(error, "cannot decode the restore request path", e.code());
+    } catch (const std::runtime_error&) {  // (libc++, which the downloads have, throws this)
+        return fail(error, "cannot decode the restore request path");
     }
     return true;
 }
