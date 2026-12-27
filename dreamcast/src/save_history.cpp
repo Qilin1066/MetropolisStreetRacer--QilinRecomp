@@ -658,7 +658,7 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
         if (preparation.has_expected && !read_complete_image(expected_path, expected))
             return fail(error, "cannot read the expected restored save");
         const auto status = fs::symlink_status(staged, ec);
-        if (status.type() == fs::file_type::not_found) {
+        if (status.type() == fs::file_type::not_found || ec == std::errc::no_such_file_or_directory) {
             // An earlier atomic replacement may have consumed the staged file.
             // Verify the live image so a missing file cannot hide a lost restore.
             if (!preparation.has_expected &&
