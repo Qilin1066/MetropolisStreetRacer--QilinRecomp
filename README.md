@@ -84,6 +84,8 @@ On a Mac with Xcode, the app can also build the game for an iPad and install it 
 
 The download's `README.txt` has the details: what each system needs (Vulkan 1.3 above all), where the logs, saves and settings go, updates, and the first-start warnings Windows and macOS show for unsigned programs. The downloads are built by `.github/workflows/player-kit*.yml` (`tools/player-kit/`, the launcher shared with Toy Commander--QilinRecomp).
 
+Something doesn't work? [docs/troubleshooting.md](docs/troubleshooting.md) says what helps.
+
 ### Android
 
 Each release also has `MetropolisStreetRacer--QilinRecomp-X.Y.Z-android.apk`, for a 64-bit ARM phone or tablet with Android 13 or later and a Vulkan 1.3 driver. It builds the game on the device itself; no PC is needed.
