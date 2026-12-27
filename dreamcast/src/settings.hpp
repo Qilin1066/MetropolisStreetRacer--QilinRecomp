@@ -112,7 +112,7 @@ struct Settings {
     bool performance_overlay = false; // frame rate, 1% and 0.1% lows and frame times in a corner (F3 switches it)
     bool match_refresh = true;        // fullscreen: a refresh that's a multiple of 60 Hz when the desktop's isn't
     bool variable_refresh = false;    // a G-Sync/FreeSync/VRR display: no mode switch, no locking to the refresh
-    bool ease_off = true;             // a phone or tablet that is hot or saves its battery: the game's own frame rate, no extras on the picture
+    bool ease_off = false;            // a phone or tablet that is hot or saves its battery: the game's own frame rate, no extras on the picture
     // The window as last left, not full screen: its size (0: 1280x960) and place.
     unsigned window_width = 0, window_height = 0;
     int window_x = kWindowCentered, window_y = kWindowCentered;
@@ -135,7 +135,7 @@ struct Settings {
     bool touch_left_handed = false;  // steered on the right
     TouchPlaces touch_places{};      // moved by the player
     bool touch_feel = false;         // a short tick of the phone's motor at each press
-    bool phone_rumble = true;        // with no controller connected, the phone's own motor plays the rumble
+    bool phone_rumble = false;       // with no controller connected, the phone's own motor plays the rumble
     unsigned volume = 100;           // the sound's, in percent
     bool mute_unfocused = false;     // silent while another window has the keyboard
     bool muted = false;              // silent until it is switched back; the volume stays as it is

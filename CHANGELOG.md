@@ -16,8 +16,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Display, "In one press": Light, Balanced or Best set the picture's quality for a weak, a usual or a strong graphics card; Least delay turns vsync off, so that a press shows sooner (the picture may tear).
 - "Test the controllers" on the Controls page shows what each connected controller does just now: its buttons, sticks, triggers and battery.
 - The frame times (F3) say what holds the frame rate back, the graphics card or the processor, when one of them does.
-- Phones and tablets: move each control on the screen to where you want it ("Move them"); with no controller connected, the device's own motor plays the rumble; "Feel each press" adds a short tick to each press (off until you turn it on).
-- Phones and tablets: while the device is hot, or told to save its battery, the game leaves out anti-aliasing and upscaling and keeps to its own frame rate; "Ease off..." on the Display page turns this off.
+- Phones and tablets: move each control on the screen to where you want it ("Move them"); with no controller connected, the device's own motor can play the rumble, and "Feel each press" adds a short tick to each press (both off until you turn them on).
+- Phones and tablets: "Ease off..." on the Display page (off until you turn it on) leaves out anti-aliasing and upscaling and keeps to the game's own frame rate while the device is hot or told to save its battery.
 - The files that let the game start with its shaders ready are written when you open the menu or quit, no longer in the middle of play. Quitting closes the window at once.
 - Dumping textures and F9's capture no longer hold up the picture: their files are made in the background.
 - The settings menu is drawn only a few times a second while nothing in it changes, and it opens without waiting for a slow or sleeping drive.

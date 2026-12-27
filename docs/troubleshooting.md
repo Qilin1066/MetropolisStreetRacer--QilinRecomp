@@ -59,7 +59,7 @@ If a setting keeps the game from starting, close it and rename `msr.ini` in the 
 
 - **No controls on the screen:** touch it once. They stay away while a controller is connected; **Show them** on the Controls page can show them always.
 - **They are in the way:** **Move them** on the Controls page, then drag each to where you want it.
-- **It gets hot:** the game then leaves out anti-aliasing and upscaling by itself. **Light** on the Display page eases it from the start.
+- **It gets hot:** tick **Ease off when the device is hot or saves its battery** on the Display page, or choose **Light** there.
 
 ## Saves
 

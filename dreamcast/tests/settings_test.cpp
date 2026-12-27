@@ -113,7 +113,7 @@ int main() {
         tc::Settings s = d, back;
         std::string e;
         s.brightness = 120, s.contrast = 80, s.gamma = 150, s.saturation = 0, s.colour_aid = host::ColourAid::deutan, s.colour_aid_strength = 60;
-        s.muted = s.sound_mono = s.night_mode = s.touch_feel = true, s.phone_rumble = s.ease_off = false, s.sound_balance = -35;
+        s.muted = s.sound_mono = s.night_mode = s.touch_feel = s.phone_rumble = s.ease_off = true, s.sound_balance = -35;
         s.touch_places[size_t(tc::TouchPart::R)] = {-20, 35}, s.touch_places[size_t(tc::TouchPart::Pad)] = {0, 10};
         s.controls[tc::kCtlMute] = {{Binding::kKey, 0, "M"}};
         check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "the new settings read back as written");
