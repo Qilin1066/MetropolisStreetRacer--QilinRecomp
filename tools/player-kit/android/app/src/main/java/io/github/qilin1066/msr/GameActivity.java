@@ -1,7 +1,9 @@
 package io.github.qilin1066.msr;
 
+import android.app.GameManager;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
+import android.os.PowerManager;
 import android.view.Display;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -53,6 +55,14 @@ public final class GameActivity extends SDLActivity {
         pictureRate = (Integer)value;
         if (mSurface != null) askPictureRate();
         return true;
+    }
+
+    // Asked by the game every few seconds (host/src/heat.cpp): the phone's battery saver is on, or the player chose
+    // Android's battery mode for this game.
+    public boolean savesPower() {
+        PowerManager power = getSystemService(PowerManager.class);
+        GameManager games = getSystemService(GameManager.class);
+        return power != null && power.isPowerSaveMode() || games != null && games.getGameMode() == GameManager.GAME_MODE_BATTERY;
     }
 
     // SDL reads the screen's rate only when the surface changes, and the game times its frames by it.
