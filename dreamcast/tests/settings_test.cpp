@@ -70,7 +70,10 @@ bool same(const tc::Settings& a, const tc::Settings& b) {
         a.window_maximized != b.window_maximized || a.pause_unfocused != b.pause_unfocused || a.pause_asleep != b.pause_asleep || a.menu_size != b.menu_size ||
         a.pause_on_disconnect != b.pause_on_disconnect || a.touch != b.touch || a.touch_size != b.touch_size ||
         a.touch_opacity != b.touch_opacity || a.touch_left_handed != b.touch_left_handed ||
-        a.menu_language != b.menu_language)
+        a.menu_language != b.menu_language || a.brightness != b.brightness || a.contrast != b.contrast || a.gamma != b.gamma ||
+        a.saturation != b.saturation || a.colour_aid != b.colour_aid || a.colour_aid_strength != b.colour_aid_strength || a.ease_off != b.ease_off ||
+        a.touch_places != b.touch_places || a.touch_feel != b.touch_feel || a.phone_rumble != b.phone_rumble || a.muted != b.muted ||
+        a.sound_mono != b.sound_mono || a.sound_balance != b.sound_balance || a.night_mode != b.night_mode)
         return false;
     for (unsigned c = 0; c < tc::kControlCount; ++c)
         if (a.controls[c] != b.controls[c]) return false;
@@ -106,6 +109,44 @@ int main() {
     using tc::Binding;
     namespace host = qilin::host;
     const tc::Settings d = tc::default_settings();
+    {   // The colours, the sound's shape, mute and the touch controls' places: read back as written, and refused past their range.
+        tc::Settings s = d, back;
+        std::string e;
+        s.brightness = 120, s.contrast = 80, s.gamma = 150, s.saturation = 0, s.colour_aid = host::ColourAid::deutan, s.colour_aid_strength = 60;
+        s.muted = s.sound_mono = s.night_mode = s.touch_feel = true, s.phone_rumble = s.ease_off = false, s.sound_balance = -35;
+        s.touch_places[size_t(tc::TouchPart::R)] = {-20, 35}, s.touch_places[size_t(tc::TouchPart::Pad)] = {0, 10};
+        s.controls[tc::kCtlMute] = {{Binding::kKey, 0, "M"}};
+        check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "the new settings read back as written");
+        check(tc::touch_places_text(s.touch_places) == "r -20 35, pad 0 10" && tc::touch_places_text(d.touch_places) == "default", "the places' text");
+        for (const char* wrong : {"[display]\ngamma = 201\n", "[display]\nbrightness = 49\n", "[display]\ncolour_aid = protan\n", "[controls]\nsound_balance = 101\n",
+                                  "[controls]\nsound_balance = -\n", "[controls]\ntouch_places = r 1\n", "[controls]\ntouch_places = r 1 2 3\n",
+                                  "[controls]\ntouch_places = stick 1 2\n", "[controls]\ntouch_places = r 1 1001\n", "[controls]\nmuted = 1\n"})
+            check(error_of(wrong).starts_with("line 2: "), wrong);
+        const host::Picture plain = tc::picture_of(d), coloured = tc::picture_of(s);
+        check(plain.brightness == 100 && plain.contrast == 100 && plain.gamma == 100 && plain.saturation == 100 && plain.colour_aid == host::ColourAid::none,
+              "the defaults leave the colours alone");
+        check(coloured.brightness == 120 && coloured.saturation == 0 && coloured.colour_aid == host::ColourAid::deutan && coloured.colour_aid_strength == 60,
+              "the display is given the colours");
+        const std::string saved = tc::settings_text(s);
+        tc::set_original_display(s, true);
+        check(s.brightness == 100 && s.colour_aid == host::ColourAid::deutan && tc::settings_text(s) == saved, "Original: the game's colours, the aid kept, the file as it was");
+        tc::set_original_display(s, false);
+        check(s.brightness == 120 && s.gamma == 150, "and back");
+        check(d.controls[tc::kCtlMute].empty() && !d.muted, "nothing mutes until the player chooses");
+    }
+    {   // The one-press pictures; what stays; and a hot phone's.
+        tc::Settings s = d;
+        s.aspect_w = 16, s.aspect_h = 9, s.look = host::Look::crt, s.volume = 30, s.gpu = "A card";
+        tc::set_picture_preset(s, tc::PicturePreset::best);
+        check(s.scale == 0 && s.msaa == 4 && s.anisotropy == 16 && s.smaa && !s.fsr && s.frame_rate == tc::kFrameRateDisplay, "Best");
+        const tc::Settings cool = tc::eased(s);
+        check(cool.msaa == 1 && !cool.smaa && !cool.fsr && cool.frame_rate == tc::kFrameRateOriginal && cool.scale == s.scale && cool.volume == 30, "eased off");
+        tc::set_picture_preset(s, tc::PicturePreset::light);
+        check(s.scale == 1 && s.msaa == 1 && s.anisotropy == 1 && !s.smaa && s.frame_rate == tc::kFrameRateOriginal, "Light");
+        check(s.aspect_w == 16 && s.look == host::Look::crt && s.volume == 30 && s.gpu == "A card", "the rest stays the player's");
+        tc::least_delay(s);
+        check(!s.vsync && s.low_latency, "Least delay");
+    }
     {
         tc::Settings s;
         std::string e;
@@ -394,13 +435,19 @@ int main() {
         auto mine = defaults;
         mine.volume = 41, mine.menu_size = 130;
         check(tc::save_settings(dir, mine) && same(tc::load_settings(dir), mine), "a good start");
-        for (const std::string& left : {std::string(500, '\0'), std::string()}) {
+        const std::string all = tc::settings_text(mine);
+        for (const std::string& left : {std::string(500, '\0'), std::string(), all.substr(0, all.find("menu_size") + 5)}) {
             { std::ofstream(file, std::ios::binary) << left; }
             problems.clear();
             check(same(tc::load_settings(dir, &problems), mine) && problems.size() == 1, "a damaged file: the last start's settings, said");
             std::error_code ec;
             check(std::filesystem::file_size(dir / (QILIN_APP ".ini.damaged"), ec) == left.size(), "the damaged file is kept aside");
             check(same(tc::load_settings(dir), mine), "and the file is whole again");
+        }
+        {   // A short file by hand, its last line without an end: the player's, not a damaged one.
+            { std::ofstream(file, std::ios::binary) << "[display]\nmsaa = 4"; }
+            check(tc::load_settings(dir).msaa == 4 && tc::load_settings(dir).volume == defaults.volume, "a short file written by hand is read as it is");
+            check(tc::save_settings(dir, mine) && same(tc::load_settings(dir), mine), "a good start again");
         }
         {   // The picture's settings back to the defaults: nothing else of the player's.
             auto picked = mine;

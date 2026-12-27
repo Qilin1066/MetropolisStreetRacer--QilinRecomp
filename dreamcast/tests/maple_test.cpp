@@ -342,6 +342,17 @@ int main() {
                      "a replacement controller can receive a new vibration command");
     passed &= expect(send(0x02, 3) == 0x00020007u && vibration(0, controller_instance) == 0.0f,
                      "Jump Pack reset stops vibration");
+    const uint32_t weak_rumble[] = {0x00010000u, 0x3010u}, stop_rumble[] = {0x00010000u, 0x0010u};
+    send(0x02, 14, start_rumble), send(0x02, 14, weak_rumble), send(0x02, 14, stop_rumble);
+    passed &= expect(vibration(0, controller_instance) == 1.0f && vibration(0, controller_instance) == 0.0f,
+                     "a knock begun and ended between two pictures is felt once, at its strongest");
+    controller_instance = 0;
+    send(0x02, 14, start_rumble);
+    passed &= expect(dreamcast::maple::vibration_without_controller() == 1.0f && vibration(0, 0) == 0.0f &&
+                     dreamcast::maple::vibration_without_controller() == 0.0f, "with no controller the phone can play the rumble");
+    send(0x02, 14, start_rumble);
+    controller_instance = 789;
+    passed &= expect(vibration(0, 5) == 0.0f, "nor does another controller");
     controller_instance = 0;
     send(0x02, 14, start_rumble);
     controller_instance = 789;

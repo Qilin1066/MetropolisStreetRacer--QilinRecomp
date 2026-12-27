@@ -3,6 +3,7 @@
 #include "aspect.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -24,6 +25,7 @@
 
 #include "clock.hpp"
 #include "frame_tools.hpp"
+#include "held_back.hpp"
 #include "qilin/host/file_store.hpp"
 #include "game.hpp"
 #include "guest.hpp"
@@ -33,6 +35,7 @@
 #include "pvr.hpp"
 #include "qilin/host/display.hpp"
 #include "qilin/host/audio.hpp"
+#include "qilin/host/heat.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/picture_rate.hpp"
 #include "qilin/host/player_language.hpp"
@@ -103,6 +106,28 @@ bool present_due() {
     credit -= 1.0;
     return true;
 }
+// Pressed on a controller or the keyboard (kCtlMute), wherever the game reads them; taken by show_blank.
+std::atomic<bool> g_mute_pressed{false};
+
+// The phone or tablet is hot, or told to save its battery ([display] ease_off): asked every few seconds.
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+bool ease_off_now() {
+    using clock = std::chrono::steady_clock;
+    static clock::time_point next{};
+    static bool hot = false, saving = false;
+    if (const auto now = clock::now(); now >= next) {
+        next = now + std::chrono::seconds(5);
+        const bool h = qilin::host::hot_after(hot, qilin::host::thermal_status()), s = qilin::host::power_saving();
+        if (h != hot) rt::log("the device %s", h ? "is hot: fewer pictures and no extras until it has cooled (ease_off)" : "has cooled");
+        if (s != saving) rt::log("the device %s", s ? "saves its battery: fewer pictures and no extras meanwhile (ease_off)" : "no longer saves its battery");
+        hot = h, saving = s;
+    }
+    return hot || saving;
+}
+#else
+constexpr bool ease_off_now() { return false; }
+#endif
+
 // The widening the screen asks for (screen_widening), kept by the window's
 // thread for the guest's.
 std::atomic<float> g_screen_widening{1.0f};
@@ -456,6 +481,12 @@ bool report_incomplete_captures(const frame_tools::Captures& captures, const cha
     if (g_display && g_display->sdl_window() && std::this_thread::get_id() == g_thread) {
         keep_window_place();
         save_settings_soon(g_data, g_settings, [] { rt::log("settings: couldn't save the window's place"); });
+        sound::set_paused(true);
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+        // Gone at once: what is left to write is written behind it. (Not as the system signs out: it gives a program
+        // whose window shows the time to finish.)
+        if (!qilin::host::quit_requested()) SDL_HideWindow(static_cast<SDL_Window*>(g_display->sdl_window()));
+#endif
     }
     const bool saved = finish_saves();
     if (!saved) rt::log("saves: quitting with unwritten save data");
@@ -518,6 +549,7 @@ void make_renderer() {
     g_renderer->set_msaa(g_settings.msaa);
     if (const size_t kept = g_renderer->keep_pipelines(g_data / "pipelines.bin"))
         rt::log("renderer: %zu KB of pipelines from earlier runs", kept / 1024);
+    g_display->set_pipeline_cache(g_renderer->pipeline_cache());  // (SMAA's, FSR's and the looks' are kept with them; the menu's too)
     set_texture_packs();
 }
 
@@ -581,6 +613,7 @@ void draw_again(const char* call) {
     miss_screen_shots("the graphics device was lost before presentation");
     const uint32_t sort_room = g_renderer ? g_renderer->sort_room() : 0;
     g_menu.reset();
+    g_display->set_pipeline_cache(VK_NULL_HANDLE);  // (it goes with the renderer)
     g_renderer.reset();
     g_last_presented.reset();
     g_screen_shots.revision = 0;
@@ -888,6 +921,7 @@ void run_menu() {
     if (!g_menu->wants_pause()) return;
     g_display->wait_for_gameplay_release();
     pause_guest_time(true);
+    if (g_renderer) g_renderer->save_pipelines_soon();  // (never in the middle of play)
     while (g_menu->wants_pause()) {
         g_menu->set_parked(true);  // (each time: a lost device makes another menu)
         if (!poll_window()) {
@@ -899,6 +933,10 @@ void run_menu() {
         qilin::host::rest_screen(true);  // (the game and its sound wait: the screen may go off)
         keep_fullscreen();
         park_in_background(true);
+        if (g_menu->resting()) {  // nothing in it changes: a few pictures a second are enough
+            SDL_Delay(10);
+            continue;
+        }
         if (!drawn([] { g_menu->tick(); })) continue;
         tell_save_news();
         if (g_menu->quit_requested() && may_quit()) {
@@ -968,23 +1006,87 @@ void vblank() {
     (void)drawn(show_blank);  // (a device lost in it: the next picture is shown)
 }
 
-static void show_blank() {
-    measure_screen();
-    // The settings the menu may have changed: each is nothing to do while unchanged.
-    g_renderer->set_anisotropy(g_settings.anisotropy);
-    g_renderer->set_msaa(g_settings.msaa);
-    set_texture_packs();
-    if (g_menu && g_menu->take_reload_textures()) g_renderer->reload_texture_packs();
-    sound::set_volume(g_settings.volume, g_settings.mute_unfocused && g_display->sdl_window() && !g_display->focused());
-    game::set_frame_rate(g_settings.frame_rate, g_settings.frame_rate == kFrameRateDisplay ? g_display->refresh_rate() : 0.0);
-    // (A number of the player's own, or the game's blanks; no wish where the pictures follow the screen, or nothing.)
-    const unsigned rate = game::frame_rate_choice() ? g_settings.frame_rate : kFrameRateOriginal;
-    qilin::host::ask_picture_rate(rate == kFrameRateOriginal ? int(std::lround(blank_rate())) : rate == kFrameRateDisplay || rate == kFrameRateUnlimited ? 0 : int(rate));
+// Silent: as the player switched it, or while another window has the keyboard.
+static bool silent() {
+    return g_settings.muted || (g_settings.mute_unfocused && g_display && g_display->sdl_window() && !g_display->focused());
+}
+
+static void switch_mute_if_pressed() {
+    if (!g_mute_pressed.exchange(false, std::memory_order_relaxed)) return;
+    g_settings.muted = !g_settings.muted;
+    save_settings_soon(g_data, g_settings, [] { rt::log("settings: couldn't save the sound's switch"); });
+    if (g_menu) g_menu->notify(g_settings.muted ? "The sound is off." : "The sound is on.", 2000);
+}
+
+// The rumble: on each port's controller; on a phone with none, on its own motor.
+static void play_rumble() {
     const float strength = g_settings.rumble && !g_display->gameplay_input_blocked() ? float(g_settings.rumble_strength) / 100.0f : 0.0f;
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+    const float phone = g_display->pad_state(0).controller_instance ? 0.0f : maple::vibration_without_controller();
+    g_display->phone_rumble(g_settings.phone_rumble ? strength * phone : 0.0f);
+    if (g_menu && g_menu->take_touch_press() && g_settings.touch_feel) g_display->phone_tap();
+#endif
     for (unsigned port = 0; port < 4; ++port) {
         const auto pad = g_display->pad_state(port);
         g_display->rumble(port, strength * maple::vibration(port, pad.controller_instance));
     }
+}
+
+// What holds the frame rate back, said under the frame times (F3): once for each new picture shown.
+static void watch_frame_rate(double presented_ms) {
+    using clock = std::chrono::steady_clock;
+    static HeldBackWatch watch;
+    static clock::time_point last{};
+    static double card = 0;
+    static uint64_t idle = 0;
+    static bool on = false;
+    const bool wanted = g_menu && g_menu->frame_times_shown();
+    if (wanted != on) {
+        on = wanted;
+        count_idle(on);
+        last = {};
+        watch.restart();
+        if (g_menu) g_menu->set_frame_details({});
+    }
+    if (!on) return;
+    const auto now = clock::now();
+    const double card_now = g_renderer->stats().wait_ms, ms = std::chrono::duration<double, std::milli>(now - last).count();
+    const uint64_t idle_now = idle_ns();
+    const bool first = last == clock::time_point{} || ms > 1000 || card_now < card;  // (paused meanwhile; another renderer)
+    const double card_ms = card_now - std::exchange(card, card_now), idle_ms = double(idle_now - std::exchange(idle, idle_now)) / 1e6 + presented_ms;
+    last = now;
+    if (first) return watch.restart();
+    const unsigned rate = game::frame_rate_choice() ? g_settings.frame_rate : kFrameRateOriginal;
+    const double screen = g_settings.vsync || rate == kFrameRateDisplay ? g_display->refresh_rate() : 0.0;
+    const double asked = rate == kFrameRateOriginal ? blank_rate() : rate == kFrameRateDisplay || rate == kFrameRateUnlimited ? screen : double(rate);
+    if (!watch.frame(ms, card_ms, idle_ms, screen > 0 ? std::min(asked, screen) : asked)) return;
+    std::vector<std::string> said;
+    if (watch.answer() != HeldBack::nothing) said.emplace_back(held_back_text(watch.answer()));
+    g_menu->set_frame_details(std::move(said));
+}
+
+static void show_blank() {
+    measure_screen();
+    switch_mute_if_pressed();
+    // The settings the menu may have changed: each is nothing to do while unchanged.
+    const bool ease = g_settings.ease_off && ease_off_now();
+    static bool eased_before = false;
+    if (ease || eased_before) {
+        g_display->set_picture(picture_of(ease ? eased(g_settings) : g_settings));
+        eased_before = ease;
+    }
+    g_renderer->set_anisotropy(g_settings.anisotropy);
+    g_renderer->set_msaa(ease ? 1 : g_settings.msaa);
+    set_texture_packs();
+    if (g_menu && g_menu->take_reload_textures()) g_renderer->reload_texture_packs();
+    sound::set_volume(g_settings.volume, silent());
+    sound::set_shape(g_settings.sound_mono, g_settings.sound_balance, g_settings.night_mode);
+    const unsigned chosen = ease ? kFrameRateOriginal : g_settings.frame_rate;
+    game::set_frame_rate(chosen, chosen == kFrameRateDisplay ? g_display->refresh_rate() : 0.0);
+    // (A number of the player's own, or the game's blanks; no wish where the pictures follow the screen, or nothing.)
+    const unsigned rate = game::frame_rate_choice() ? chosen : kFrameRateOriginal;
+    qilin::host::ask_picture_rate(rate == kFrameRateOriginal ? int(std::lround(blank_rate())) : rate == kFrameRateDisplay || rate == kFrameRateUnlimited ? 0 : int(rate));
+    play_rumble();
     log_presentation();
     if (!g_drawn && !g_present_pending) return;
     uint32_t address = pvr_register(kFbRSof1) & 0x00FFFFFCu;
@@ -1016,8 +1118,10 @@ static void show_blank() {
         }
     }
     // 4:3, widened as it was drawn: never stretched (a movie is never widened).
-    if (present_due() &&
-        g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / p.scale, true, p.revision)) {
+    if (!present_due()) {
+    } else if (const auto from = std::chrono::steady_clock::now();
+               g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / p.scale, true, p.revision)) {
+        watch_frame_rate(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
         if (!g_screen_shots.pictures.empty()) {
             const auto pixels = g_display->read_back();
             for (const uint64_t picture : g_screen_shots.pictures)
@@ -1108,6 +1212,7 @@ maple::Controls pad_controls(unsigned port, bool accepts_input) {
     const uint32_t buttons = g_menu ? g_menu->game_pad_buttons(p.controller_instance, p.buttons) : p.buttons;
     const uint32_t held = buttons | (p.lt > 0.5f ? uint32_t{kPadLT} : 0u) | (p.rt > 0.5f ? uint32_t{kPadRT} : 0u);
     bool on[kControlCount] = {};
+    static std::array<std::atomic<bool>, 4> mute_held{};
     const float source_pressure[] = {p.lt, p.rt};
     float pressure[2] = {};
     bool mapped[2] = {};
@@ -1129,6 +1234,7 @@ maple::Controls pad_controls(unsigned port, bool accepts_input) {
             }
         }
     }
+    if (!mute_held[port & 3u].exchange(on[kCtlMute], std::memory_order_relaxed) && on[kCtlMute]) g_mute_pressed.store(true, std::memory_order_relaxed);
     static constexpr struct {
         Control control;
         uint16_t dc;
@@ -1178,8 +1284,8 @@ maple::Controls controls(unsigned port) {
 std::string audio_device() { return g_settings.sound_device; }
 
 void apply_audio_settings(qilin::host::AudioOut& output) {
-    output.set_volume(g_settings.volume, g_settings.mute_unfocused && g_display &&
-                      g_display->sdl_window() && !g_display->focused());
+    output.set_volume(g_settings.volume, silent());
+    output.set_shape({g_settings.sound_mono, g_settings.night_mode, g_settings.sound_balance});
 }
 
 void poll() {

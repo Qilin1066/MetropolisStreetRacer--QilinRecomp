@@ -40,6 +40,7 @@
 #include "guest.hpp"
 #include "path.hpp"
 #include "qilin/host/file_store.hpp"
+#include "qilin/host/file_writer.hpp"
 #include "qilin/host/image.hpp"
 #include "qilin/host/pipeline_cache.hpp"
 #include "shaders.inc"
@@ -587,14 +588,17 @@ struct Renderer::Impl {
     VkImageView sort_set_view = VK_NULL_HANDLE;  // the frame buffer the sort's set names (both stay alive: a switch rewrites it)
     std::unordered_map<uint32_t, VkPipeline> pipelines;
     // The driver's pipeline cache, kept on disk (keep_pipelines): written by
-    // `saver` a few seconds after new pipelines are made, never on the
-    // drawing thread, and at the end.
+    // `saver` when asked to (save_pipelines_soon: the menu open, the game
+    // paused), never in the middle of play, whose disk and processor it would
+    // take; and at the end. The menu's and the display's pipelines are made
+    // from it too, so its size, not only the renderer's own, says it grew.
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
     std::filesystem::path cache_file;
     std::thread saver;
     std::mutex save_mutex, file_mutex;
     std::condition_variable save_wake;
-    bool save_wanted = false, save_quit = false;
+    bool save_wanted = false, save_asked = false, save_quit = false;
+    size_t kept_bytes = 0;  // the cache's size as last read or written (file_mutex)
     bool save_refused = false;  // the last write failed (a full disk): tried again at new pipelines and at the end, not over and over
     std::unordered_map<uint32_t, VkSampler> samplers;
     std::unordered_map<uint64_t, Texture> textures;
@@ -631,6 +635,13 @@ struct Renderer::Impl {
     bool pack_dump_enabled = false;
     std::unordered_map<PackKey, std::filesystem::path, PackKeyHash> pack_files;
     std::set<uint64_t> dumped;
+    // Written on the file writer's thread, which may outlive this: what became of each is told here.
+    struct Dumps {
+        std::mutex m;
+        std::vector<std::pair<uint64_t, qilin::host::NewPng>> done;
+        size_t bytes = 0;  // still to be written
+    };
+    std::shared_ptr<Dumps> dumps = std::make_shared<Dumps>();
     std::vector<Texture> retired;
     // The replacements read so far (the loader's), up to kPackCache bytes,
     // the oldest let go first (read again if wanted again); those asked for;
@@ -1150,11 +1161,10 @@ struct Renderer::Impl {
         VkPipeline p;
         check(vkCreateGraphicsPipelines(gpu.device, pipeline_cache, 1, &ci, nullptr, &p), "vkCreateGraphicsPipelines");
         pipelines.emplace(key, p);
-        if (!cache_file.empty()) {  // (the saver writes it a little later)
+        if (!cache_file.empty()) {  // (written when the game pauses, or ends)
             const std::lock_guard g(save_mutex);
             save_wanted = true;
             save_refused = false;
-            save_wake.notify_all();
         }
         return p;
     }
@@ -1189,6 +1199,7 @@ struct Renderer::Impl {
                 }
             }
         }
+        kept_bytes = cache_bytes();
         if (!saver.joinable()) {
             try {
                 saver = std::thread([this] { save_loop(); });
@@ -1202,14 +1213,25 @@ struct Renderer::Impl {
         lower_this_thread();  // never ahead of a frame
         std::unique_lock lock(save_mutex);
         for (;;) {
-            save_wake.wait(lock, [&] { return (save_wanted && !save_refused) || save_quit; });
-            // A few seconds more: a new scene's pipelines come together, and are written once.
-            save_wake.wait_for(lock, std::chrono::seconds(2), [&] { return save_quit; });
+            save_wake.wait(lock, [&] { return save_asked || save_quit; });
             if (save_quit) return;  // (the end writes it: destroy)
+            save_asked = false;
             lock.unlock();
             save_pipelines();
             lock.lock();
         }
+    }
+    void save_pipelines_soon() {
+        {
+            const std::lock_guard lock(save_mutex);
+            if (save_refused) return;  // (the disk took none: again at new pipelines, and at the end)
+            save_asked = true;
+        }
+        save_wake.notify_all();
+    }
+    size_t cache_bytes() const {
+        size_t size = 0;
+        return vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, nullptr) == VK_SUCCESS ? size : 0;
     }
     // Written whole or not at all: to a file beside it, then put in its place.
     void save_pipelines() {
@@ -1217,14 +1239,13 @@ struct Renderer::Impl {
         const std::lock_guard g(file_mutex);
         {
             const std::lock_guard lock(save_mutex);
-            if (!save_wanted || cache_file.empty()) return;
+            if (cache_file.empty() || (!save_wanted && cache_bytes() == kept_bytes)) return;
             // New pipelines can request a second save while this one writes.
             save_wanted = false;
         }
         if (write_pipeline_cache()) return;
         const std::lock_guard lock(save_mutex);
-        if (save_wanted) save_wake.notify_one();  // (new pipelines meanwhile)
-        else save_wanted = save_refused = true;
+        if (!save_wanted) save_wanted = save_refused = true;  // (else: new pipelines meanwhile)
     }
 
     bool write_pipeline_cache() {
@@ -1240,7 +1261,9 @@ struct Renderer::Impl {
             return false;
         const CacheHeader h = cache_header(gpu.properties, payload, size);
         std::memcpy(data.data(), &h, sizeof h);
-        return qilin::host::atomic_write(cache_file, {data.data(), sizeof h + size});
+        if (!qilin::host::atomic_write(cache_file, {data.data(), sizeof h + size})) return false;
+        kept_bytes = cache_bytes();
+        return true;
     }
 
     VkSampler sampler(uint32_t bits) {
@@ -1631,16 +1654,7 @@ struct Renderer::Impl {
                 texture::decode_level(p, raw.data(), l, decoded + at);
                 at += std::max(p.width >> l, 1u) * std::max(p.height >> l, 1u);
             }
-            if (!dump_file.empty()) {
-                std::string error;
-                const auto result = qilin::host::save_new_png(dump_file, p.width, p.height, decoded, error);
-                if (result != qilin::host::NewPng::failed) {
-                    dumped.insert(hash);
-                    if (result == qilin::host::NewPng::written) ++stats.dumped;
-                } else {
-                    std::fprintf(stderr, "texture pack: cannot dump %s: %s\n", qilin::utf8_path(dump_file).c_str(), error.c_str());
-                }
-            }
+            if (!dump_file.empty()) dump_texture(dump_file, p.width, p.height, decoded, hash);
         }
         if (replacement) queue_upload(t.image, replacement->pixels.data(), new_image);
         else if (smaller) {
@@ -1657,6 +1671,38 @@ struct Renderer::Impl {
         else if (!dump_file.empty()) queue_upload(t.image, dump_texels.data(), new_image);
         else record_upload(t.image, original, new_image);
         return t;
+    }
+
+    // Made and written on the file writer's thread (a new scene's hundreds of textures stopped the picture).
+    void dump_texture(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint32_t* pixels, uint64_t hash) {
+        constexpr size_t kMost = 64u << 20;
+        const size_t texels = size_t{width} * height, bytes = texels * 4;
+        bool full = false;
+        {
+            const std::lock_guard lock(dumps->m);
+            full = dumps->bytes && dumps->bytes + bytes > kMost;
+            dumps->bytes += bytes;
+        }
+        if (full) (void)qilin::host::file_writer().wait();  // (a disk slower than the game: the memory doesn't grow without end)
+        dumped.insert(hash);
+        qilin::host::file_writer().post([to = dumps, file, width, height, hash, bytes, copy = std::vector<uint32_t>(pixels, pixels + texels)] {
+            std::string error;
+            const auto result = qilin::host::save_new_png(file, width, height, copy.data(), error);
+            if (result == qilin::host::NewPng::failed)
+                std::fprintf(stderr, "texture pack: cannot dump %s: %s\n", qilin::utf8_path(file).c_str(), error.c_str());
+            const std::lock_guard lock(to->m);
+            to->bytes -= bytes;
+            to->done.emplace_back(hash, result);
+        });
+    }
+    // One that couldn't be written may be dumped the next time it is decoded.
+    void take_dumps() {
+        const std::lock_guard lock(dumps->m);
+        for (const auto& [hash, result] : dumps->done) {
+            if (result == qilin::host::NewPng::failed) dumped.erase(hash);
+            else if (result == qilin::host::NewPng::written) ++stats.dumped;
+        }
+        dumps->done.clear();
     }
 
     VkDescriptorSet binding_for(const Source& src, uint32_t tsp, uint32_t tcw) {
@@ -2409,9 +2455,11 @@ struct Renderer::Impl {
 
         // From here on, the buffers, the per-pixel lists and the texture
         // cache's sets are written or freed: the previous render must be done.
-        const TimingClock::time_point waiting = timing ? TimingClock::now() : TimingClock::time_point{};
+        const TimingClock::time_point waiting = TimingClock::now();
         wait();
-        const TimingClock::time_point waited = timing ? TimingClock::now() : TimingClock::time_point{};
+        const TimingClock::time_point waited = TimingClock::now();
+        stats.wait_ms += ms_between(waiting, waited);
+        if (pack_dump_enabled) take_dumps();
         submitted_target.destroy(gpu);
         free_retired();
         if (frame % kEvictEvery == 0) {
@@ -2714,7 +2762,8 @@ struct Renderer::Impl {
         const VkDeviceSize bytes = VkDeviceSize{picture.width} * picture.height * 4;
         if (readback_buffer.size < bytes) {
             readback_buffer.destroy(gpu);
-            readback_buffer = Buffer::readback(gpu, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            readback_buffer = Buffer::try_readback(gpu, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            if (!readback_buffer.mapped) return {};  // (no memory for a copy just now: the picture is left out, the game goes on)
         }
         check(vkResetFences(gpu.device, 1, &fence), "vkResetFences");
         check(vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
@@ -2828,10 +2877,14 @@ void Renderer::set_texture_packs(const std::filesystem::path& load, const std::f
 void Renderer::reload_texture_packs() { impl_->set_texture_packs(impl_->pack_load, impl_->pack_dump, true); }
 void Renderer::wait_texture_packs() {
     if (impl_->loader) impl_->loader->wait_idle();
+    (void)qilin::host::file_writer().wait();
+    impl_->take_dumps();
 }
 unsigned Renderer::msaa() const { return impl_->samples; }
 size_t Renderer::keep_pipelines(const std::filesystem::path& file) { return impl_->keep_pipelines(file); }
 void Renderer::save_pipelines() { impl_->save_pipelines(); }
+void Renderer::save_pipelines_soon() { impl_->save_pipelines_soon(); }
+VkPipelineCache Renderer::pipeline_cache() const { return impl_->pipeline_cache; }
 uint32_t Renderer::sort_room() const { return impl_->node_capacity; }
 void Renderer::expect_sort_room(uint32_t room) { impl_->expected_nodes = room; }
 void Renderer::set_per_pixel_sort(bool on) { impl_->per_pixel_sort = on; }

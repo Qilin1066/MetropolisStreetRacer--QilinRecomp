@@ -46,6 +46,12 @@ function(qilin_dreamcast_tests game title)
     target_link_libraries(dreamcast_volume_tree_test PRIVATE qilin_warnings)
     add_test(NAME dreamcast_volume_tree_test COMMAND dreamcast_volume_tree_test)
 
+    # What holds the frame rate back, for the frame times (held_back.hpp).
+    add_executable(dreamcast_held_back_test dreamcast/tests/held_back_test.cpp)
+    target_include_directories(dreamcast_held_back_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_held_back_test PRIVATE qilin_warnings)
+    add_test(NAME dreamcast_held_back_test COMMAND dreamcast_held_back_test)
+
     # HUD placement on wide screens (hud.cpp): no Vulkan, no game.
     add_executable(dreamcast_hud_test dreamcast/tests/hud_test.cpp dreamcast/src/hud.cpp)
     target_include_directories(dreamcast_hud_test PRIVATE dreamcast/src)

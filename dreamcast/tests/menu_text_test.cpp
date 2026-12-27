@@ -218,7 +218,7 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
         " QilinRecomp %s: a static recompilation, the game's own code compiled for this device."};
     std::size_t shown = 0;
     std::string all;  // every text of the sources whose messages are in the table
-    for (const char* name : {"menu.cpp", "pad_words.hpp", "video.cpp", "settings.cpp", "renderer.cpp", "save_history.cpp"})
+    for (const char* name : {"menu.cpp", "pad_words.hpp", "video.cpp", "settings.cpp", "renderer.cpp", "save_history.cpp", "held_back.hpp"})
         for (const Literal& each : literals(source(folder / name))) all += with_places(each.text) + "\n";
     for (const Literal& each : literals(source(folder / "menu.cpp"))) {
         if (each.before.ends_with("log(") || each.before.ends_with("#include ") || unseen.contains(each.text)) continue;

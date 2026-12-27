@@ -435,6 +435,7 @@ struct Pack {
     uint32_t controller_instance = 0;
     uint32_t power = 0;  // 0-7
     uint64_t until = 0;  // guest ns
+    uint32_t knock = 0;  // the strongest since it was last asked: a knock begun and ended between two pictures is felt once
 };
 std::mutex g_pack_mutex;
 std::array<Pack, 4> g_packs;
@@ -481,7 +482,12 @@ void jump_pack(uint32_t port, uint32_t header, uint32_t data_at, uint32_t to, ui
             return;
         }
         if (g_trace) std::fprintf(stderr, "maple: port %u vibration %08X: power %u\n", port, w, power);
-        set_pack(port, {controller_instance, power, guest_ns() + kVibrationHold});
+        {
+            const std::lock_guard lock(g_pack_mutex);
+            Pack& pack = g_packs[port];
+            const uint32_t unread = pack.controller_instance == controller_instance ? pack.knock : 0;
+            pack = {controller_instance, power, guest_ns() + kVibrationHold, std::max(unread, power)};
+        }
         reply(to, kOk, sender, me, nullptr, 0);
         return;
     }
@@ -588,6 +594,17 @@ void run() {
 
 void start() { run(); }
 
+// The mutex held: how strong now, or the knock nobody has been told of yet.
+static float felt(Pack& pack) {
+    const uint32_t now = pack.power && guest_ns() < pack.until ? pack.power : 0;
+    return float(std::max(now, std::exchange(pack.knock, 0u))) / 7.0f;
+}
+
+float vibration_without_controller() {
+    const std::lock_guard lock(g_pack_mutex);
+    return g_packs[0].controller_instance ? 0.0f : felt(g_packs[0]);
+}
+
 float vibration(unsigned port, uint32_t controller_instance) {
     if (port >= g_packs.size()) return 0.0f;
     const std::lock_guard lock(g_pack_mutex);
@@ -597,7 +614,7 @@ float vibration(unsigned port, uint32_t controller_instance) {
         pack = {};
         return 0.0f;
     }
-    return pack.power && guest_ns() < pack.until ? float(pack.power) / 7.0f : 0.0f;
+    return felt(pack);
 }
 
 void vblank() {

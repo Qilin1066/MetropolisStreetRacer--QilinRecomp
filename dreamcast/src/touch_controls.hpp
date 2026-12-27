@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "maple.hpp"
@@ -57,11 +58,40 @@ struct TouchState {
     bool operator==(const TouchState&) const = default;
 };
 
+// What the player can move (settings.hpp's TouchPart), as keys: the four buttons go together (A stands for them).
+constexpr TouchKey touch_part_key(TouchPart p) {
+    constexpr TouchKey kKeys[] = {TouchKey::R, TouchKey::L, TouchKey::A, TouchKey::Pad, TouchKey::Start, TouchKey::Settings};
+    return kKeys[size_t(p)];
+}
+inline const TouchSpot& touch_part(const TouchLayout& l, TouchPart p) { return p == TouchPart::Buttons ? l.face : l.at(touch_part_key(p)); }
+// Whether its own place is counted from the left edge (the steering's side, the settings).
+constexpr bool touch_part_left(TouchPart p, bool left_handed) {
+    if (p == TouchPart::Start || p == TouchPart::Settings) return p == TouchPart::Settings;
+    return (p == TouchPart::Pad) != left_handed;
+}
+// The part under a point (Count: none).
+inline TouchPart touch_part_at(const TouchLayout& l, float x, float y) {
+    for (size_t i = size_t(TouchPart::Count); i-- > 0;) {
+        const TouchSpot& s = touch_part(l, TouchPart(i));
+        const bool round = TouchPart(i) == TouchPart::Buttons;
+        if (round ? std::hypot(x - s.x, y - s.y) <= s.w : std::fabs(x - s.x) <= s.w + 8 * l.unit && std::fabs(y - s.y) <= s.h + 8 * l.unit) return TouchPart(i);
+    }
+    return TouchPart::Count;
+}
+// `places` with one part moved by a finger from `start` (its offset then) by dx, dy in the window's units.
+inline TouchOffset touch_moved(TouchPart p, TouchOffset start, const TouchArea& safe, bool left_handed, float dx, float dy) {
+    if (safe.w <= 0 || safe.h <= 0) return start;
+    const auto part = [](float v) { return int(std::lround(std::clamp(v, -1000.0f, 1000.0f))); };
+    const int in = part(dx / safe.w * 1000), up = part(-dy / safe.h * 1000);
+    return {std::clamp(start.in + (touch_part_left(p, left_handed) ? in : -in), -1000, 1000), std::clamp(start.up + up, -1000, 1000)};
+}
+
 // The layout in `safe` (the window less its cut-out, rounded corners and the
 // edges the system's gestures start from). `unit`: a 160th of an inch in the
 // window's units (Android's dp, iOS's point). `size`: the settings'
 // percentage, as far as the whole still fits.
-inline TouchLayout touch_layout(const TouchArea& safe, float unit, unsigned size, bool left_handed) {
+// `places`: what the player moved, and how far (settings.hpp); none of it past the safe area.
+inline TouchLayout touch_layout(const TouchArea& safe, float unit, unsigned size, bool left_handed, const TouchPlaces& places = {}) {
     TouchLayout l;
     l.left_handed = left_handed;
     // What the controls take at 1: 480 across, 330 down.
@@ -92,6 +122,22 @@ inline TouchLayout touch_layout(const TouchArea& safe, float unit, unsigned size
     const float v = std::max(u, std::min(unit, most)), y = safe.y + 24 * v;
     set(TouchKey::Settings, {l.middle - 32 * v, y, 18 * v, 18 * v});
     set(TouchKey::Start, {l.middle + 26 * v, y, 30 * v, 16 * v});
+    for (size_t i = 0; i < places.size(); ++i) {
+        if (places[i] == TouchOffset{}) continue;
+        const TouchPart part = TouchPart(i);
+        const TouchSpot box = touch_part(l, part);
+        const float in = float(places[i].in) / 1000 * safe.w, up = float(places[i].up) / 1000 * safe.h;
+        const float x = box.x + (touch_part_left(part, left_handed) ? in : -in);
+        // (Not std::clamp: a window smaller than the control has no such range.)
+        const float to_x = std::max(safe.x + box.w, std::min(x, safe.x + safe.w - box.w)), to_y = std::max(safe.y + box.h, std::min(box.y - up, safe.y + safe.h - box.h));
+        const auto shift = [&](TouchSpot& s) { s.x += to_x - box.x, s.y += to_y - box.y; };
+        if (part == TouchPart::Buttons) {
+            shift(l.face);
+            for (const TouchKey k : {TouchKey::A, TouchKey::B, TouchKey::X, TouchKey::Y}) shift(l.spots[size_t(k)]);
+        } else {
+            shift(l.spots[size_t(touch_part_key(part))]);
+        }
+    }
     return l;
 }
 
@@ -152,6 +198,7 @@ public:
                 f.use = Use::Stick;  // (one finger: a second on that side is nobody's)
             }
         }
+        press_ |= f.use != Use::None && f.use != Use::Stick;
         fingers_.push_back(f);
     }
     void move(uint64_t id, float x, float y) {
@@ -184,6 +231,8 @@ public:
     // Everything let go: the app left, the menu open. A finger still down is
     // nobody's until it comes down again.
     void release() { fingers_.clear(), taps_.clear(); }
+    // A finger came down on a control since the last call (for a tick of the phone's motor).
+    bool take_press() { return std::exchange(press_, false); }
     // The settings button was pressed since the last call.
     bool take_settings() {
         const bool was = settings_;
@@ -314,7 +363,7 @@ private:
     std::vector<Tap> taps_;
     TouchMode mode_ = TouchMode::automatic;
     Show show_ = Show::None;
-    bool touch_device_ = false, controller_ = false, touched_ = false, settings_ = false;
+    bool touch_device_ = false, controller_ = false, touched_ = false, settings_ = false, press_ = false;
     uint64_t settings_until_ = 0;
 };
 

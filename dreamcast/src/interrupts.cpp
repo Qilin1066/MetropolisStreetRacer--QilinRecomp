@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <optional>
 
@@ -27,6 +28,8 @@ namespace {
 // Unlimited mode uses a 1 ms blank period. Otherwise the schedule follows
 // the requested guest refresh, independent of how long the host last took.
 std::atomic<uint64_t> g_blank_ns{16'666'667};
+std::atomic<bool> g_count_idle{false};
+std::atomic<uint64_t> g_idle_ns{0};
 uint64_t g_period = 16'666'667;
 uint64_t g_next_blank = g_period;
 std::optional<InterruptClock> g_clock;  // none in an exact run: every poll looks
@@ -139,6 +142,9 @@ void set_blank_rate(double hz) {
     if (g_blank_ns.exchange(period, std::memory_order_relaxed) != period) interrupt_pending();
 }
 
+void count_idle(bool on) { g_count_idle.store(on, std::memory_order_relaxed); }
+uint64_t idle_ns() { return g_idle_ns.load(std::memory_order_relaxed); }
+
 double blank_rate() { return 1e9 / static_cast<double>(g_blank_ns.load(std::memory_order_relaxed)); }
 
 void interrupt_pending() { rt::request_irq_poll(); }
@@ -150,7 +156,17 @@ void start_interrupts() {
     } else {
         g_clock.emplace(interrupt_pending);
         set_guest_clock_waker([] { g_clock->clock_changed(); });
-        rt::g_sleep_idle = [] { g_clock->sleep(rt::g_irq_pending, g_blank_ns.load(std::memory_order_relaxed)); };
+        rt::g_sleep_idle = [] {
+            const uint64_t period = g_blank_ns.load(std::memory_order_relaxed);
+            if (!g_count_idle.load(std::memory_order_relaxed)) {
+                g_clock->sleep(rt::g_irq_pending, period);
+                return;
+            }
+            const auto from = std::chrono::steady_clock::now();
+            g_clock->sleep(rt::g_irq_pending, period);
+            const auto slept = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from);
+            g_idle_ns.fetch_add(uint64_t(slept.count()), std::memory_order_relaxed);
+        };
         rt::g_wake_idle = [] { g_clock->wake(); };
     }
     rt::g_irq_service = service;

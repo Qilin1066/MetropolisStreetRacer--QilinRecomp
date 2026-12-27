@@ -371,6 +371,7 @@ AudioOut::AudioOut(std::string, unsigned rate) : paced_rate_(rate), requested_ra
 AudioOut::~AudioOut() = default;
 void AudioOut::push(const int16_t*, size_t, unsigned) {}
 void AudioOut::set_volume(unsigned, bool) {}
+void AudioOut::set_shape(const AudioShape&) {}
 void AudioOut::set_paused(bool) {}
 std::string AudioOut::keep_playing() { return {}; }
 AudioOut::Stats AudioOut::take_stats() { return {}; }

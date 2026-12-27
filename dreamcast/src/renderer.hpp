@@ -164,21 +164,28 @@ public:
     // The pipelines made, kept in `file` between runs (Vulkan's pipeline
     // cache, behind a header of ours: the device and driver that wrote it,
     // its length and hash; one another device or driver wrote, or a damaged
-    // one, is not given to the driver). Read now; written by a thread of its
-    // own, at a background priority, a few seconds after new pipelines are
-    // made, and when the renderer goes or save_pipelines() is called. The
+    // one, is not given to the driver). Read now; written when the renderer
+    // goes, when save_pipelines() is called, or by a thread of its own, at a
+    // background priority, after save_pipelines_soon(). The
     // bytes given back to the driver (0: none). Empty: nothing kept.
     size_t keep_pipelines(const std::filesystem::path& file);
     // Written now, on the calling thread (the program's end: it ends with
     // _Exit, and nothing after that runs).
     void save_pipelines();
+    // Written on that thread, if it grew: for when the game stands still (the
+    // menu open), so that play isn't disturbed.
+    void save_pipelines_soon();
+    // For the pipelines of what else draws (the display, the menu), so that
+    // they are kept too. Gone with the renderer.
+    VkPipelineCache pipeline_cache() const;
 
     // The frame buffer at an address as last drawn: null image if none has
     // been drawn there.
     Picture picture(uint32_t frame_buffer) const;
 
     // RGBA8 readback of the last frame buffer drawn, of a selected picture, or
-    // of the frame buffer at an address (empty for one never drawn).
+    // of the frame buffer at an address (empty for one never drawn, or where
+    // the device has no memory for the copy).
     std::vector<uint8_t> read_back();
     std::vector<uint8_t> read_back(const Picture& picture);
     std::vector<uint8_t> read_back(uint32_t frame_buffer);
@@ -190,6 +197,7 @@ public:
         uint32_t cached = 0;   // textures held now
         uint32_t replaced = 0, dumped = 0;  // texture packs: decodes replaced, textures dumped (the run's)
         uint32_t pack_files = 0;            // replacements found in the load folder
+        double wait_ms = 0;                 // spent waiting for the GPU to finish the render before (all the run's)
     };
     const Stats& stats() const;
 

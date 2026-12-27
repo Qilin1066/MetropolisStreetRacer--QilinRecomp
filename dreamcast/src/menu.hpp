@@ -33,6 +33,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -92,6 +93,10 @@ public:
     // and Start held back while they may be the menu's shortcut (menu_shortcut.hpp).
     uint32_t game_pad_buttons(uint32_t controller, uint32_t buttons);
     // What the fingers on the controls drawn on the screen press (port A's: video.cpp).
+    // One came down on them since the last call (for a tick of the phone's motor).
+    bool take_touch_press() { return touch_.take_press(); }
+    // Open, and nothing in it changing: it needn't be drawn again just now (it is a few times a second all the same).
+    bool resting() const;
     TouchState touch_state() const { return open_ || opening_ ? TouchState{} : touch_.state(); }
     // The internal resolution the game runs at (a change waits for the next start).
     void set_running_scale(unsigned scale) { running_scale_ = scale; }
@@ -143,6 +148,7 @@ private:
     void display_page();
     void game_page();
     void draw_hint();
+    void say_at_foot(const char* words) const;
     void draw_frame_times();
     void begin_capture(int control);
     void end_capture(uint32_t release_buttons);
@@ -150,6 +156,10 @@ private:
     void bind(const Binding& b);
     bool take_capture_frame();
     void finish_capture(bool exiting = false);
+    void note_activity(const SDL_Event& e);  // for resting()
+    void test_controllers();
+    void picture_colours();
+    bool move_touch(const SDL_Event& e, float x, float y);  // while the controls are being moved
     bool key_bound(const char* name) const;
     void screenshot();             // F12
     std::string report_details() const;
@@ -194,6 +204,19 @@ private:
     bool finger_menu_ = false;      // the menu was opened by one: laid out for fingers until it closes
     bool finger_sized_ = false;     // the style is
     uint64_t touch_try_until_ = 0;  // the controls shown over the menu while their settings change
+    // "Move them": the menu away, and a finger drags each to where the player wants it.
+    struct Moving {
+        bool on = false;
+        TouchPart part = TouchPart::Count;
+        uint64_t finger = 0;
+        float x = 0, y = 0;  // where it came down
+        TouchOffset from;
+    } moving_;
+    // resting(): when something last happened, when it was last drawn, the sticks held away from their middle, and
+    // whether something on the page moves by itself (the controllers' test).
+    uint64_t active_until_ = 0, drawn_at_ = 0;
+    std::set<std::pair<uint32_t, uint8_t>> axes_held_;
+    bool live_ = false;
     // Setting a control by pressing it.
     int capture_ = -1;          // the Control being set, or -1
     uint64_t capture_until_ = 0;
@@ -201,6 +224,9 @@ private:
     bool wait_release_ = false;  // after a pad button was taken: gamepad navigation back once it's let go
     bool history_loaded_ = false;
     std::vector<SaveBackup> save_history_;
+    // Asked of the disk on the file writer's thread: a drive asleep or a slow network folder doesn't hold the menu.
+    void ask_saves(bool history);
+    unsigned saves_asked_ = 0;  // only the newest answer counts
     std::vector<std::string> refused_pads_;  // controllers this account may not read (Linux)
     uint64_t refused_asked_ = 0;
     std::string about_note_;     // said under the About page's buttons
@@ -216,7 +242,7 @@ private:
     // went is said as notify() says things.
     std::function<bool(std::vector<uint8_t>&, uint32_t&, uint32_t&)> frame_source_;
     unsigned frames_wanted_ = 0;
-    std::vector<std::vector<uint8_t>> frames_;
+    std::vector<std::shared_ptr<std::vector<uint8_t>>> frames_;  // (filled on the file writer's thread)
     // When F9 was pressed, and the frames shown by then: with no new frame a
     // second later (the game stuck), the picture as it is, once.
     uint64_t capture_last_frame_ms_ = 0, capture_last_picture_ms_ = 0, frames_shown_ = 0;
@@ -226,6 +252,9 @@ private:
     struct Written {
         std::mutex m;
         std::optional<std::string> capture_banner;
+        unsigned saves_asked = 0;  // which question the two below answer
+        std::optional<bool> restore_pending;
+        std::optional<std::vector<SaveBackup>> save_history;
     };
     std::shared_ptr<Written> written_ = std::make_shared<Written>();
 };

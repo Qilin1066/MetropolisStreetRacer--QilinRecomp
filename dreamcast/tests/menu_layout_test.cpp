@@ -46,6 +46,12 @@ bool Display::fullscreen() const { return true; }
 void Display::set_fullscreen(bool) {}
 void Display::set_picture(const Picture&) {}
 double Display::refresh_rate() const { return 120; }
+VkPipelineCache Display::pipeline_cache() const { return VK_NULL_HANDLE; }
+std::vector<Display::Controller> Display::controllers() const {
+    Controller c;
+    c.name = "PlayStation DualSense Wireless Controller", c.player = 0, c.buttons = 0x7FFFFF, c.lx = 0.5f, c.rt = 1, c.battery = 80, c.charging = true;
+    return {c, c};
+}
 void Display::rumble(float, float) {}
 std::vector<uint8_t> Display::read_back() { return {}; }
 }  // namespace qilin::host
@@ -140,16 +146,22 @@ struct MenuLayoutTest {
         page("the hint", {}, true);
         menu.notify("The settings couldn't be saved to C:/Users/Player/Saved Games/Game/settings.ini: the changes last only until the game closes", 60000);
         page("a notice", {}, true);
+        menu.notify("Drag each control to where you want it. Touch between them when you are done.", 60000);
+        page("the controls being moved", {}, true);
         page("Controls", {});
         for (const auto& [index, name] : {std::pair{0, "Controls"}, std::pair{1, "Display"}, std::pair{2, "Game"}, std::pair{3, "Graphics"}}) page(name, tab(index));
         s.look = qilin::host::Look::crt, s.fsr = true, s.msaa = 4, s.scale = 3;
         page("Display, a television", tab(1));
+        page("Display, its colours", press_on(1, nullptr, "Colours"));
+        s.colour_aid = qilin::host::ColourAid::deutan, s.touch = TouchMode::always, s.touch_places[0] = {-40, 30};
+        page("Display, its colours with the aid", {});
         page("Game", tab(2));
         page("Game, previous saves", press_on(2, nullptr, "Previous saves"));
         page("Quit?", press("Quit the game"));
         if (::ImGui::GetCurrentContext()->OpenPopupStack.Size != 1) std::printf("FAIL the question didn't open\n"), ++failures;
         ::ImGui::ClosePopupToLevel(0, false);
         page("Controls", tab(0));
+        page("Controls, the test", press_on(0, nullptr, "Test the controllers"));
         page("Controls, back to the defaults", press_on(0, "Back to the default controls", "Back to the default controls"));
         if (::ImGui::GetCurrentContext()->OpenPopupStack.Size != 1) std::printf("FAIL the controls' question didn't open\n"), ++failures;
     }

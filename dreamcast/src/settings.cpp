@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -24,10 +25,10 @@ namespace host = qilin::host;
 namespace {
 
 constexpr const char* kControlNames[kControlCount] = {"a", "b", "x", "y", "start", "up", "down", "left", "right",
-                                                      "stick_up", "stick_down", "stick_left", "stick_right", "l", "r"};
+                                                      "stick_up", "stick_down", "stick_left", "stick_right", "l", "r", "mute"};
 constexpr const char* kControlLabels[kControlCount] = {
     "A", "B", "X", "Y", "Start", "D-pad up", "D-pad down", "D-pad left", "D-pad right",
-    "Stick up", "Stick down", "Stick left", "Stick right", "L trigger", "R trigger"};
+    "Stick up", "Stick down", "Stick left", "Stick right", "L trigger", "R trigger", "Mute the sound"};
 struct PadName {
     const char* name;   // in the file
     const char* label;  // in the menu
@@ -132,6 +133,8 @@ bool parse_binding(const std::string& text, Binding& b, std::string& why) {
 
 Binding pad(uint32_t bit) { return {Binding::kPad, bit, {}}; }
 Binding key(const char* name) { return {Binding::kKey, 0, name}; }
+
+constexpr const char* kColourAids[] = {"off", "red", "green", "blue"};  // (ColourAid's order: protan, deutan, tritan)
 
 const char* scaling_name(host::Scaling s) {
     switch (s) {
@@ -246,6 +249,60 @@ void default_picture(Settings& s) {
     s.frame_rate = d.frame_rate;
     s.match_refresh = d.match_refresh;
     s.variable_refresh = d.variable_refresh;
+    s.brightness = d.brightness, s.contrast = d.contrast, s.gamma = d.gamma, s.saturation = d.saturation;
+    s.colour_aid = d.colour_aid, s.colour_aid_strength = d.colour_aid_strength;
+    s.ease_off = d.ease_off;
+}
+
+void set_picture_preset(Settings& s, PicturePreset preset) {
+    const bool light = preset == PicturePreset::light, best = preset == PicturePreset::best;
+    s.scale = light ? 1 : best ? 0 : 2;
+    s.anisotropy = light ? 1 : best ? 16 : 4;
+    s.msaa = light ? 1 : best ? 4 : 2;
+    s.smaa = best;
+    s.fsr = !best;  // (best is drawn at the screen's own height: nothing to scale up)
+    s.frame_rate = light ? kFrameRateOriginal : kFrameRateDisplay;
+}
+
+void least_delay(Settings& s) {
+    s.vsync = false;
+    s.low_latency = true;  // (for when vsync is put back)
+}
+
+Settings eased(const Settings& s) {
+    Settings e = s;
+    e.msaa = 1;
+    e.smaa = e.fsr = false;
+    // (A game that draws more pictures than the console's: those first, before the system slows the game itself.)
+    e.frame_rate = kFrameRateOriginal;
+    return e;
+}
+
+std::string touch_places_text(const TouchPlaces& places) {
+    std::string out;
+    for (size_t i = 0; i < places.size(); ++i)
+        if (places[i] != TouchOffset{})
+            out += (out.empty() ? "" : ", ") + std::string(kTouchPartNames[i]) + " " + std::to_string(places[i].in) + " " + std::to_string(places[i].up);
+    return out.empty() ? "default" : out;
+}
+
+bool parse_touch_places(const std::string& text, TouchPlaces& places) {
+    TouchPlaces read{};
+    if (const std::string v = lower(trim(text)); !v.empty() && v != "default") {
+        std::istringstream items(v);
+        for (std::string item; std::getline(items, item, ',');) {
+            std::istringstream words(item);
+            std::string name, more;
+            TouchOffset at;
+            if (!(words >> name >> at.in >> at.up) || (words >> more) || std::abs(at.in) > 1000 || std::abs(at.up) > 1000) return false;
+            size_t i = 0;
+            while (i < read.size() && name != kTouchPartNames[i]) ++i;
+            if (i == read.size()) return false;
+            read[i] = at;
+        }
+    }
+    places = read;
+    return true;
 }
 
 void set_original_display(Settings& s, bool original) {
@@ -262,6 +319,7 @@ void set_original_display(Settings& s, bool original) {
         s.msaa = 1;
         s.frame_rate = kFrameRateOriginal;
         s.texture_packs = false;
+        s.brightness = s.contrast = s.gamma = s.saturation = 100;  // (the aid for colour blindness stays: it is for the eye, not the picture)
         if (s.scaling == host::Scaling::stretch) s.scaling = host::Scaling::fit;
         s.aspect_w = 4;
         s.aspect_h = 3;
@@ -278,6 +336,8 @@ void set_original_display(Settings& s, bool original) {
     s.msaa = enhanced->msaa;
     s.frame_rate = enhanced->frame_rate;
     s.texture_packs = enhanced->texture_packs;
+    s.brightness = enhanced->brightness, s.contrast = enhanced->contrast;
+    s.gamma = enhanced->gamma, s.saturation = enhanced->saturation;
     s.scaling = enhanced->scaling;
     s.aspect_w = enhanced->aspect_w;
     s.aspect_h = enhanced->aspect_h;
@@ -309,6 +369,10 @@ host::Picture picture_of(const Settings& s) {
     p.sharpness = float(s.sharpness) / 100.0f;
     p.match_refresh = s.match_refresh;
     p.variable_refresh = s.variable_refresh;
+    p.brightness = uint8_t(s.brightness), p.contrast = uint8_t(s.contrast);
+    p.gamma = uint8_t(s.gamma), p.saturation = uint8_t(s.saturation);
+    p.colour_aid = s.colour_aid;
+    p.colour_aid_strength = uint8_t(s.colour_aid_strength);
     return p;
 }
 
@@ -501,6 +565,21 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.fsr)) return false;
             } else if (name == "sharpness") {
                 if (!number(s.sharpness, 0, 100)) return false;
+            } else if (name == "brightness" || name == "contrast") {
+                if (!number(name == "contrast" ? s.contrast : s.brightness, 50, 150)) return false;
+            } else if (name == "gamma") {
+                if (!number(s.gamma, 50, 200)) return false;
+            } else if (name == "saturation") {
+                if (!number(s.saturation, 0, 200)) return false;
+            } else if (name == "colour_aid") {
+                size_t i = 0;
+                while (i < std::size(kColourAids) && v != kColourAids[i]) ++i;
+                if (i == std::size(kColourAids)) return fail("colour_aid is off, red, green or blue");
+                s.colour_aid = host::ColourAid(i);
+            } else if (name == "colour_aid_strength") {
+                if (!number(s.colour_aid_strength, 0, 100)) return false;
+            } else if (name == "ease_off") {
+                if (!boolean(s.ease_off)) return false;
             } else if (name == "hud_placement" || name == "hud_inset_x" || name == "hud_inset_y") {
                 // Toy Commander 0.18.0 to 0.18.2's F1 HUD insets, replaced by the game's own Screen
                 // Borders (its issue #6): read without complaint, and not written again.
@@ -578,6 +657,23 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             if (!boolean(s.touch_left_handed)) return false;
             return true;
         }
+        if (name == "touch_places") {
+            if (!parse_touch_places(value, s.touch_places)) return fail("touch_places is default, or a control, how far in and how far up (r -20 35, pad 0 10)");
+            return true;
+        }
+        if (name == "sound_balance") {
+            const bool left = v.starts_with("-");
+            unsigned x = 0;
+            const std::string digits = left ? v.substr(1) : v;
+            bool good = !digits.empty() && digits.size() <= 3;
+            for (char ch : digits) good = good && std::isdigit(static_cast<unsigned char>(ch)), x = x * 10 + unsigned(ch - '0');
+            if (!good || x > 100) return fail("sound_balance is a whole number from -100 to 100");
+            s.sound_balance = left ? -int(x) : int(x);
+            return true;
+        }
+        for (const auto& [key_name, to] : {std::pair{"touch_feel", &s.touch_feel}, std::pair{"phone_rumble", &s.phone_rumble}, std::pair{"muted", &s.muted},
+                                           std::pair{"sound_mono", &s.sound_mono}, std::pair{"night_mode", &s.night_mode}})
+            if (name == key_name) return boolean(*to);
         if (name == "volume") {
             if (!number(s.volume, 0, 100)) return false;
             return true;
@@ -705,6 +801,16 @@ std::string settings_text(const Settings& s) {
         "# scaling = integer): scaled up edge-adaptively and sharpened, sharpness 0 (least) to 100.\n"
         "fsr = " + b(s.fsr) + "\n"
         "sharpness = " + std::to_string(s.sharpness) + "\n"
+        "# The picture's colours, in percent: brightness and contrast 50 to 150, gamma 50 to 200 (higher: lighter\n"
+        "# shadows), saturation 0 (grey) to 200. All at 100 they are the game's own.\n"
+        "brightness = " + std::to_string(s.brightness) + "\n"
+        "contrast = " + std::to_string(s.contrast) + "\n"
+        "gamma = " + std::to_string(s.gamma) + "\n"
+        "saturation = " + std::to_string(s.saturation) + "\n"
+        "# An aid for colour blindness: off, or the colour the eye sees weakly: red, green or blue. What it misses\n"
+        "# goes into colours it tells apart, 0 to 100 percent of it.\n"
+        "colour_aid = " + kColourAids[size_t(s.colour_aid)] + "\n"
+        "colour_aid_strength = " + std::to_string(s.colour_aid_strength) + "\n"
         "# vsync: true, no tearing; false, the lowest latency. low_latency, with vsync: at most one finished\n"
         "# picture waits for the display (false: one more, smoother where the GPU's time varies).\n"
         "vsync = " + b(s.vsync) + "\n"
@@ -723,6 +829,9 @@ std::string settings_text(const Settings& s) {
         "# A G-Sync, FreeSync or VRR display with it on in its driver: no switch and no locking to the\n"
         "# refresh; the display follows the game's 60 frames a second.\n"
         "variable_refresh = " + b(s.variable_refresh) + "\n"
+        "# On a phone or tablet that is hot, or told to save its battery: the game's own frame rate and no\n"
+        "# anti-aliasing or upscaling until that is over.\n"
+        "ease_off = " + b(s.ease_off) + "\n"
         "# The window, as last left (not in full screen): its size (0: 1280x960), where it is (center, or the\n"
         "# top left corner's place on the desktop) and whether it's maximized.\n"
         "window_width = " + std::to_string(s.window_width) + "\n"
@@ -756,16 +865,28 @@ std::string settings_text(const Settings& s) {
         "touch_size = " + std::to_string(s.touch_size) + "\n"
         "touch_opacity = " + std::to_string(s.touch_opacity) + "\n"
         "touch_left_handed = " + b(s.touch_left_handed) + "\n"
+        "# Where they are: default, or each moved one (r, l, buttons, pad, start, settings) with how far, in\n"
+        "# thousandths of the screen: away from its edge, then up. The settings menu moves them with a finger.\n"
+        "touch_places = " + touch_places_text(s.touch_places) + "\n"
+        "# A short tick of the phone's motor at each press; and, with no controller connected, the rumble on it.\n"
+        "touch_feel = " + b(s.touch_feel) + "\n"
+        "phone_rumble = " + b(s.phone_rumble) + "\n"
         "# The sound's volume, 0 to 100, and whether it's silent while another window has the keyboard.\n"
         "volume = " + std::to_string(s.volume) + "\n"
         "mute_unfocused = " + b(s.mute_unfocused) + "\n"
+        "# Silent, the volume kept (the control mute below switches it); both sides mixed into one; the balance, -100\n"
+        "# (left alone) to 100 (right alone); and night mode: quiet things louder, loud ones held down.\n"
+        "muted = " + b(s.muted) + "\n"
+        "sound_mono = " + b(s.sound_mono) + "\n"
+        "sound_balance = " + std::to_string(s.sound_balance) + "\n"
+        "night_mode = " + b(s.night_mode) + "\n"
         "# The playback device, by name (empty: the system's default, followed when it changes), from the next start.\n"
         "sound_device = " + q(s.sound_device) + "\n"
         "# The Dreamcast controllers: pad: bindings work on every port's gamepad; key: and mouse only on port A's.\n"
         "# A gamepad's left stick and triggers are analogue.\n"
         "# Binding Pad LT or Pad RT to a Dreamcast trigger routes its full range there. Digital bindings press all the way.\n"
         "# Each control takes a list of inputs, separated by commas; an empty list leaves it unused. The\n"
-        "# settings menu's Controls page sets them by pressing them.\n"
+        "# settings menu's Controls page sets them by pressing them. mute is the program's own: it switches the sound off and on.\n"
         "#   pad:<button>  a gamepad's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back Guide\n"
         "#                 LB RB LT RT L3 R3; Misc (Share), P1 P2 P3 P4 (the paddles) and Touchpad where it has them\n"
         "#   key:<name>    a key, as SDL names it: A-Z, 0-9, Up, Down, Left, Right, Space, Return, Backspace,\n"
@@ -897,7 +1018,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     bool missing = false;
     if (qilin::settings_io::read_text(file, text, missing)) {
         seen(file, text);
-        // Damaged (a power cut as it was written: nothing in it, or zeros), every setting was at its default,
+        // Damaged (a power cut as it was written: nothing in it, zeros, or only its beginning), every setting was at its default,
         // the controls too: the file as it was at the last good start instead, the damaged one kept aside.
         const auto beside = [&file](const char* ending) {
             std::filesystem::path p = file;
@@ -907,9 +1028,16 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         const auto damaged = [](const std::string& t) {
             return t.find('\0') != std::string::npos || t.find_first_not_of(" \t\r\n") == std::string::npos;
         };
+        // Cut short: it stops in the middle of a line, before the last section, which the good copy has. (A file
+        // somebody wrote by hand, however short, ends its last line, or isn't the beginning of that copy.)
+        const auto cut_short = [](const std::string& t, const std::string& whole) {
+            return t.back() != '\n' && t.find("[console]") == std::string::npos && whole.find("[console]") != std::string::npos &&
+                   (t.size() >= 4096 || whole.starts_with(t));
+        };
         const std::filesystem::path good = beside(".last");
         bool no_last = false;
-        if (std::string last; damaged(text) && qilin::settings_io::read_text(good, last, no_last) && !damaged(last)) {
+        if (std::string last; (damaged(text) || text.back() != '\n') && qilin::settings_io::read_text(good, last, no_last) && !damaged(last) &&
+                              (damaged(text) || cut_short(text, last))) {
             const bool aside = host::atomic_write(beside(".damaged"), text);
             qilin::rt::log("settings: %s was damaged%s: the settings of the last start are used", shown.c_str(),
                            aside ? " (kept beside it, .damaged)" : "");

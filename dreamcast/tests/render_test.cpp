@@ -2218,11 +2218,13 @@ int renderer() {
         // A write error must leave the texture eligible to dump next time it decodes.
         expect(fs::remove(root / "dump", ec), "texture packs: remove the empty dump folder after setup");
         r.draw(src);
+        r.wait_texture_packs();  // (written on a thread of their own)
         expect(r.stats().dumped == 0, "texture packs: a failed dump is not counted");
         fs::create_directories(root / "dump", ec);
         auto redrawn = src;
         redrawn.generation = [](uint32_t, uint32_t) -> uint64_t { return 2; };
         r.draw(redrawn);
+        r.wait_texture_packs();
         std::vector<fs::path> dumped;
         for (const auto& e : fs::directory_iterator(root / "dump", ec)) dumped.push_back(e.path());
         expect(dumped.size() == 1 && r.stats().dumped == 1, "texture packs: the scene's one texture dumped");
@@ -2237,6 +2239,7 @@ int renderer() {
                    std::ranges::all_of(rgba, [](uint32_t v) { return v == 0xFFFF0000u; }),
                "texture packs: dumped as decoded (opaque blue)");
         r.draw(redrawn);
+        r.wait_texture_packs();
         expect(r.stats().dumped == 1, "texture packs: dumped once a run");
         fs::create_directories(root / "load" / "folder", ec);
         const std::vector<uint32_t> yellow(16 * 16, 0xFF00FFFFu);
@@ -2301,8 +2304,8 @@ int renderer() {
         fs::remove_all(root, ec);
     }
 
-    // The pipelines kept between runs: written by the saver thread a little
-    // after new ones are made, given back to a renderer on the same device
+    // The pipelines kept between runs: written by the saver thread when it is
+    // asked to (not in the middle of play), given back to a renderer on the same device
     // and driver, not when damaged.
     {
         namespace fs = std::filesystem;
@@ -2324,8 +2327,14 @@ int renderer() {
             dreamcast::renderer::Renderer first(display.gpu(), 1);
             expect(first.keep_pipelines(file) == 0, "pipelines: nothing to give back on the first run");
             first.draw(src);
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            expect(!fs::exists(file), "pipelines: nothing written while the game is played");
+            first.save_pipelines_soon();
             for (int i = 0; i < 100 && !fs::exists(file); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
             expect(fs::exists(file), "pipelines: written by the saver thread, the drawing thread not waiting");
+            qilin::host::Image::refuse_for_test(0, 1);
+            expect(first.read_back().empty(), "read back: no memory for the copy: no picture, and the game goes on");
+            qilin::host::Image::refuse_for_test(0, 0);
             expect(first.read_back() == px, "pipelines: the picture as before");
         }
         const uintmax_t size = fs::file_size(file, ec);

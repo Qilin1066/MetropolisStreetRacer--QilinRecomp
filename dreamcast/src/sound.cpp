@@ -1198,6 +1198,9 @@ void set_volume(unsigned percent, bool muted) {
 void set_paused(bool paused) {
     if (g_device) g_device->set_paused(paused);
 }
+void set_shape(bool mono, int balance, bool night) {
+    if (g_device) g_device->set_shape({mono, night, balance});
+}
 
 std::string g_device_name;  // set_device's
 void set_device(std::string name) { g_device_name = std::move(name); }

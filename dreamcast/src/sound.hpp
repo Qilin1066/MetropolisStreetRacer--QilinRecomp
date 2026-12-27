@@ -100,6 +100,8 @@ Heard exact_heard();
 void finish_capture();
 // The output's volume, 0 to 100, or muted (the settings).
 void set_volume(unsigned percent, bool muted);
+// Both ears alike, the sides' balance (-100 left to 100 right) and night mode (the settings).
+void set_shape(bool mono, int balance, bool night);
 // The output stopped (the app in the background, iPadOS) or playing again.
 void set_paused(bool paused);
 
