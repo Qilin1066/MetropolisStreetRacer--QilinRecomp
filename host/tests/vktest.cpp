@@ -49,10 +49,10 @@ bool png_file() {
               w == 2 && h == 2 && decoded == std::vector<uint32_t>(pixels, pixels + 4);
 #if defined(_WIN32)
     // A folder with half a UTF-16 pair in its name, which Windows allows and UTF-8 can't spell: SDL can't
-    // open what is in it. The picture is refused in words, where the name ended the program.
+    // open what is in it, the runtime's own reader can. One that is missing is refused in words.
     const auto odd = directory / fs::path(L"half-\xD83D");
     passed &= fs::create_directory(odd) && fs::copy_file(path, odd / "picture.png") &&
-              !qilin::host::load_png(odd / "picture.png", w, h, decoded, error) && !error.empty() &&
+              qilin::host::load_png(odd / "picture.png", w, h, decoded, error) && decoded == std::vector<uint32_t>(pixels, pixels + 4) &&
               !qilin::host::load_png(odd / "none.png", w, h, decoded, error) &&
               error.find("half-\xEF\xBF\xBD") != std::string::npos && w == 2 && h == 2;
     std::error_code gone;

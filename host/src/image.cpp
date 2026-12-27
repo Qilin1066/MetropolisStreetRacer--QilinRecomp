@@ -51,6 +51,9 @@ bool save_png(const std::filesystem::path& file, uint32_t width, uint32_t height
 }
 
 NewPng save_new_png(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint32_t* rgba, std::string& error) {
+    // (A name with a NUL in it would be looked up as the part before it: another file.)
+    if (file.native().find(std::filesystem::path::value_type{}) != std::filesystem::path::string_type::npos)
+        return error = "Invalid PNG destination: " + utf8(file), NewPng::failed;
     const auto existing = [&]() -> std::optional<NewPng> {
         std::error_code ec;
         const auto status = std::filesystem::symlink_status(file, ec);
