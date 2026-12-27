@@ -553,6 +553,9 @@ struct Renderer::Impl {
     // (pvr.frag): a header, the volumes, their triangles.
     Buffer volume_buffer{};
     std::vector<float> volume_data;
+    // Scratch shared by volumes in the frame and kept for the next frame.
+    std::vector<volume_tree::Triangle> volume_triangles;
+    std::vector<volume_tree::Node> volume_nodes;
     VkDescriptorSetLayout volume_layout = VK_NULL_HANDLE;
     VkDescriptorPool volume_pool = VK_NULL_HANDLE;
     VkDescriptorSet volume_set = VK_NULL_HANDLE;
@@ -2072,16 +2075,17 @@ struct Renderer::Impl {
         for (uint32_t v = 0; v < volumes; ++v) {
             uint32_t range[4]{};
             std::memcpy(range, volume_data.data() + kVolumesAt + v * 8 + 4, sizeof range);
-            std::vector<volume_tree::Triangle> triangles(range[1]);
+            auto& triangles = volume_triangles;
+            triangles.resize(range[1]);
             std::memcpy(triangles.data(), volume_data.data() + kTrianglesAt + size_t{range[0]} * 16,
                         triangles.size() * sizeof triangles[0]);
-            auto tree = volume_tree::build(triangles);
+            volume_tree::build(triangles, volume_nodes);
             std::memcpy(volume_data.data() + kTrianglesAt + size_t{range[0]} * 16, triangles.data(),
                         triangles.size() * sizeof triangles[0]);
             range[2] = uint32_t((volume_data.size() - kTrianglesAt) / 4);
-            range[3] = range[2] + uint32_t(tree.size()) * 2;
+            range[3] = range[2] + uint32_t(volume_nodes.size()) * 2;
             if (excluded[v]) range[1] |= 0x80000000u;  // (the count itself is the CPU's alone)
-            for (auto& node : tree) {
+            for (auto& node : volume_nodes) {
                 node.escape = range[2] + node.escape * 2;
                 node.first += range[0];
                 const size_t at = volume_data.size();

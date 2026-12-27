@@ -16,9 +16,9 @@ struct Node {
 };
 static_assert(sizeof(Node) == 32);
 
-inline std::vector<Node> build(std::span<Triangle> triangles) {
-    std::vector<Node> nodes;
-    if (triangles.empty()) return nodes;
+inline void build(std::span<Triangle> triangles, std::vector<Node>& nodes) {
+    nodes.clear();
+    if (triangles.empty()) return;
     nodes.reserve(triangles.size() / 2 + 1);
     const auto branch = [&](auto&& self, uint32_t first, uint32_t count) -> void {
         const auto at = uint32_t(nodes.size());
@@ -43,6 +43,5 @@ inline std::vector<Node> build(std::span<Triangle> triangles) {
         nodes[at].escape = uint32_t(nodes.size());
     };
     branch(branch, 0, uint32_t(triangles.size()));
-    return nodes;
 }
 }  // namespace dreamcast::volume_tree

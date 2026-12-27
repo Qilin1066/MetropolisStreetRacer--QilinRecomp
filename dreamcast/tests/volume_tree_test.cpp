@@ -9,7 +9,9 @@ int main() {
         if (!ok) ++failures, std::fprintf(stderr, "volume_tree_test: %s\n", message);
     };
     std::vector<Triangle> triangles;
-    check(build(triangles).empty(), "empty volume needs no nodes");
+    std::vector<Node> nodes(1);
+    build(triangles, nodes);
+    check(nodes.empty(), "empty volume clears reused nodes");
     for (unsigned i = 0; i < 1024; ++i) {
         const float x = float((i * 37) % 32) * 20.0f, y = float(i / 32) * 15.0f;
         Triangle t{};
@@ -21,7 +23,7 @@ int main() {
     triangles[13][0] = -1000, triangles[13][1] = -1000;
     triangles[13][2] = 1000, triangles[13][3] = 1000;
     const auto original = triangles;
-    const auto nodes = build(triangles);
+    build(triangles, nodes);
     check(!nodes.empty() && nodes[0].escape == nodes.size(), "root escape leaves the whole tree");
     std::set<unsigned> leaves;
     for (size_t i = 0; i < nodes.size(); ++i) {
@@ -53,7 +55,7 @@ int main() {
     }
     check(tested < 1024 * 500, "spatially separated faces are skipped instead of all scanned");
     std::vector<Triangle> one{original[0]};
-    const auto single = build(one);
-    check(single.size() == 1 && single[0].count == 1 && single[0].escape == 1, "single face is a complete leaf");
+    build(one, nodes);
+    check(nodes.size() == 1 && nodes[0].count == 1 && nodes[0].escape == 1, "single face is a complete leaf");
     return failures ? 1 : 0;
 }
