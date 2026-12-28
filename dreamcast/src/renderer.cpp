@@ -162,6 +162,27 @@ constexpr uint32_t v_size(uint32_t tsp) { return 8u << (tsp & 7u); }
 // Filter, clamp and flip, then the mip-map D adjust: what a sampler is made from.
 constexpr uint32_t sampler_bits(uint32_t tsp) { return ((tsp >> 13) & 0x3Fu) | ((tsp >> 8) & 0xFu) << 6; }
 
+// At 1x the console samples pixel-aligned, one-texel-per-pixel quads at texel
+// centers. Upscaling introduces samples between those centers and the edge,
+// where repeat filtering can pull in the opposite edge of a texture tile.
+bool quad_texel_centers(const ta::Vertex* v, uint32_t width, uint32_t height) {
+    if (v[0].z != v[1].z || v[0].z != v[2].z || v[0].z != v[3].z) return false;
+    const auto horizontal = std::find_if(v + 1, v + 4, [&](const auto& p) { return p.y == v[0].y && p.x != v[0].x; });
+    const auto vertical = std::find_if(v + 1, v + 4, [&](const auto& p) { return p.x == v[0].x && p.y != v[0].y; });
+    if (horizontal == v + 4 || vertical == v + 4) return false;
+    const float dx = horizontal->x - v[0].x, dy = vertical->y - v[0].y;
+    const float du = horizontal->u[0] - v[0].u[0], dv = vertical->v[0] - v[0].v[0];
+    if (std::abs(du) * float(width) != std::abs(dx) || std::abs(dv) * float(height) != std::abs(dy)) return false;
+    for (size_t i = 0; i < 4; ++i) {
+        const auto& p = v[i];
+        if (std::floor(p.x) != p.x || std::floor(p.y) != p.y ||
+            !(p.u[0] >= 0.0f && p.u[0] <= 1.0f && p.v[0] >= 0.0f && p.v[0] <= 1.0f) ||
+            (p.x - v[0].x) * du != (p.u[0] - v[0].u[0]) * dx ||
+            (p.y - v[0].y) * dv != (p.v[0] - v[0].v[0]) * dy) return false;
+    }
+    return true;
+}
+
 // The stencil's use, for the opaque modifier volumes: bit 1 says the polygon
 // seen at a pixel is one they affect (its PCW's bit 7, and in the two-volume
 // mode its two volumes); bit 0 is flipped by each face of one volume in
@@ -1708,8 +1729,7 @@ struct Renderer::Impl {
         dumps->done.clear();
     }
 
-    VkDescriptorSet binding_for(const Source& src, uint32_t tsp, uint32_t tcw) {
-        const uint32_t sampler = sampler_bits(tsp);
+    VkDescriptorSet binding_for(const Source& src, uint32_t tsp, uint32_t tcw, uint32_t sampler) {
         const uint32_t variant = (tsp & 0x3Fu) | sampler << 6;
         const uint64_t key = uint64_t{tcw} | uint64_t{variant} << 32;
         const uint32_t bucket = ((tcw ^ (variant * 0x85EBCA6Bu)) * 0x9E3779B1u) >> 24;
@@ -1995,7 +2015,16 @@ struct Renderer::Impl {
         vertices.added(size_t(next_vertex - first_vertex)), indices.added(size_t(triangle - first_index));
         d.count = uint32_t(indices.size()) - d.first;
         if (d.count == 0) return;
-        d.set = s.textured ? binding_for(src, tsp, s.tcw[vol]) : set_for(white, 0);
+        if (s.textured) {
+            uint32_t sampler = sampler_bits(tsp);
+            if (scale > 1 && s.count == 4 && !background && !s.two_volumes && (sampler & 3u) == 1 && (sampler & 12u) != 12u &&
+                !texture::mipmapped(s.tcw[vol]) && ui == 1.0f && scale_x == 1.0f && d.hud.y == 0.0f && !d.hud.frame_sliced &&
+                quad_texel_centers(v, u_size(tsp), v_size(tsp)))
+                sampler |= 12u;  // clamp U and V for pixel-mapped quads when upscaled
+            d.set = binding_for(src, tsp, s.tcw[vol], sampler);
+        } else {
+            d.set = set_for(white, 0);
+        }
         // (Fragments of one draw at the same depth are blended in the order the GPU met them, which two
         // runs needn't share: sun glares lying over each other. An exact run draws each on its own, in order.)
         if (!draws.empty() && draws.back().same_state(d) && !(translucent && exact_time()) && draws.back().first + draws.back().count == d.first) draws.back().count += d.count;

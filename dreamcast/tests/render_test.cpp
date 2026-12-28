@@ -980,6 +980,37 @@ int renderer() {
     const auto native_picture = r.draw(src);
     expect(native_picture.width == 64 && native_picture.height == 48 && native_picture.scale == 1,
            "renderer: Original redraws the same target at native resolution");
+    {
+        ta::Scene tiles;
+        ta::Strip tile{};
+        tile.list = ta::kOpaque, tile.textured = true;
+        tile.pcw = gouraud | 0x08u, tile.isp = isp_ge, tile.count = 4;
+        tile.tsp[0] = 1u << 13;  // 8x8 bilinear, repeat on both axes
+        tile.tcw[0] = tcw(tex::kRgb565, false, 0x168000);
+        tiles.strips(tile.list).push_back(tile);
+        tiles.vertices = {vertex(4, 4, 0.5f, 1, 1, 1, 0, 0), vertex(12, 4, 0.5f, 1, 1, 1, 1, 0),
+                          vertex(12, 12, 0.5f, 1, 1, 1, 1, 1), vertex(4, 12, 0.5f, 1, 1, 1, 0, 1)};
+        auto source = src;
+        source.scene = &tiles, source.frame_buffer = 0x169000;
+        source.read = [](uint32_t offset, uint8_t* out, uint32_t size) {
+            for (uint32_t i = 0; i < size; ++i) {
+                const uint32_t byte = offset - 0x168000u + i;
+                const uint32_t texel = byte / 2;
+                const uint16_t colour = texel % 8 == 7 || texel / 8 == 7 ? 0xF800 : 0x001F;
+                out[i] = uint8_t(colour >> ((byte % 2) * 8));
+            }
+        };
+        r.set_scale(2);
+        r.draw(source);
+        const auto image = r.read_back();
+        const size_t corner = (8 * 128 + 8) * 4;
+        expect(image[corner] == 0 && image[corner + 2] >= 248, "upscaled quad: the first texel does not pick up the opposite edges");
+        for (auto& v : tiles.vertices) v.u[0] += 1.0f;
+        r.draw(source);
+        const auto repeated = r.read_back();
+        expect(repeated[corner] > 0 && repeated[corner + 2] > 0, "upscaled quad: coordinates outside the tile still repeat");
+        r.set_scale(1);
+    }
     // Drawn again with nothing changed: no new upload.
     r.draw(src);
     expect(r.stats().uploads == 0, "renderer: a texture unchanged isn't uploaded again");
