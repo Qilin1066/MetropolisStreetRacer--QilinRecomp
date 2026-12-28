@@ -1143,7 +1143,11 @@ static void show_blank() {
 
 void show(uint32_t width, uint32_t height, const uint8_t* rgba) {
     if (!g_display) return;
-    while (!drawn([&] { g_display->present(width, height, rgba, 4.0f / 3.0f, height); })) {}
+    // Startup movie frames are presented before the guest starts generating vertical blanks.
+    // Update the menu and touch controls here so the movie's usual pad polling can see them.
+    do {
+        run_menu();
+    } while (!drawn([&] { g_display->present(width, height, rgba, 4.0f / 3.0f, height); }));
     g_drawn_count.fetch_add(1, std::memory_order_relaxed);
     qilin::host::start_done();
 }
