@@ -54,7 +54,6 @@ jobs:
         game: ${{ fromJSON(needs.games.outputs.games) }}
         target:
           - { arch: x86_64, zig: x86_64, runner: ubuntu-22.04 }
-          - { arch: arm64, zig: aarch64, runner: ubuntu-22.04-arm }
     name: ${{ matrix.game }} linux-${{ matrix.target.arch }}
     runs-on: ${{ matrix.target.runner }}
     env:
@@ -131,7 +130,7 @@ jobs:
       # upload if it exists, else create it, and once more after a pause if
       # that lost the race.
       - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && github.ref_name != 'v0.16.1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
