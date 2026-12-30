@@ -1482,7 +1482,8 @@ void Menu::display_page() {
         }
 #endif
     }
-    ImGui::TextDisabled("These set the resolution, smoothing, filtering and frame rate: Light the game's own frame rate, Balanced and Best the screen's. Light for a weak graphics card, Best for a strong one. Least delay turns vsync off: the picture may tear.");
+    if (frame_rates_) ImGui::TextDisabled("These set the resolution, smoothing, filtering and frame rate: Light the game's own frame rate, Balanced and Best the screen's. Light for a weak graphics card, Best for a strong one. Least delay turns vsync off: the picture may tear.");
+    else ImGui::TextDisabled("These set the resolution, smoothing and filtering. Light for a weak graphics card, Best for a strong one. Least delay turns vsync off: the picture may tear.");
 
     ImGui::SeparatorText("Picture");
     if (aspect_) {
