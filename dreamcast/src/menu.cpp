@@ -1277,7 +1277,7 @@ void Menu::test_controllers() {
     // Every button is there to be tried, so none of them works the menu meanwhile: B held for a second ends it.
     testing_ = !all.empty();
     if (testing_) ImGui::TextWrapped("The controller doesn't work this menu during the test. Hold B or Circle for a second to end it.");
-    const bool held = std::any_of(all.begin(), all.end(), [](const auto& c) { return (c.buttons & host::kPadB) != 0; });
+    const bool held = std::any_of(all.begin(), all.end(), [](const auto& c) { return c.b_held; });
     if (!held) test_held_since_ = 0;
     else if (const uint64_t now = SDL_GetTicks(); !test_held_since_) test_held_since_ = now;
     else if (now - test_held_since_ >= 1000) end_test_ = true, testing_ = false, test_held_since_ = 0;
