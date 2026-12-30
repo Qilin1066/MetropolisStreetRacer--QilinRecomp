@@ -11,34 +11,35 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
-- Upscaled startup logos no longer show lines where bilinear filtering picked up pixels from the opposite side of a texture tile (#15).
-- Phones and tablets: the controls on the screen, and the settings menu, can be used while the intro plays, so it can be skipped by touch.
-- Load PNG images with short repeating patterns faster.
-- PNG textures and captures work in long Windows paths.
-- An interrupted save restoration can finish after its staged file has been moved.
-
-- Sound: a switch that mutes the game and keeps its volume, on the Game page, and "Mute the sound" on the Controls page, to which you can give a key or a button. New there too: both sides mixed into one (mono), the balance between left and right, and a night mode that makes quiet things louder and holds loud ones down.
-- Picture: brightness, contrast, gamma and saturation, and an aid for eyes that see red, green or blue weakly (Display, Colours). Until you move them, the picture is exactly what it was.
-- Display, "In one press": Light, Balanced or Best set the picture's quality for a weak, a usual or a strong graphics card; Least delay turns vsync off, so that a press shows sooner (the picture may tear).
-- "Test the controllers" on the Controls page shows what each connected controller does just now: its buttons, sticks, triggers and battery.
-- The frame times (F3) say what holds the frame rate back, the graphics card or the processor, when one of them does.
-- Phones and tablets: move each control on the screen to where you want it ("Move them"); with no controller connected, the device's own motor can play the rumble, and "Feel each press" adds a short tick to each press (both off until you turn them on).
-- Phones and tablets: "Ease off..." on the Display page (off until you turn it on) leaves out anti-aliasing and upscaling and keeps to the game's own frame rate while the device is hot or told to save its battery.
-- The files that let the game start with its shaders ready are written when you open the menu or quit, no longer in the middle of play. Quitting closes the window at once.
-- Dumping textures and F9's capture no longer hold up the picture: their files are made in the background.
-- The settings menu is drawn only a few times a second while nothing in it changes, and it opens without waiting for a slow or sleeping drive.
-- The graphics memory SMAA and FSR used is given back soon after they are turned off, and a screenshot the graphics card has no memory for is left out instead of ending the game.
 - Settings: a file cut short by a power cut is taken from the last good copy, as an empty one already was.
+- Windows: earlier saves are kept in a very long data folder too.
+- Android: **Restore saves** waits for a game that is still closing, so that its last save doesn't replace the restored ones.
+- Windows, Mac, Linux on ARM, iPad and iPhone now have what 0.16.1 brought: the startup logos show no lines at higher internal resolutions (#15), and on an iPad or iPhone the intro can be skipped by touch (#16).
+- The graphics memory SMAA and FSR used is given back soon after they are turned off, and a screenshot the graphics card has no memory for is left out instead of ending the game.
 - A key or stick held as the menu closes no longer blocks the controls for longer than a moment.
 - Full screen moved to another monitor takes that monitor's refresh rate.
 - A knock of the Jump Pack that begins and ends between two pictures is felt.
-- New: [help when something doesn't work](docs/troubleshooting.md).
-- The controller test tries every button: the controller no longer works the menu meanwhile. Hold B for a second to end it.
-- **Light**, **Balanced** and **Best** say that they set the frame rate too.
-- The touch controls can be moved with the mouse.
-- Windows: earlier saves are kept in a very long data folder too.
+- The files that let the game start with its shaders ready are written when you open the menu or quit, no longer in the middle of play. Quitting closes the window at once.
+- Dumping textures and F9's capture no longer hold up the picture: their files are made in the background.
+- The settings menu is drawn only a few times a second while nothing in it changes, and it opens without waiting for a slow or sleeping drive.
+- PNG textures of a texture pack load a little faster. On Windows they and saved pictures work in very deep folders too.
+- Sound: a switch that mutes the game and keeps its volume, on the Game page, and "Mute the sound" on the Controls page, to which you can give a key or a button. New there too: both sides mixed into one (mono), the balance between left and right, and a night mode that makes quiet things louder and holds loud ones down.
+- Picture: brightness, contrast, gamma and saturation, and an aid for eyes that see red, green or blue weakly (Display, Colours). Until you move them, the picture is exactly what it was.
+- Display, "In one press": Light, Balanced or Best set the picture's quality and the frame rate for a weak, a usual or a strong graphics card; Least delay turns vsync off, so that a press shows sooner (the picture may tear).
+- "Test the controllers" on the Controls page shows what each connected controller does just now: its buttons, sticks, triggers and battery. Every button can be tried: the controllers leave the menu alone meanwhile, and B or Circle held for a second ends the test.
+- The frame times (F3) say what holds the frame rate back, the graphics card or the processor, when one of them does.
+- Phones and tablets: move each control on the screen to where you want it ("Move them"; on a computer with the mouse).
+- Android: with no controller connected, the device's own motor can play the rumble, and "Feel each press" adds a short tick to each press. Both are off until you turn them on.
+- Phones and tablets: "Ease off..." on the Display page (off until you turn it on) leaves out anti-aliasing and upscaling and keeps to the game's own frame rate while the device is hot or told to save its battery.
 - Android: uninstalling the app offers to keep its data.
-- Android: **Restore saves** waits for a game that is still closing, so that its last save doesn't replace the restored ones.
+- New: [help when something doesn't work](docs/troubleshooting.md).
+
+## [0.16.1] - 2026-12-29
+
+Linux (x86-64) and Android only. It already had most of what the next version lists; the other systems get all of it there.
+
+- Startup logos no longer show lines at higher internal resolutions (#15).
+- Android: the controls on the screen can be used while the intro plays, so it can be skipped by touch (#16).
 
 ## [0.16.0] - 2026-12-27
 
