@@ -220,11 +220,16 @@ std::vector<std::string> refused_pads() {
 
 // The player's own gamecontrollerdb.txt, beside the program or in the data folder.
 void use_controller_db(const std::string& data_folder) {
+#if defined(_WIN32)
+    constexpr const char* kSeparator = "\\";  // (a long data folder is given as \\?\C:\..., where "/" separates nothing)
+#else
+    constexpr const char* kSeparator = "/";
+#endif
     const char* const base = SDL_GetBasePath();
     std::string last;
     for (const std::string& folder : {std::string(base ? base : ""), data_folder}) {
         if (folder.empty()) continue;
-        const std::string path = folder + (folder.back() == '/' || folder.back() == '\\' ? "" : "/") + "gamecontrollerdb.txt";
+        const std::string path = folder + (folder.back() == '/' || folder.back() == '\\' ? "" : kSeparator) + "gamecontrollerdb.txt";
         if (path == last || !SDL_GetPathInfo(path.c_str(), nullptr)) continue;
         last = path;
         // Read here, as the settings are: saved by Notepad as "Unicode" (UTF-16) SDL finds no layout in it, and
