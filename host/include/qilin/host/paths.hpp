@@ -29,7 +29,14 @@ std::filesystem::path user_folder();
 // name in it, a save's copy with its temporary one the longest, could pass that. Others, and elsewhere, as they are.
 // user_folder() is so; plain_folder() gives it back as Explorer takes it.
 std::filesystem::path long_folder(const std::filesystem::path& folder);
-std::filesystem::path plain_folder(const std::filesystem::path& folder);
+inline std::filesystem::path plain_folder(const std::filesystem::path& folder) {
+#if defined(_WIN32)
+    const std::wstring& text = folder.native();
+    if (text.starts_with(L"\\\\?\\UNC\\")) return std::filesystem::path(L"\\\\" + text.substr(8));
+    if (text.starts_with(L"\\\\?\\")) return std::filesystem::path(text.substr(4));
+#endif
+    return folder;
+}
 // Before the first user_folder(): the data folder's name, for a program that
 // carries several games, each with its own folder (the launcher's game
 // names). QILIN_APP if never set; no effect once user_folder() has been asked.

@@ -30,6 +30,7 @@
 #include "qilin/host/audio.hpp"
 #include "qilin/host/capture.hpp"
 #include "qilin/host/file_writer.hpp"
+#include "qilin/host/paths.hpp"
 #include "qilin/host/image.hpp"
 #include "menu_widgets.hpp"
 #include "pad_words.hpp"

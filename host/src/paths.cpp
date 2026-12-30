@@ -191,15 +191,6 @@ std::filesystem::path long_folder(const std::filesystem::path& folder) {
 #endif
 }
 
-std::filesystem::path plain_folder(const std::filesystem::path& folder) {
-#if defined(_WIN32)
-    const std::wstring& text = folder.native();
-    if (text.starts_with(L"\\\\?\\UNC\\")) return std::filesystem::path(L"\\\\" + text.substr(8));
-    if (text.starts_with(L"\\\\?\\")) return std::filesystem::path(text.substr(4));
-#endif
-    return folder;
-}
-
 std::filesystem::path user_folder() {
     static const std::filesystem::path folder = [] {
         std::filesystem::path p;
