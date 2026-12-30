@@ -196,6 +196,9 @@ endif()
 
 find_package(Threads REQUIRED)
 
+# Python, for the tests written in it. (Only shared.cmake looked for it, after the first use: those tests were never there.)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+
 # ---- The shared layers' builds: the same files in every Dreamcast port ----
 # host/host.cmake: the file store, and (QILIN_HOST) SDL3, Vulkan, volk, Dear ImGui, FSR 1 and
 # SMAA, and the host layer per game; dreamcast/dreamcast.cmake: the Dreamcast layer's sources,

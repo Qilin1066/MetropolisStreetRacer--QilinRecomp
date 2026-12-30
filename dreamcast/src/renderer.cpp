@@ -1272,7 +1272,8 @@ struct Renderer::Impl {
         if (!save_wanted) save_wanted = save_refused = true;  // (else: new pipelines meanwhile)
     }
 
-    bool write_pipeline_cache() {
+    // (Without memory for its tens of megabytes it is a save that failed: thrown out of `saver`, it ended the game.)
+    bool write_pipeline_cache() try {
         size_t size = 0;
         if (vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, nullptr) != VK_SUCCESS || size == 0) return false;
         std::string data;
@@ -1288,6 +1289,8 @@ struct Renderer::Impl {
         if (!qilin::host::atomic_write(cache_file, {data.data(), sizeof h + size})) return false;
         kept_bytes = cache_bytes();
         return true;
+    } catch (const std::bad_alloc&) {
+        return false;
     }
 
     VkSampler sampler(uint32_t bits) {
