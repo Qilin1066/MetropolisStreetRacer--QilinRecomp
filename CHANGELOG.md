@@ -33,6 +33,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Full screen moved to another monitor takes that monitor's refresh rate.
 - A knock of the Jump Pack that begins and ends between two pictures is felt.
 - New: [help when something doesn't work](docs/troubleshooting.md).
+- The controller test tries every button: the controller no longer works the menu meanwhile. Hold B for a second to end it.
+- **Light**, **Balanced** and **Best** say that they set the frame rate too.
+- The touch controls can be moved with the mouse.
+- Windows: earlier saves are kept in a very long data folder too.
+- Android: uninstalling the app offers to keep its data.
+- Android: **Restore saves** waits for a game that is still closing, so that its last save doesn't replace the restored ones.
 
 ## [0.16.0] - 2026-12-27
 

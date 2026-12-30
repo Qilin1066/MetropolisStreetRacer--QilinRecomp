@@ -159,7 +159,9 @@ private:
     void note_activity(const SDL_Event& e);  // for resting()
     void test_controllers();
     void picture_colours();
-    bool move_touch(const SDL_Event& e, float x, float y);  // while the controls are being moved
+    enum class Drag { down, move, up };
+    static constexpr uint64_t kMouseFinger = ~uint64_t(0);
+    bool move_touch(Drag drag, uint64_t id, float x, float y);  // while the controls are being moved
     bool key_bound(const char* name) const;
     void screenshot();             // F12
     std::string report_details() const;
@@ -212,6 +214,9 @@ private:
         float x = 0, y = 0;  // where it came down
         TouchOffset from;
     } moving_;
+    bool testing_ = false;   // the controller test had the controllers in the last frame
+    bool end_test_ = false;  // it closes when next drawn
+    uint64_t test_held_since_ = 0;  // its B, held to end it
     // resting(): when something last happened, when it was last drawn, the sticks held away from their middle, and
     // whether something on the page moves by itself (the controllers' test).
     uint64_t active_until_ = 0, drawn_at_ = 0;

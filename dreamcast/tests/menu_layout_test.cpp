@@ -146,7 +146,7 @@ struct MenuLayoutTest {
         page("the hint", {}, true);
         menu.notify("The settings couldn't be saved to C:/Users/Player/Saved Games/Game/settings.ini: the changes last only until the game closes", 60000);
         page("a notice", {}, true);
-        menu.notify("Drag each control to where you want it. Touch between them when you are done.", 60000);
+        menu.notify("Drag each control to where you want it. Touch or click between them when you are done.", 60000);
         page("the controls being moved", {}, true);
         page("Controls", {});
         for (const auto& [index, name] : {std::pair{0, "Controls"}, std::pair{1, "Display"}, std::pair{2, "Game"}, std::pair{3, "Graphics"}}) page(name, tab(index));
@@ -162,6 +162,12 @@ struct MenuLayoutTest {
         ::ImGui::ClosePopupToLevel(0, false);
         page("Controls", tab(0));
         page("Controls, the test", press_on(0, nullptr, "Test the controllers"));
+        if (!menu.testing_) std::printf("FAIL the test doesn't keep the controllers\n"), ++failures;
+        menu.close();
+        if (menu.testing_) std::printf("FAIL the menu closed, and the test still has the controllers\n"), ++failures;
+        menu.open_ = menu.history_loaded_ = true;
+        page("Controls, after the test", {});
+        if (menu.testing_) std::printf("FAIL the test is open again by itself\n"), ++failures;
         page("Controls, back to the defaults", press_on(0, "Back to the default controls", "Back to the default controls"));
         if (::ImGui::GetCurrentContext()->OpenPopupStack.Size != 1) std::printf("FAIL the controls' question didn't open\n"), ++failures;
     }

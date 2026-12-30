@@ -390,10 +390,13 @@ bool Menu::handle(const void* event) {
         // (SDL gives a finger as the mouse too: it would press everything twice.)
         case SDL_EVENT_MOUSE_MOTION:
             if (e.motion.which == SDL_TOUCH_MOUSEID) return true;
+            if (open_ && moving_.on) return move_touch(Drag::move, kMouseFinger, e.motion.x, e.motion.y);
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e.button.which == SDL_TOUCH_MOUSEID) return true;
+            if (open_ && moving_.on && e.button.button == SDL_BUTTON_LEFT && display_.focused())
+                return move_touch(e.button.down ? Drag::down : Drag::up, kMouseFinger, e.button.x, e.button.y);
             break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN: touch_last_ = false; break;
@@ -421,7 +424,7 @@ bool Menu::handle(const void* event) {
         (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
         pad_shortcut = menu_shortcut_.button(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_START,
                                              e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, open_,
-                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_,
+                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_ && !testing_,
                                              SDL_GetTicks());
     }
     if (capture_ >= 0 && lost_focus) {
@@ -564,7 +567,7 @@ bool Menu::finger(const SDL_Event& e) {
     const bool down = e.type == SDL_EVENT_FINGER_DOWN;
     if (down) touch_last_ = true;
     if (open_) {
-        if (moving_.on) return move_touch(e, x, y);
+        if (moving_.on) return move_touch(down ? Drag::down : e.type == SDL_EVENT_FINGER_MOTION ? Drag::move : Drag::up, id, x, y);
         if (peek_) {  // a touch comes back from looking at the picture, and presses nothing in the menu
             if (down) peek_ = false;
             return true;
@@ -593,10 +596,9 @@ bool Menu::finger(const SDL_Event& e) {
     return true;
 }
 
-// A finger on a control drags it; one that comes down beside them all is done, and the menu comes back.
-bool Menu::move_touch(const SDL_Event& e, float x, float y) {
-    const uint64_t id = e.tfinger.fingerID;
-    if (e.type == SDL_EVENT_FINGER_DOWN) {
+// A finger (or the mouse, where there is no touch screen) on a control drags it; one that comes down beside them all is done, and the menu comes back.
+bool Menu::move_touch(Drag drag, uint64_t id, float x, float y) {
+    if (drag == Drag::down) {
         if (moving_.part != TouchPart::Count) return true;  // (one at a time)
         place_touch();
         const TouchPart part = touch_part_at(touch_.layout(), x, y);
@@ -605,7 +607,7 @@ bool Menu::move_touch(const SDL_Event& e, float x, float y) {
         return true;
     }
     if (moving_.part == TouchPart::Count || id != moving_.finger) return true;
-    if (e.type == SDL_EVENT_FINGER_MOTION) {
+    if (drag == Drag::move) {
         auto* const window = static_cast<SDL_Window*>(display_.sdl_window());
         int width = 0, height = 0;
         SDL_Rect safe{};
@@ -784,6 +786,7 @@ void Menu::close() {
     }
     if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = opening_ = peek_ = live_ = false;
+    end_test_ |= testing_, testing_ = false;  // (however the menu closes: left on, no controller could work it again)
     moving_ = {};
     preview_input_.clear();
     menu_touch_.cancel();
@@ -905,19 +908,20 @@ void Menu::tick() {
     if (open_) {
         drawn_at_ = SDL_GetTicks();
         live_ = false;  // (the pages say so again)
+        const bool testing = std::exchange(testing_, false);
         touch_drawn_ = {};
         dreamcast::text::name_buttons();
         ImGui_ImplVulkan_NewFrame();
         follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, sized_, s_.menu_size, finger_sized_, finger_menu_);
         ImGui_ImplSDL3_NewFrame();
         menu_finger_input();
-        if (!display_.focused() || peek_ || preview_input_.waiting())
+        if (!display_.focused() || peek_ || preview_input_.waiting() || testing)
             ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
         ImGui::NewFrame();
         menu_finger_scroll();
         if (moving_.on) place_touch(), draw_touch(ImGui::GetBackgroundDrawList(), touch_.layout(), true);
         else if (touch) draw_touch(ImGui::GetBackgroundDrawList(), touch_.layout(), touch_.show() == TouchControls::Show::All);
-        if (moving_.on) say_at_foot("Drag each control to where you want it. Touch between them when you are done.");
+        if (moving_.on) say_at_foot("Drag each control to where you want it. Touch or click between them when you are done.");
         if (!peek_) draw_menu();
         ImGui::Render();
         drawn_ = true;
@@ -1050,7 +1054,7 @@ std::string Menu::report_details() const {
 void Menu::open_data_folder() {
     // (Saves, screenshots, captures and texture packs are all in it.)
     std::string url = "file://";
-    const std::u8string generic = folder_.generic_u8string();
+    const std::u8string generic = host::plain_folder(folder_).generic_u8string();
     const std::string path(generic.begin(), generic.end());
     if (!path.starts_with('/')) url += '/';
     for (const char ch : path) {
@@ -1265,9 +1269,17 @@ void Menu::draw_menu() {
 
 // What each controller does just now: its buttons, its sticks and triggers as the game gets them, its battery.
 void Menu::test_controllers() {
+    if (std::exchange(end_test_, false)) ImGui::SetNextItemOpen(false);
     if (!ImGui::TreeNode("Test the controllers")) return;
     live_ = true;
     const std::vector<host::Display::Controller> all = display_.controllers();
+    // Every button is there to be tried, so none of them works the menu meanwhile: B held for a second ends it.
+    testing_ = !all.empty();
+    if (testing_) ImGui::TextWrapped("The controller doesn't work this menu during the test. Hold B or Circle for a second to end it.");
+    const bool held = std::any_of(all.begin(), all.end(), [](const auto& c) { return (c.buttons & host::kPadB) != 0; });
+    if (!held) test_held_since_ = 0;
+    else if (const uint64_t now = SDL_GetTicks(); !test_held_since_) test_held_since_ = now;
+    else if (now - test_held_since_ >= 1000) end_test_ = true, testing_ = false, test_held_since_ = 0;
     if (all.empty()) ImGui::TextDisabled("No controller is connected.");
     for (size_t i = 0; i < all.size(); ++i) {
         const host::Display::Controller& c = all[i];
@@ -1469,7 +1481,7 @@ void Menu::display_page() {
         }
 #endif
     }
-    ImGui::TextDisabled("Light for a weak graphics card, Best for a strong one. Least delay turns vsync off: the picture may tear.");
+    ImGui::TextDisabled("These set the resolution, smoothing, filtering and frame rate: Light the game's own frame rate, Balanced and Best the screen's. Light for a weak graphics card, Best for a strong one. Least delay turns vsync off: the picture may tear.");
 
     ImGui::SeparatorText("Picture");
     if (aspect_) {

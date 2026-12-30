@@ -154,7 +154,7 @@ public final class LauncherActivity extends Activity {
         waiting = null;
         if (worker != null) return;
         play.setEnabled(false);
-        if (looks > 0 && gameRunning()) {
+        if (looks > 0 && gameRunning(this)) {
             status.setText(Say.it(this, "The last game is still ending…"));
             waiting = () -> startGame(looks - 1);
             play.postDelayed(waiting, 100);
@@ -163,9 +163,9 @@ public final class LauncherActivity extends Activity {
         startActivity(new Intent(this, GameActivity.class));
     }
     // The game's own process, there until it has ended.
-    private boolean gameRunning() {
+    private static boolean gameRunning(Context c) {
         java.util.List<android.app.ActivityManager.RunningAppProcessInfo> all =
-            getSystemService(android.app.ActivityManager.class).getRunningAppProcesses();
+            c.getSystemService(android.app.ActivityManager.class).getRunningAppProcesses();
         return all != null && all.stream().anyMatch(p -> p.processName.endsWith(":game"));
     }
     // Back from the game (or from elsewhere): Play again, and what's there now.
@@ -432,6 +432,9 @@ public final class LauncherActivity extends Activity {
                         SaveArchive.write(saveFolder(app), out);
                     }
                 } else if (request == RESTORE) {
+                    // (A game still ending writes its saves last: they would replace the restored ones.)
+                    for (int looks = 80; looks > 0 && gameRunning(app); --looks) Thread.sleep(100);
+                    if (gameRunning(app)) throw new java.io.IOException("The last game is still closing. Try again in a moment.");
                     try (OutputStream out = new FileOutputStream(replacedSaves(app))) { SaveArchive.write(saveFolder(app), out); }
                     try (InputStream in = resolver.openInputStream(uri)) {
                         if (in == null) throw new java.io.IOException("Cannot read the saves' file.");
