@@ -30,7 +30,6 @@ enum Button : uint16_t {
 // How hard the Jump Pack in a port's controller vibrates, 0 to 1.
 float vibration(unsigned port, uint32_t controller_instance);
 // Port A's while no controller is connected there (0 with one): for a phone, whose own motor then plays it.
-// Asked before vibration(0, 0), which drops that command.
 float vibration_without_controller();
 
 // MDST written with 1.

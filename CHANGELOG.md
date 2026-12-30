@@ -12,6 +12,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 ## [Unreleased]
 
 - Upscaled startup logos no longer show lines where bilinear filtering picked up pixels from the opposite side of a texture tile (#15).
+- Phones and tablets: the controls on the screen, and the settings menu, can be used while the intro plays, so it can be skipped by touch.
 - Load PNG images with short repeating patterns faster.
 - PNG textures and captures work in long Windows paths.
 - An interrupted save restoration can finish after its staged file has been moved.

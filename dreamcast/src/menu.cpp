@@ -305,7 +305,7 @@ void Menu::take_written_files() {
         banner.swap(written_->capture_banner);
         if (written_->saves_asked == saves_asked_) {
             if (written_->restore_pending) restore_pending_ = *std::exchange(written_->restore_pending, std::nullopt);
-            if (written_->save_history) save_history_ = *std::exchange(written_->save_history, std::nullopt);
+            if (written_->save_history) save_history_ = *std::exchange(written_->save_history, std::nullopt), history_waiting_ = false;
         }
     }
     if (banner) {
@@ -315,6 +315,7 @@ void Menu::take_written_files() {
 }
 
 void Menu::ask_saves(bool history) {
+    history_waiting_ = history;
     qilin::host::file_writer().post([folder = folder_, history, question = ++saves_asked_, mailbox = written_] {
         const bool pending = save_restore_pending(folder);
         std::optional<std::vector<SaveBackup>> found;
@@ -1658,7 +1659,7 @@ void Menu::game_page() {
     if (ImGui::TreeNode("Previous saves")) {
         // (The button drawn every frame, the first included: it isn't cut short by the first load.)
         if (ImGui::Button("Refresh previous saves") || !history_loaded_) ask_saves(true), history_loaded_ = true;
-        if (save_history_.empty()) ImGui::TextDisabled("No previous saves yet.");
+        if (save_history_.empty() && !history_waiting_) ImGui::TextDisabled("No previous saves yet.");
         for (size_t i = 0; i < save_history_.size(); ++i) {
             ImGui::PushID(int(i));
             ImGui::AlignTextToFramePadding();
@@ -1669,7 +1670,7 @@ void Menu::game_page() {
                 qilin::host::file_writer().wait();  // (an earlier save can't land after this one)
                 if (!save_settings(folder_, s_)) restore_note_ = "The settings could not be saved. The restore was not scheduled.";
                 else if (request_save_restore(folder_, save_history_[i].file, restore_note_)) {
-                    restore_pending_ = true, ++saves_asked_;  // (an answer on its way is about before)
+                    restore_pending_ = true, ++saves_asked_, history_loaded_ = false;  // (an answer on its way is about before)
                     restart_program(restore_note_);
                 }
             }
@@ -1680,7 +1681,7 @@ void Menu::game_page() {
     if (restore_pending_) {
         ImGui::TextUnformatted("A save restore is queued for the next start.");
         if (ImGui::Button("Cancel queued restore") && cancel_save_restore(folder_, restore_note_))
-            restore_pending_ = false, ++saves_asked_;
+            restore_pending_ = false, ++saves_asked_, history_loaded_ = false;
     }
     if (!restore_note_.empty()) ImGui::TextWrapped("%s", restore_note_.c_str());
 

@@ -227,6 +227,7 @@ private:
     // Asked of the disk on the file writer's thread: a drive asleep or a slow network folder doesn't hold the menu.
     void ask_saves(bool history);
     unsigned saves_asked_ = 0;  // only the newest answer counts
+    bool history_waiting_ = false;  // asked for, not answered yet: an empty list doesn't say there are none
     std::vector<std::string> refused_pads_;  // controllers this account may not read (Linux)
     uint64_t refused_asked_ = 0;
     std::string about_note_;     // said under the About page's buttons

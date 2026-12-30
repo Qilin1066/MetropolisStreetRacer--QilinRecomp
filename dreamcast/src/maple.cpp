@@ -609,6 +609,8 @@ float vibration(unsigned port, uint32_t controller_instance) {
     if (port >= g_packs.size()) return 0.0f;
     const std::lock_guard lock(g_pack_mutex);
     Pack& pack = g_packs[port];
+    // None sent to a controller, and none there: it may be playing on the phone's own motor, and runs out by itself.
+    if (!controller_instance && !pack.controller_instance) return 0.0f;
     // Disconnects, reconnects and port reassignment cancel the old command.
     if (!controller_instance || pack.controller_instance != controller_instance) {
         pack = {};

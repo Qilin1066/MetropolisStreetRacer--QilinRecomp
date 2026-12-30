@@ -348,8 +348,11 @@ int main() {
                      "a knock begun and ended between two pictures is felt once, at its strongest");
     controller_instance = 0;
     send(0x02, 14, start_rumble);
+    // (Each picture asks for both, as video.cpp does: the phone's motor ran for one picture only.)
     passed &= expect(dreamcast::maple::vibration_without_controller() == 1.0f && vibration(0, 0) == 0.0f &&
-                     dreamcast::maple::vibration_without_controller() == 0.0f, "with no controller the phone can play the rumble");
+                     dreamcast::maple::vibration_without_controller() == 1.0f, "with no controller the phone plays the rumble until it ends");
+    send(0x02, 14, stop_rumble);
+    passed &= expect(dreamcast::maple::vibration_without_controller() == 0.0f, "and stops with it");
     send(0x02, 14, start_rumble);
     controller_instance = 789;
     passed &= expect(vibration(0, 5) == 0.0f, "nor does another controller");
