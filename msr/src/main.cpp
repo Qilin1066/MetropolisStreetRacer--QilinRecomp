@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -125,7 +126,17 @@ struct Disc {
     std::unique_ptr<shinobi::Drive> drive;
     std::string program_name = "MSR.BIN";
     std::vector<uint8_t> program, ip_bin, movie;  // movie: MOVIES/MSR.SFD, the launcher's intro
+    std::optional<qilin::GdFile> program_file;  // the program on the image; none from a folder
 };
+
+// Whether the drive still reads the disc the game was started from: another one can be in its place once the player has
+// connected it again. (A folder isn't looked at again.)
+bool same_disc(const Disc& d) {
+    const qilin::GdRom* const image = d.drive->image();
+    if (!image || !d.program_file) return true;
+    const auto bytes = image->read_file(*d.program_file);
+    return bytes && qilin::sha256_hex(*bytes) == rt::g_lifted_sha256;
+}
 
 // A file in an extracted disc folder, its path's parts matched without regard to case (the
 // disc's names are upper case; a copy's may not be).
@@ -210,6 +221,7 @@ Disc read_disc(const std::filesystem::path& path, bool load_intro) {
     const auto* program = qilin::game_program(*files, "MSR.BIN", bootstrap ? std::string_view(bootstrap->boot_file) : std::string_view{});
     if (!program || program->size == 0) rt::fatal("%s: no game program on this disc", shown.c_str());
     d.program_name = program->path;
+    d.program_file = *program;
     if (program->size > kRamEnd - kProgram) rt::fatal("%s: %s is larger than RAM", shown.c_str(), program->path.c_str());
     auto bytes = disc->read_file(*program);
     if (!bytes) rt::fatal("%s: %s: %s", shown.c_str(), program->path.c_str(), bytes.error().c_str());
@@ -372,6 +384,14 @@ int run(int argc, char** argv) {
     dreamcast::video::start();
     msr::play_intro(std::move(disc.movie));  // the launcher's cold start, before the game's sound starts
     dreamcast::sound::start();
+    // A disc read that hangs or fails doesn't end the game: it stands still, tries again and asks. (These reads are the
+    // window's thread's own: nothing else runs the guest.)
+    shinobi::set_disc_help({[](const std::function<bool()>& read) {
+                                return dreamcast::video::read_disc(read, [](const std::function<void()>& on_window) { on_window(); });
+                            },
+                            [](const std::function<bool()>& read) {
+                                return dreamcast::video::help_disc([&] { return read() && same_disc(disc); });
+                            }});
     shinobi::install_bios(*disc.drive);
     msr::use_game_places(places);
     // The argument block the game is started again with (the launcher's hand-back); 0: none known.

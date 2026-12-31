@@ -338,6 +338,7 @@ else()
     # The guest clock the real-time clock counts from (dreamcast::guest_ns), which dreamcast_hw
     # brings with the host layer.
     target_sources(shinobi_hw PRIVATE dreamcast/src/clock.cpp)
+    target_sources(shinobi_hw PRIVATE shinobi/tests/no_saves.cpp)  # flash memory and the saves, which are the host layer's
 endif()
 
 # ---- The game's own port (msr/src): the launcher's replacement, the ADX decoder, the

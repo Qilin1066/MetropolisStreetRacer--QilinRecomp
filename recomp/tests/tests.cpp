@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <print>
@@ -3242,7 +3243,8 @@ void test_ldtlb_hook() {
 // The boot ROM's GD-ROM calls (shinobi/src/bios.cpp) on the synthetic disc: a stream through
 // calls 1, 6 and 7 with one DMA end a piece; a zero-byte piece and one past the end failing; a
 // stream ended by a new one still answered; a DMA read; the high-density area's table of
-// contents; and restart_bios forgetting every request.
+// contents; an older request still answered; restart_bios forgetting every request; and a read
+// that fails, for a request and for a stream, done once the port's help made it possible.
 void test_gdrom_calls() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / (std::string("qilin_") + rt::app_name() + "_gdrom_calls");
@@ -3285,6 +3287,44 @@ void test_gdrom_calls() {
         return false;
     };
     constexpr uint32_t kFailed = 0xFFFFFFFFu;
+    // The track's file gone while the game reads it (a drive unplugged): the port's help brings it
+    // back and the read is done after all. (First, with no file open yet: Windows renames none that is.)
+    {
+        const fs::path track = dir / "disc (Track 3).bin", away = dir / "away.bin";
+        unsigned firsts = 0, helped = 0;
+        shinobi::set_disc_help({[&](const std::function<bool()>& one) { return ++firsts, one(); },
+                                [&](const std::function<bool()>& one) {
+                                    ++helped;
+                                    CHECK(!one());  // still away
+                                    std::error_code ec;
+                                    fs::rename(away, track, ec);
+                                    CHECK(!ec);
+                                    return one();
+                                }});
+        std::error_code ec;
+        fs::rename(track, away, ec);
+        CHECK(!ec);
+        std::memset(rt::g_mem + kBuffer, 0, 4096);
+        rt::st32(kParams, 45001 + 150), rt::st32(kParams + 4, 2), rt::st32(kParams + 8, kBuffer), rt::st32(kParams + 12, 0);
+        const uint32_t helped_read = call(0, 16, kParams);
+        CHECK(firsts == 1 && helped == 1 && std::memcmp(rt::g_mem + kBuffer, s.at(45001), 4096) == 0);
+        CHECK(call(1, helped_read, kStatus) == 2 && rt::ld32(kStatus + 8) == 4096);
+        // A stream's piece. (A sector of track 5 first: the drive closes track 3's file.)
+        rt::st32(kParams, 45050 + 150), rt::st32(kParams + 4, 1);
+        call(0, 16, kParams);
+        CHECK(firsts == 2 && helped == 1);
+        fs::rename(track, away, ec);
+        CHECK(!ec);
+        rt::st32(kParams, 45002 + 150), rt::st32(kParams + 4, 1);
+        const uint32_t stream = call(0, 28, kParams);
+        rt::st32(kParams, kBuffer), rt::st32(kParams + 4, 2048);
+        CHECK(call(6, stream, kParams) == 0 && firsts == 3 && helped == 2);
+        CHECK(std::memcmp(rt::g_mem + kBuffer, s.at(45002), 2048) == 0);
+        CHECK(call(1, stream, kStatus) == 2 && rt::ld32(kStatus + 8) == 2048);
+        shinobi::set_disc_help({});
+        shinobi::restart_bios();
+        events = 0;
+    }
     // A stream of three sectors from 45000 (frame address + 150).
     rt::st32(kParams, 45000 + 150), rt::st32(kParams + 4, 3);
     const uint32_t id = call(0, 28, kParams);
@@ -3335,9 +3375,12 @@ void test_gdrom_calls() {
     CHECK(first && last && rt::ld32(kBuffer + 4 * 99) == (0x41000000u | first->number << 16));
     CHECK(last && rt::ld32(kBuffer + 4 * 100) == (0x41000000u | last->number << 16));
     CHECK(last && rt::ld32(kBuffer + 4 * 101) == (0x41000000u | (last->end() + 150)));
+    // The read is still known after a later request; one never sent isn't.
+    CHECK(call(1, read, kStatus) == 2 && rt::ld32(kStatus + 8) == 4096);
+    CHECK(call(1, read + 1000, kStatus) == 0 && rt::ld32(kStatus + 8) == 0);
     // A program start: no request, stream or DMA end carries over.
     shinobi::restart_bios();
-    CHECK(stops(7, next, kStatus) && stops(1, read, kStatus));
+    CHECK(stops(7, next, kStatus) && call(1, read, kStatus) == 0 && rt::ld32(kStatus + 8) == 0);
     shinobi::set_bus_event(nullptr);
     rt::unmap_all();
     rt::g_mem = saved;

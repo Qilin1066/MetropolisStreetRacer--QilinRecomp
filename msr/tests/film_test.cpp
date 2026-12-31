@@ -51,6 +51,7 @@ void Display::leave_pads() {}
 void Display::set_stick_deadzone(unsigned) {}
 bool Display::focused() const { return true; }
 bool Display::in_background() const { return false; }
+bool Display::take_low_memory() { return false; }
 void Display::wait_for_gameplay_release() {}
 bool Display::gameplay_input_blocked() const { return false; }
 void Display::set_background_step(std::function<void()>) {}
@@ -88,6 +89,7 @@ void Menu::tick() {
 }
 void Menu::notify(const std::string&, uint64_t) {}
 void Menu::open_for(const std::string&) {}
+void Menu::ask_about_disc() {}
 void Menu::close() {}
 void Menu::frame_shown() {}
 void Menu::finish_pending_capture() {}

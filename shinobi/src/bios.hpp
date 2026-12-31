@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 #include "guest.hpp"
 
@@ -19,6 +20,14 @@ class Drive;
 // Writes the vectors into guest RAM and registers their native code. The
 // GDROM calls read `drive` (which must outlive the run).
 void install_bios(Drive& drive);
+// What the port does about a read of the disc that hangs or fails (video.hpp's read_disc and
+// help_disc, which this layer, built without the host layer too, doesn't know): `first` does one
+// read and says whether it worked; `again` tries one that failed until it works, asking the
+// player. Without them a read is just done, and a failed one ends the game.
+struct DiscHelp {
+    std::function<bool(const std::function<bool()>& read)> first, again;
+};
+void set_disc_help(DiscHelp help);
 // The console the game finds in SYSINFO's record (0x8C000068, 24 bytes), whose
 // bytes 8 to 12 are ASCII digits: 8 and 9 '0'; 10 the country ('0' Japan, '1'
 // the Americas, '2' Europe); 11 the language ('0' Japanese, '1' English, '2'

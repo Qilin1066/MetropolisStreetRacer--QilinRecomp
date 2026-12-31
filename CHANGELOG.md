@@ -15,7 +15,17 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Experimental builds (a disc from another region or version): the switch between the game's library tasks is now recognised by its shape. Without it, such a build stops the first time those tasks take turns.
 - Settings: a file cut short by a power cut is taken from the last good copy, as an empty one already was.
 - The title screen, too, shows no lines at higher internal resolutions: 0.16.1 left one down its right side, below the middle (#15). Nor do windows narrower than 4:3.
-- Android: the game no longer stands still for as long as another window, such as a handheld's floating panel or the other half of a split screen, holds the focus: a touch makes it go on.
+- Android: the game no longer stands still for as long as another window, such as a handheld's floating panel or the other half of a split screen, holds the focus: a touch makes it go on, and the pause says why it is there.
+- Android: the pause for another window no longer begins before the game's first picture.
+- Android: the system's bars no longer lie over the game.
+- Android: back from another app, however short the time away, the window's surface is made anew, where some makers' drivers refused the old one until the game ended.
+- The game's last picture stays on the screen while it is paused for another window, and while its own window is being resized. It was black, or the intro's last picture.
+- A pause for another window no longer wipes another message away, such as the one that a save couldn't be written.
+- Phones and tablets: textures no longer in use are given back as the app leaves the front, or when the system is short of memory.
+- A disc image that can't be read for a moment (a USB or network drive asleep, unplugged or out of reach) no longer ends the game: it is read again, and if that doesn't help the game pauses and asks you to connect the drive, with "Try again" and "Quit". While a read goes unanswered the game stands still and says so, and its window can still be moved and closed.
+- When the graphics driver stops, the log holds the driver's own reason, where it gives one.
+- Texture packs: a texture keeps one name every time. Bytes the picture doesn't use (padding, unused colours, the colours' place in memory) no longer change it, in any texture format. Packs made before still work.
+- A mistake in a picture's drawing list, or a texture that gives two different sides where the console takes one, no longer ends the game.
 - Linux: the game is compiled for one C library version (2.35) instead of your system's own. It keeps starting after Bazzite, Silverblue or SteamOS go back to an earlier image, and inside a Flatpak's or Steam's container.
 - Windows: earlier saves are kept in a very long data folder too.
 - Android: **Restore saves** waits for a game that is still closing, so that its last save doesn't replace the restored ones.

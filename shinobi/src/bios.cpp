@@ -5,11 +5,16 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "drive.hpp"
+#include "gdrom.hpp"
 #include "transfer.hpp"
 #include "romfont.hpp"
 #include "flash.hpp"
+#include "gd_requests.hpp"
 #include "save_history.hpp"
 #include "guest.hpp"
 #include "bus.hpp"
@@ -157,6 +162,7 @@ void flash(rt::Context& c) {
 // gdrom_bios.cpp), kept in step: the drive does each command as it is sent,
 // so a request is complete when first asked about.
 Drive* g_drive = nullptr;
+DiscHelp g_disc_help;
 void (*g_raise_bus_event)(rt::Context&, uint32_t) = nullptr;
 
 enum Command : uint32_t {
@@ -174,10 +180,8 @@ enum Command : uint32_t {
     kVersion = 40,  // the drive's version string, to the address in the first parameter
 };
 
-struct Request {
-    uint32_t id = 0, bytes = 0;
-};
-Request g_last;
+using Request = dreamcast::GdRequest;
+dreamcast::GdRequests g_requests;
 
 // A streaming read (command 28, CD_CMD_DMAREAD_STREAM): sent with {frame
 // address, sectors} (the driver's 0x8C12E44A, called by the file system's
@@ -267,6 +271,45 @@ void to_guest(rt::Context& c, uint32_t to, const uint8_t* data, uint32_t n) {
     }
 }
 
+// Whether the disc has these sectors, in data tracks (an image's as they are stored: its drive's tracks count the
+// postgap, which no dump holds).
+bool on_disc(uint32_t sector, uint32_t count) {
+    struct Run {
+        uint32_t from, to;
+    };
+    std::vector<Run> runs;
+    if (const qilin::GdRom* const image = g_drive->image()) {
+        for (const qilin::GdTrack& t : image->tracks)
+            if (t.data) runs.push_back({t.start, t.end()});
+    } else {
+        for (const DriveTrack& t : g_drive->tracks())
+            if (t.data) runs.push_back({t.start, t.end()});
+    }
+    for (const uint64_t end = uint64_t{sector} + count; sector < end;) {
+        const auto run = std::ranges::find_if(runs, [&](const Run& r) { return sector >= r.from && sector < r.to; });
+        if (run == runs.end()) return false;
+        sector = run->to;
+    }
+    return true;
+}
+
+// A read the game waits for. One that hangs is waited for with the game paused; one that fails is tried again, then the
+// player is asked to connect the drive (DiscHelp). One past the disc's end never can work: the game asked for what the
+// dump doesn't hold.
+void read_now(uint32_t sector, uint32_t count, uint8_t* out) {
+    const std::function<bool()> read = [&] { return g_drive->read_many(sector, count, out); };
+    if (g_disc_help.first ? g_disc_help.first(read) : read()) return;
+    const std::string why = g_drive->error();
+    if (!on_disc(sector, count))
+        rt::fatal("the disc doesn't hold what the game asks for (%s): is it complete? Dump the disc again, or choose another image.",
+                  why.c_str());
+    rt::log("%s: GDROM: a read failed (%s): tried again", rt::app_name(), why.c_str());
+    if (!g_disc_help.again || !g_disc_help.again(read))
+        rt::fatal("the disc can't be read (%s). Check that its files are all still there and readable (a .cue's or .gdi's "
+                  "track files beside it), then start the game again.", why.c_str());
+    rt::log("%s: GDROM: the disc can be read again", rt::app_name());
+}
+
 uint32_t read_sectors(rt::Context& c, uint32_t frame, uint32_t count, uint32_t to) {
     const auto bytes = transfer::read_bytes(frame, count);
     if (!bytes || !transfer::address_range(to, *bytes))
@@ -275,8 +318,7 @@ uint32_t read_sectors(rt::Context& c, uint32_t frame, uint32_t count, uint32_t t
     std::array<uint8_t, kReadBatch * kSectorBytes> data;
     for (uint32_t k = 0; k < count;) {
         const uint32_t sectors = std::min(kReadBatch, count - k);
-        if (!g_drive->read_many(frame - kFrameOffset + k, sectors, data.data()))
-            rt::fatal("GD-ROM: %s", g_drive->error().c_str());
+        read_now(frame - kFrameOffset + k, sectors, data.data());
         to_guest(c, to + k * kSectorBytes, data.data(), sectors * kSectorBytes);
         k += sectors;
     }
@@ -346,12 +388,13 @@ void gd_send_command(rt::Context& c) {
     default: gd_stop(c, "a command the port doesn't know", command);
     }
     if (g_next_id == 0) g_next_id = 1;
-    g_last = r;
+    g_requests.add(r);
     c.r[0] = r.id;
 }
 
 // Call 1: the state of request r4, four words at r5 (error, its detail, bytes transferred, a
-// fourth copied with the bytes). Returns 2: complete.
+// fourth copied with the bytes). Returns 2: complete; 0: no such request (one never sent, or too
+// long ago). (Only the last one was known: asking after the one before it stopped the game.)
 void gd_check_command(rt::Context& c) {
     deliver_pending(c);
     const uint32_t id = c.r[4], status = c.r[5];
@@ -372,9 +415,14 @@ void gd_check_command(rt::Context& c) {
         c.r[0] = 0;
         return;
     }
-    if (id != g_last.id) gd_stop(c, "the state of a request never sent", id);
-    rt::st32(status, 0), rt::st32(status + 4, 0), rt::st32(status + 8, g_last.bytes), rt::st32(status + 12, 0);
-    c.r[0] = 2;
+    const Request* const request = g_requests.find(id);
+    if (!request) {
+        static bool said = false;
+        if (!said) rt::log("%s: GDROM: the game asks after request %u, which isn't known (any more)", rt::app_name(), id);
+        said = true;
+    }
+    rt::st32(status, 0), rt::st32(status + 4, 0), rt::st32(status + 8, request ? request->bytes : 0), rt::st32(status + 12, 0);
+    c.r[0] = request ? 2 : 0;
 }
 
 // Call 6: the next `bytes` of stream r4 to the buffer, {buffer, bytes} at r5, by DMA (ending
@@ -404,8 +452,8 @@ void gd_dma_transfer(rt::Context& c) {
         if (g_stream.offset == g_stream.buffered) {
             const uint32_t sectors = std::min(kReadBatch, (bytes - 1) / kSectorBytes + 1);
             uint8_t* const out = g_stream.buffer.data();
-            if (!g_drive->read_prefetched(g_stream.sector, sectors, out) && !g_drive->read_many(g_stream.sector, sectors, out))
-                rt::fatal("GD-ROM: %s", g_drive->error().c_str());
+            // (read_prefetched never waits for the read-ahead: a batch not there yet, or whose read hangs, is read here.)
+            if (!g_drive->read_prefetched(g_stream.sector, sectors, out)) read_now(g_stream.sector, sectors, out);
             g_stream.sector += sectors;
             g_stream.buffered = sectors * kSectorBytes;
             g_stream.offset = 0;
@@ -559,9 +607,11 @@ void set_vector(uint32_t vector, uint32_t target) { std::memcpy(rt::g_mem + vect
 
 void set_bus_event(void (*raise)(rt::Context& c, uint32_t event)) { g_raise_bus_event = raise; }
 
+void set_disc_help(DiscHelp help) { g_disc_help = std::move(help); }
+
 void restart_bios() {
     g_dma_end_unreported = false;
-    g_last = Request{};
+    g_requests = {};
     cancel_stream();
     g_ended_stream = 0;
     g_dma_end_pending = false;
