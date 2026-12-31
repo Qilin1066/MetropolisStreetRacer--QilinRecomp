@@ -89,6 +89,10 @@ ldflags=$(flag ldflags)
 libs=$(flag libs)
 [ -n "$cxxflags" ] && [ -n "$libs" ] || fail "build-flags.txt has no cxxflags or libs"
 [ -n "$native" ] || fail "build-flags.txt has no native line"
+# The target named, for compiling and linking: not this system's own, whatever it is (player-kit.cmake).
+for f in "$cxxflags" "$ldflags"; do
+    case $f in *"-target $(uname -m)-linux-gnu.$floor "*) ;; *) fail "build-flags.txt doesn't name the target (glibc $floor): $f" ;; esac
+done
 echo "native: $native"
 
 cat > "$scratch/hello.cpp" <<'EOF'
@@ -167,6 +171,12 @@ EOF
     [ "$code" -eq "$USAGE_EXIT" ] && grep -q '^usage: ' baseline-run.txt || { cat baseline-run.txt; fail "baseline ARM64 game startup ended with $code, not its usage"; }
     echo "baseline ARM64: compiled C++ and linked runtime run without SVE/LSE"
 fi
+
+# The launcher starts, inside a frontend's AppImage too, and says what it can do (no window).
+"$top/Play $title" --help | grep -q -e '--setup' || fail "the launcher doesn't start"
+APPDIR=/tmp/.mount_smoke LD_LIBRARY_PATH=/tmp/.mount_smoke/usr/lib "$top/Play $title" --help | grep -q -e '--setup' ||
+    fail "the launcher doesn't start from an AppImage"
+echo "launcher: starts"
 
 # The recompiler starts and reads a program (a stand-in: not a supported
 # build), with game.conf's INFO_STANDIN_EXIT; at 0 it says there's no build.
