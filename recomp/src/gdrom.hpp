@@ -146,6 +146,8 @@ public:
     // Every file of the high-density area's ISO 9660 file system, sorted by path.
     std::expected<std::vector<GdFile>, std::string> files() const;
     std::expected<std::vector<uint8_t>, std::string> read_file(const GdFile& file) const;
+    // Lets go of the file `read` keeps open: the next read opens it anew, whichever is there then.
+    void close() const { data_.close(); }
 
 private:
     // One for data and one for audio: read is the game's thread's, read_audio the sound

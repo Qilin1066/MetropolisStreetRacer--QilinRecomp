@@ -21,6 +21,7 @@
 #include "gdrom.hpp"
 #include "json.hpp"
 #include "path.hpp"
+#include "sha256.hpp"
 #include "system.hpp"
 
 namespace shinobi {
@@ -564,6 +565,15 @@ bool Drive::read_many(uint32_t sector, uint32_t count, uint8_t* out) {
     for (uint32_t i = 0; i < count; ++i)
         if (!read(sector + i, out + size_t{i} * kSector)) return false;
     return true;
+}
+
+bool same_disc(const Drive& drive, const qilin::GdFile& program, std::string_view sha256) {
+    const qilin::GdRom* const image = drive.image();
+    if (!image) return true;
+    const auto bytes = image->read_file(program);
+    if (bytes && qilin::sha256_hex(*bytes) == sha256) return true;
+    image->close();
+    return false;
 }
 
 std::unique_ptr<Drive> Drive::of_image(qilin::GdRom disc) { return std::make_unique<ImageDrive>(std::move(disc)); }

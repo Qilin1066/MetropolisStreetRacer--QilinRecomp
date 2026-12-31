@@ -17,10 +17,12 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace qilin {
 class GdRom;
+struct GdFile;
 }
 
 namespace shinobi {
@@ -61,5 +63,10 @@ public:
 protected:
     std::string error_;
 };
+
+// Whether the drive's image is still the disc whose `program` has this SHA-256: another one can be in its place once
+// the player has connected its drive again. (A folder isn't looked at again.) Another disc's file isn't kept open: it
+// couldn't be taken away (Windows), or went on being read after its own was back (the other systems).
+bool same_disc(const Drive& drive, const qilin::GdFile& program, std::string_view sha256);
 
 }  // namespace shinobi

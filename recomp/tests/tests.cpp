@@ -3287,8 +3287,41 @@ void test_gdrom_calls() {
         return false;
     };
     constexpr uint32_t kFailed = 0xFFFFFFFFu;
+    {
+        const fs::path track = dir / "disc (Track 3).bin", away = dir / "away.bin";
+        // Another disc in the track's place (its program differs) is refused, and let go: it can be taken away again, and
+        // what is read then is the right one's.
+        const GdFile program{"PROGRAM.BIN", 45020, 3 * 2048};
+        const std::string sha = sha256_hex({s.at(45020), program.size});
+        CHECK(shinobi::same_disc(*drive, program, sha));
+        const auto read_one = [&](uint32_t sector) {
+            rt::st32(kParams, sector + 150), rt::st32(kParams + 4, 1), rt::st32(kParams + 8, kBuffer), rt::st32(kParams + 12, 0);
+            return call(1, call(0, 16, kParams), kStatus) == 2 && std::memcmp(rt::g_mem + kBuffer, s.at(sector), 2048) == 0;
+        };
+        CHECK(read_one(45050));  // (track 5: the drive closes track 3's file, which Windows wouldn't rename)
+        const fs::path other = dir / "other.bin";
+        SyntheticDisc another;
+        another.at(45021)[7] ^= 1;
+        write_file(other, raw_track(another.at(45000), 45000, SyntheticDisc::kTrack3Sectors));
+        std::error_code ec;
+        fs::rename(track, away, ec);
+        CHECK(!ec);
+        shinobi::set_disc_help({{}, [&](const std::function<bool()>& one) {
+                                    const auto right = [&] { return one() && shinobi::same_disc(*drive, program, sha); };
+                                    std::error_code swap;
+                                    fs::rename(other, track, swap);
+                                    CHECK(!swap && !right() && !right());
+                                    fs::rename(track, other, swap);
+                                    CHECK(!swap);
+                                    fs::rename(away, track, swap);
+                                    CHECK(!swap);
+                                    return right();
+                                }});
+        CHECK(read_one(45021) && read_one(45050));
+        shinobi::set_disc_help({});
+    }
     // The track's file gone while the game reads it (a drive unplugged): the port's help brings it
-    // back and the read is done after all. (First, with no file open yet: Windows renames none that is.)
+    // back and the read is done after all. (Track 5's file is the one open: Windows renames none that is.)
     {
         const fs::path track = dir / "disc (Track 3).bin", away = dir / "away.bin";
         unsigned firsts = 0, helped = 0;
@@ -3378,6 +3411,9 @@ void test_gdrom_calls() {
     // The read is still known after a later request; one never sent isn't.
     CHECK(call(1, read, kStatus) == 2 && rt::ld32(kStatus + 8) == 4096);
     CHECK(call(1, read + 1000, kStatus) == 0 && rt::ld32(kStatus + 8) == 0);
+    // Nor is one sent long ago "no such request": the game would wait for its end for ever.
+    for (int k = 0; k < 40; ++k) call(0, 24, 0);
+    CHECK(call(1, read, kStatus) == 2);
     // A program start: no request, stream or DMA end carries over.
     shinobi::restart_bios();
     CHECK(stops(7, next, kStatus) && call(1, read, kStatus) == 0 && rt::ld32(kStatus + 8) == 0);

@@ -129,15 +129,6 @@ struct Disc {
     std::optional<qilin::GdFile> program_file;  // the program on the image; none from a folder
 };
 
-// Whether the drive still reads the disc the game was started from: another one can be in its place once the player has
-// connected it again. (A folder isn't looked at again.)
-bool same_disc(const Disc& d) {
-    const qilin::GdRom* const image = d.drive->image();
-    if (!image || !d.program_file) return true;
-    const auto bytes = image->read_file(*d.program_file);
-    return bytes && qilin::sha256_hex(*bytes) == rt::g_lifted_sha256;
-}
-
 // A file in an extracted disc folder, its path's parts matched without regard to case (the
 // disc's names are upper case; a copy's may not be).
 std::optional<std::vector<uint8_t>> read_in_folder(const std::filesystem::path& folder, std::initializer_list<std::string_view> parts,
@@ -390,7 +381,9 @@ int run(int argc, char** argv) {
                                 return dreamcast::video::read_disc(read, [](const std::function<void()>& on_window) { on_window(); });
                             },
                             [](const std::function<bool()>& read) {
-                                return dreamcast::video::help_disc([&] { return read() && same_disc(disc); });
+                                return dreamcast::video::help_disc([&] {
+                                    return read() && (!disc.program_file || shinobi::same_disc(*disc.drive, *disc.program_file, rt::g_lifted_sha256));
+                                });
                             }});
     shinobi::install_bios(*disc.drive);
     msr::use_game_places(places);

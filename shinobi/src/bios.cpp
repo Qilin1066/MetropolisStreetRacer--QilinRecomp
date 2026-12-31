@@ -235,6 +235,7 @@ void hint_stream(uint64_t bytes) {
 }
 
 uint32_t g_next_id = 1;
+uint32_t g_first_id = 1;  // the first one since the program started (restart_bios)
 // The GD-ROM DMA's end (event 0xA40), raised as the DMA is done. Raising it only marks the
 // event in the system bus's interrupt status (the port's main.cpp): the game takes it at its next
 // poll with level 4 unmasked, after the call that started the DMA, as on the console. (It was
@@ -393,8 +394,11 @@ void gd_send_command(rt::Context& c) {
 }
 
 // Call 1: the state of request r4, four words at r5 (error, its detail, bytes transferred, a
-// fourth copied with the bytes). Returns 2: complete; 0: no such request (one never sent, or too
-// long ago). (Only the last one was known: asking after the one before it stopped the game.)
+// fourth copied with the bytes). Returns 2: complete; 0: no such request, one never sent since the
+// program started. (Only the last one was known: asking after the one before it stopped the game.)
+// One sent so long ago that its bytes are forgotten is complete all the same, as each is once sent:
+// told 0, the library's server lets go of the request without marking it done, and what waits for
+// that never comes back (Metropolis Street Racer's 0x8C11F512, the word 0x4A).
 void gd_check_command(rt::Context& c) {
     deliver_pending(c);
     const uint32_t id = c.r[4], status = c.r[5];
@@ -416,13 +420,15 @@ void gd_check_command(rt::Context& c) {
         return;
     }
     const Request* const request = g_requests.find(id);
+    const bool sent = request || id - g_first_id < g_next_id - g_first_id;
     if (!request) {
         static bool said = false;
-        if (!said) rt::log("%s: GDROM: the game asks after request %u, which isn't known (any more)", rt::app_name(), id);
+        if (!said) rt::log("%s: GDROM: the game asks after request %u, %s", rt::app_name(), id,
+                           sent ? "sent long ago" : "which was never sent");
         said = true;
     }
     rt::st32(status, 0), rt::st32(status + 4, 0), rt::st32(status + 8, request ? request->bytes : 0), rt::st32(status + 12, 0);
-    c.r[0] = request ? 2 : 0;
+    c.r[0] = sent ? 2 : 0;
 }
 
 // Call 6: the next `bytes` of stream r4 to the buffer, {buffer, bytes} at r5, by DMA (ending
@@ -612,6 +618,7 @@ void set_disc_help(DiscHelp help) { g_disc_help = std::move(help); }
 void restart_bios() {
     g_dma_end_unreported = false;
     g_requests = {};
+    g_first_id = g_next_id;
     cancel_stream();
     g_ended_stream = 0;
     g_dma_end_pending = false;
