@@ -27,6 +27,7 @@ public class SDLActivity extends android.app.Activity {
     public static native void onNativeResize();
     public static native void nativeSetenv(String name, String value);
     public static native void nativeSendQuit();
+    public static native void nativeFocusChanged(boolean hasFocus);
 }
 JAVA
 printf 'package io.github.qilin1066.msr;\npublic final class BuildConfig { public static final boolean DEBUG = false; }\n' \
@@ -47,6 +48,7 @@ classes="$scratch/out:$jar"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) classes="$(cygpath -m "$scratch/out");$(cygpath -m "$jar")" ;; esac  # Git Bash: a Windows java
 "${bin}java" -cp "$classes" io.github.qilin1066.msr.LauncherTextTest
 "${bin}java" -cp "$classes" io.github.qilin1066.msr.LostSourceTest
+"${bin}java" -cp "$classes" io.github.qilin1066.msr.GameFocusTest
 "${bin}java" -cp "$classes" io.github.qilin1066.msr.CompileRoomTest
 "${bin}java" -cp "$classes" io.github.qilin1066.msr.SaveArchiveTest
 mkdir -p "$scratch/objects"

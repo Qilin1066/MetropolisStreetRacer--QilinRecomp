@@ -989,7 +989,7 @@ int renderer() {
         tile.tcw[0] = tcw(tex::kRgb565, false, 0x168000);
         tiles.strips(tile.list).push_back(tile);
         tiles.vertices = {vertex(4, 4, 0.5f, 1, 1, 1, 0, 0), vertex(12, 4, 0.5f, 1, 1, 1, 1, 0),
-                          vertex(12, 12, 0.5f, 1, 1, 1, 1, 1), vertex(4, 12, 0.5f, 1, 1, 1, 0, 1)};
+                          vertex(4, 12, 0.5f, 1, 1, 1, 0, 1), vertex(12, 12, 0.5f, 1, 1, 1, 1, 1)};
         auto source = src;
         source.scene = &tiles, source.frame_buffer = 0x169000;
         source.read = [](uint32_t offset, uint8_t* out, uint32_t size) {
@@ -1009,6 +1009,30 @@ int renderer() {
         r.draw(source);
         const auto repeated = r.read_back();
         expect(repeated[corner] > 0 && repeated[corner + 2] > 0, "upscaled quad: coordinates outside the tile still repeat");
+        // Two tiles kept in one texture, its left half red and its right half blue (the title's right column):
+        // neither takes in the other's colour, smooth or flat shaded, whichever way round the strip goes.
+        source.read = [](uint32_t offset, uint8_t* out, uint32_t size) {
+            for (uint32_t i = 0; i < size; ++i) {
+                const uint32_t byte = offset - 0x168000u + i;
+                const uint16_t colour = byte / 2 % 8 < 4 ? 0xF800 : 0x001F;
+                out[i] = uint8_t(colour >> ((byte % 2) * 8));
+            }
+        };
+        tiles.vertices = {vertex(4, 4, 0.5f, 1, 1, 1, 0.5f, 0), vertex(8, 4, 0.5f, 1, 1, 1, 1, 0),
+                          vertex(4, 12, 0.5f, 1, 1, 1, 0.5f, 1), vertex(8, 12, 0.5f, 1, 1, 1, 1, 1)};
+        source.generation = [](uint32_t, uint32_t) -> uint64_t { return 2; };
+        for (const bool turned : {false, true}) {
+            if (turned) std::swap(tiles.vertices[1], tiles.vertices[2]);
+            for (const bool smooth : {true, false}) {
+                tiles.strips(ta::kOpaque).front().pcw = (smooth ? gouraud : 0u) | 0x08u;
+                r.draw(source);
+                const auto half = r.read_back();
+                bool whole = true;
+                for (size_t y = 8; y < 24; ++y)
+                    for (size_t x = 8; x < 16; ++x) whole = whole && half[(y * 128 + x) * 4] == 0 && half[(y * 128 + x) * 4 + 2] >= 248;
+                expect(whole, "upscaled quad: a tile takes in nothing of the one beside it in its texture");
+            }
+        }
         r.set_scale(1);
     }
     // Drawn again with nothing changed: no new upload.
