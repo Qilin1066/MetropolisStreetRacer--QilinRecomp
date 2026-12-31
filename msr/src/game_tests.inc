@@ -8,6 +8,7 @@
 #include "frame_rate.hpp"
 #include "game_places.hpp"
 #include "launcher.hpp"
+#include "movie_end.hpp"
 #include "picture_time.hpp"
 #include <cmath>
 #include <thread>
@@ -989,6 +990,40 @@ void test_widescreen() {
 }
 #endif
 
+// The intro's last notes (movie_end.hpp), through an output that plays what it was given by a clock of the test's: all
+// heard, in the time they take, also when the game stood still meanwhile (another window in front).
+void test_movie_end() {
+    constexpr double kRate = 1000, kTarget = 0.1;
+    struct Heard {
+        size_t given;
+        double played, took;
+    };
+    const auto play = [&](size_t left, size_t stream, double paused_at, double paused_for, double skip_at) {
+        double clock = 50, played = 10 * kRate;
+        size_t given = size_t((10 + kTarget) * kRate);
+        const size_t end = given + stream;
+        const auto pass = [&](double time) { clock += time, played = std::min(double(given), played + time * kRate); };
+        msr::play_end(10, kRate, kTarget, given, given + left, [&] { return clock; },
+                      [&](size_t until) { return given = std::max(given, std::min(until, end)); },
+                      [&] {
+                          pass(0.01);
+                          if (clock - 50 >= paused_at) pass(paused_for), paused_at = 1e9;
+                          return clock - 50 < skip_at;
+                      });
+        return Heard{given, played, clock - 50};
+    };
+    const auto all = [&](const Heard& h, size_t left, double took) {
+        const double last = 10.1 * kRate + double(left);
+        return double(h.given) == last && std::fabs(h.played - last) < 0.5 && std::fabs(h.took - took) < 0.05;
+    };
+    CHECK(all(play(2000, 9000, 1e9, 0, 1e9), 2000, 2.1));
+    CHECK(all(play(2000, 9000, 0.5, 7, 1e9), 2000, 9.0));   // (the 0.1 s given ahead are played meanwhile)
+    CHECK(all(play(2000, 9000, 2.05, 7, 1e9), 2000, 9.05));  // all given already
+    CHECK(all(play(0, 9000, 1e9, 0, 1e9), 0, 0.1));
+    CHECK(all(play(2000, 700, 1e9, 0, 1e9), 700, 0.8));  // a stream shorter than it says
+    CHECK(play(2000, 9000, 1e9, 0, 0.3).took < 0.32);   // skipped
+}
+
 void test_game() {
 #ifdef QILIN_TEST_WIDESCREEN
     test_widescreen();
@@ -1011,6 +1046,7 @@ void test_game() {
     test_game_places();
     test_launcher();
     test_picture_time();
+    test_movie_end();
     test_adx();
     test_console();
     test_unchecked_places();

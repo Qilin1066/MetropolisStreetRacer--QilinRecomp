@@ -27,7 +27,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Settings: a file cut short by a power cut is taken from the last good copy, as an empty one already was.
 - The title screen, too, shows no lines at higher internal resolutions: 0.16.1 left one down its right side, below the middle (#15). Nor do windows narrower than 4:3.
 - Android: the game no longer stands still for as long as another window, such as a handheld's floating panel or the other half of a split screen, holds the focus: a touch makes it go on, and the pause says why it is there.
-- Android: the pause for another window no longer begins before the game's first picture.
+- Android: the pause for another window no longer begins before the first picture.
 - Android: the system's bars no longer lie over the game.
 - Android: back from another app, however short the time away, the window's surface is made anew, where some makers' drivers refused the old one until the game ended.
 - The game's last picture stays on the screen while it is paused for another window, and while its own window is being resized. It was black, or the intro's last picture.
@@ -44,6 +44,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - The graphics memory SMAA and FSR used is given back soon after they are turned off, and a screenshot the graphics card has no memory for is left out instead of ending the game.
 - A key or stick held as the menu closes no longer blocks the controls for longer than a moment.
 - Full screen moved to another monitor takes that monitor's refresh rate.
+- Sound: when the system changes to another playback device (a Bluetooth headset connecting), the game no longer stands still until that one is open.
+- Steam Deck: in game mode the full screen box in the menu is the desktop's setting only, F11 leaves the game over the whole screen, and the screen's refresh rate is left to game mode.
+- The first press of Enter, or of a controller's A, answers the menu's questions ("Disc?", "Quit?", "Sure?"), and one held since the game answers nothing. The first press did nothing, and without the arrows or the D-pad none did.
+- The intro's last notes are no longer cut off when the game is paused for another window as they play.
 - A knock of the Jump Pack that begins and ends between two pictures is felt.
 - The files that let the game start with its shaders ready are written when you open the menu or quit, no longer in the middle of play. Quitting closes the window at once.
 - Dumping textures and F9's capture no longer hold up the picture: their files are made in the background.

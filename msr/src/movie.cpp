@@ -13,6 +13,7 @@
 
 #include "adx.hpp"
 #include "maple.hpp"
+#include "movie_end.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>  // pl_mpeg.h uses size_t and FILE without including them
@@ -153,26 +154,25 @@ void play_intro(std::vector<uint8_t> sfd) {
     // after the last picture, the rest of it (at most 3 s more) is played out, the last picture
     // held, still skippable. Before, the intro's last notes were cut off.
     if (out && ended) {
-        size_t last = std::min(frames, decoded + static_cast<size_t>(3 * decoder->rate()));
-        const double target = out->target_ms() / 1000.0;
-        for (;;) {
-            const double elapsed = std::chrono::duration<double>(clock::now() - start).count();
-            const size_t until = std::min(last, static_cast<size_t>(std::max(0.0, (elapsed + target) * decoder->rate())));
-            while (decoded < until) {
-                const size_t count = decoder->read(std::span(pcm).first(std::min(until - decoded, pcm.size() / 2) * 2));
-                if (!count) {
-                    last = decoded;  // the stream ended early
-                    break;
-                }
-                out->push(pcm.data(), count, decoder->rate());
-                decoded += count;
-            }
-            if (decoded >= last && elapsed >= double(decoded) / decoder->rate()) break;
-            dreamcast::video::poll();
-            if (skip_pressed(held)) break;
-            if (const std::string note = out->keep_playing(); !note.empty()) rt::log("%s", note.c_str());
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        const size_t last = std::min(frames, decoded + static_cast<size_t>(3 * decoder->rate()));
+        play_end(std::chrono::duration<double>(clock::now() - start).count(), decoder->rate(), out->target_ms() / 1000.0, decoded, last,
+                 [] { return std::chrono::duration<double>(clock::now().time_since_epoch()).count(); },
+                 [&](size_t until) {
+                     while (decoded < until) {
+                         const size_t count = decoder->read(std::span(pcm).first(std::min(until - decoded, pcm.size() / 2) * 2));
+                         if (!count) break;
+                         out->push(pcm.data(), count, decoder->rate());
+                         decoded += count;
+                     }
+                     return decoded;
+                 },
+                 [&] {
+                     dreamcast::video::poll();
+                     if (skip_pressed(held)) return false;
+                     if (const std::string note = out->keep_playing(); !note.empty()) rt::log("%s", note.c_str());
+                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                     return true;
+                 });
     }
 }
 

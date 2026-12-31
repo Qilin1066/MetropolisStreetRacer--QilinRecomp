@@ -18,6 +18,8 @@ namespace {
 int g_failures = 0;
 int g_ticks = 0;  // the menu's
 int g_shown = 0;  // the film's pictures
+int g_away = 0;   // turns another window still has the focus for
+int g_again = 0;  // the last picture shown again, the game's time stopped
 dreamcast::TouchControls::Show g_show_then{};  // the controls as the last of them was shown
 
 void check(bool ok, const char* what) {
@@ -40,7 +42,10 @@ void Display::present(uint32_t, uint32_t, const uint8_t*, float, uint32_t) {
     g_show_then = dreamcast::MenuLayoutTest::touch(*dreamcast::video::g_menu).show();
 }
 bool Display::present_image(VkImage, VkImageView, uint32_t, uint32_t, float, uint32_t, bool, uint64_t) { return true; }
-void Display::present_again(bool) {}
+void Display::present_again(bool) {
+    if (dreamcast::guest_clock_paused()) ++g_again;
+    if (g_away) --g_away;
+}
 bool Display::poll() { return true; }
 bool Display::stay_open() { return false; }
 uint32_t Display::buttons() const { return 0; }
@@ -49,7 +54,7 @@ int Display::key_code(const char*) const { return 0; }
 Display::PadState Display::pad_state(unsigned) const { return {}; }
 void Display::leave_pads() {}
 void Display::set_stick_deadzone(unsigned) {}
-bool Display::focused() const { return true; }
+bool Display::focused() const { return g_away == 0; }
 bool Display::in_background() const { return false; }
 bool Display::take_low_memory() { return false; }
 void Display::wait_for_gameplay_release() {}
@@ -74,7 +79,7 @@ bool Display::fullscreen() const { return false; }
 void Display::set_fullscreen(bool) {}
 bool Display::take_fullscreen_changed() { return false; }
 bool Display::window_geometry(int&, int&, uint32_t&, uint32_t&, bool&) const { return false; }
-void* Display::sdl_window() const { return nullptr; }
+void* Display::sdl_window() const { return g_away ? const_cast<Display*>(this) : nullptr; }  // (asked for, not used)
 }  // namespace qilin::host
 
 // The settings menu: of it, what its tick does for the controls on the screen (update_touch).
@@ -157,6 +162,18 @@ int main() {
         video::show(4, 4, picture.data());
         check((video::controls(0).buttons & maple::kStart) != 0, "... and stays pressed over the next picture");
     }
+    // Another window in front ("Pause when another window has the focus"): the film waits as the game does, its last
+    // picture kept on the screen, though nothing is drawn yet; not before its first picture.
+    video::g_settings.pause_unfocused = true;
+    g_away = 3;
+    video::g_showed_own = false;
+    video::poll();
+    check(g_again == 0 && g_away == 3, "no pause before the first picture");
+    g_away = 0;
+    video::show(4, 4, picture.data());
+    g_away = 3;
+    video::poll();
+    check(g_again == 3 && g_away == 0 && !dreamcast::guest_clock_paused(), "the film waits while another window is in front, then goes on");
     video::g_menu.reset();
     video::g_display.reset();
     std::printf("film_test: %s\n", g_failures ? "FAILED" : "passed");
