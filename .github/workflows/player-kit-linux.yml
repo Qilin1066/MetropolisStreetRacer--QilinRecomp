@@ -125,8 +125,10 @@ jobs:
       # link to /var/home, an account of its own, and a frontend's AppImage around it.
       - name: Smoke test on Fedora (no compiler, /home a link)
         run: |
-          docker run --rm -v "$PWD:/src:ro" -e TARBALL="$TARBALL" -e GLIBC_FLOOR="$GLIBC_FLOOR" registry.fedoraproject.org/fedora:latest sh -euc '
-            dnf -y -q install binutils diffutils findutils gawk gzip tar util-linux > /dev/null
+          image=registry.fedoraproject.org/fedora:latest
+          tools/player-kit/try-again.sh docker pull --quiet "$image"
+          docker run --rm -v "$PWD:/src:ro" -e TARBALL="$TARBALL" -e GLIBC_FLOOR="$GLIBC_FLOOR" "$image" sh -euc '
+            dnf -y -q install binutils diffutils findutils gawk gzip shadow-utils tar util-linux > /dev/null
             if command -v cc || [ -e /usr/include/stdio.h ]; then echo "this image has a compiler: the test needs one without"; exit 1; fi
             ldd --version | head -1
             mkdir -p /var/home && rmdir /home && ln -s var/home /home
