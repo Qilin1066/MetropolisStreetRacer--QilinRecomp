@@ -33,6 +33,7 @@
 #include "frame_tools.hpp"
 #include "held_back.hpp"
 #include "qilin/host/file_store.hpp"
+#include "qilin/host/game_mode.hpp"
 #include "game.hpp"
 #include "guest.hpp"
 #include "interrupts.hpp"
@@ -358,10 +359,10 @@ void show_last_picture() {
 }
 
 // [display] pause_unfocused: while another window has the focus the game parks as in the
-// background, its last picture shown, and says why. Not before the first picture: it would stand on a black screen.
+// background, its last picture shown, and says why. Not before the first picture, drawn or a movie's: it would stand on a black screen.
 void park_unfocused() {
     const auto away = [] {
-        return g_pictures != 0 && g_settings.pause_unfocused && g_display->sdl_window() && !g_display->focused() && !(g_menu && g_menu->wants_pause());
+        return (g_pictures != 0 || g_showed_own) && g_settings.pause_unfocused && g_display->sdl_window() && !g_display->focused() && !(g_menu && g_menu->wants_pause());
     };
     if (!away()) return;
     pause_guest_time(true);
@@ -660,7 +661,7 @@ void draw_again(const char* call) {
     if (!finish_saves()) rt::log("saves: not all are written yet");
     const bool menu_open = g_menu && g_menu->wants_pause();
     if (menu_open) g_menu->close();  // (its settings are saved)
-    g_settings.fullscreen = g_display->fullscreen();
+    if (!qilin::host::steam_game_mode()) g_settings.fullscreen = g_display->fullscreen();
     keep_window_place();
     options_from_settings();
     if (g_options.headless) g_options.width = g_target_width, g_options.height = g_target_height;

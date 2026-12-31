@@ -246,6 +246,149 @@ struct MenuLayoutTest {
         menu.close();
         if (menu.disc_question_) std::printf("FAIL the disc's question stays after the menu closed\n"), ++failures;
     }
+
+    // Every question answers to the first press of a key or of a controller's button, with its first answer, whatever
+    // opened it and whatever the mouse did before; what was held as it came up answers nothing.
+    enum class By { program, mouse, key };
+    enum class Before { nothing, mouse_moved, clicked_beside, mouse_held };
+    void question(const char* name, By by, Before before, ImGuiKey press, bool held_before) {
+        Settings s = default_settings();
+        qilin::host::Display display({});
+        Menu menu(display, s, "C:/Users/Player/Saved Games/Game");
+        IMGUI_CHECKVERSION();
+        ::ImGui::CreateContext();
+        ImGuiIO& io = ::ImGui::GetIO();
+        io.IniFilename = nullptr, io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_HasGamepad;
+        io.DisplaySize = ImVec2(1280, 800);
+        menu.dpi_ = 1, menu.sized_ = s.menu_size;
+        scale_style(1, s.menu_size, false);
+        const auto frames = [&](int count) {
+            for (; count; --count) {
+                io.DeltaTime = 1.0f / 60;
+                ::ImGui::NewFrame();
+                menu.draw_menu();
+                ::ImGui::Render();
+                for (ImTextureData* t : *::ImGui::GetDrawData()->Textures)
+                    if (t->Status != ImTextureStatus_OK) t->SetTexID(ImTextureID(1)), t->SetStatus(ImTextureStatus_OK);
+            }
+        };
+        const auto tap = [&](ImGuiKey key) {
+            io.AddKeyEvent(key, true), frames(2);
+            io.AddKeyEvent(key, false), frames(2);
+        };
+        const auto click = [&](float x, float y) {
+            io.AddMousePosEvent(x, y), frames(2);
+            io.AddMouseButtonEvent(0, true), frames(2);
+            io.AddMouseButtonEvent(0, false), frames(2);
+        };
+        const auto fail = [&](const char* what) {
+            std::printf("FAIL %s, opened by %s, %s, %s: %s\n", name, by == By::program ? "the program" : by == By::mouse ? "the mouse" : "a key",
+                        before == Before::nothing ? "nothing before" : before == Before::mouse_moved ? "the mouse moved" : before == Before::clicked_beside ? "a click beside it" : "a button of the mouse held",
+                        ::ImGui::GetKeyName(press), what);
+            ++failures;
+        };
+        const ImGuiContext& g = *::ImGui::GetCurrentContext();
+        const bool disc = std::strcmp(name, "Disc?") == 0;
+        const auto open = [&] { return g.OpenPopupStack.Size == 1; };
+        menu.opening_ = true;
+        if (disc && by == By::program) menu.disc_question_ = true;
+        menu.begin_visit();
+        if (held_before) io.AddKeyEvent(press, true);
+        frames(4);
+        if (disc && by != By::program) menu.disc_question_ = true;  // (over the menu at work)
+        if (!disc) {
+            ImGuiWindow& w = *::ImGui::FindWindowByName("Settings");
+            const ImGuiID button = w.GetID(widgets::named("Quit the game").c_str());
+            if (by == By::mouse) click(w.WorkRect.Max.x - 10, w.WorkRect.Min.y + 10);
+            else {
+                for (int k = 0; k < 4 && g.NavId != button; ++k) tap(ImGuiKey_RightArrow);
+                if (g.NavId == button) tap(ImGuiKey_Enter);
+            }
+        } else if (by == By::mouse) {
+            click(20, 700);
+        }
+        if (before == Before::mouse_held) io.AddMousePosEvent(20, 700), frames(1), io.AddMouseButtonEvent(0, true);
+        frames(4);
+        if (!open()) return fail("the question isn't there");
+        if (before == Before::mouse_moved) io.AddMousePosEvent(300, 300), frames(2), io.AddMousePosEvent(320, 310), frames(2);
+        if (before == Before::clicked_beside) {
+            const ImGuiWindow& w = *g.OpenPopupStack[0].Window;
+            click(w.Pos.x + w.Size.x / 2, w.Pos.y + 4);  // (in the question, on nothing)
+            click(5, 5);
+        }
+        if (held_before) {
+            frames(60);
+            if (!open() || menu.close_asked_ || menu.quit_) return fail("a button held from the game answered");
+            io.AddKeyEvent(press, false), frames(2);
+        }
+        if (before == Before::mouse_held) io.AddMouseButtonEvent(0, false), frames(2);
+        if (!g.NavCursorVisible) fail("no answer is highlighted");
+        tap(press);
+        if (menu.quit_) fail("the first press quits");
+        if (!disc && open()) fail("the first press does nothing");
+        if (disc && !menu.close_asked_) fail("the first press isn't Try again");
+        ++drawn;
+    }
+    void questions() {
+        for (const ImGuiKey press : {ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space, ImGuiKey_GamepadFaceDown})
+            for (const Before before : {Before::nothing, Before::mouse_moved, Before::clicked_beside, Before::mouse_held}) {
+                for (const By by : {By::program, By::mouse}) question("Disc?", by, before, press, false);
+                for (const By by : {By::mouse, By::key}) question("Quit?", by, before, press, false);
+            }
+        for (const ImGuiKey press : {ImGuiKey_Enter, ImGuiKey_GamepadFaceDown}) question("Disc?", By::program, Before::nothing, press, true);
+        for (const ImGuiKey press : {ImGuiKey_Escape, ImGuiKey_GamepadFaceRight}) question("Quit?", By::mouse, Before::nothing, press, false);
+    }
+
+    // The keyboard's own events, through SDL's backend (its dummy driver: no window on any screen): Enter held since
+    // the game only repeats, and answers nothing; pressed again, it does.
+    void held_key() {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+        SDL_Window* const window = SDL_Init(SDL_INIT_VIDEO) ? SDL_CreateWindow("", 1280, 800, SDL_WINDOW_HIDDEN) : nullptr;
+        if (!window) {
+            std::printf("FAIL SDL's dummy driver: %s\n", SDL_GetError()), ++failures;
+            return;
+        }
+        {
+            Settings s = default_settings();
+            qilin::host::Display display({});
+            Menu menu(display, s, "C:/Users/Player/Saved Games/Game");
+            IMGUI_CHECKVERSION();
+            ::ImGui::CreateContext();
+            ImGuiIO& io = ::ImGui::GetIO();
+            io.IniFilename = nullptr, io.LogFilename = nullptr;
+            io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+            io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+            menu.sdl_backend_ = menu.ok_ = ImGui_ImplSDL3_InitForOther(window);
+            menu.dpi_ = 1, menu.sized_ = s.menu_size;
+            const auto frame = [&] {
+                io.DisplaySize = ImVec2(1280, 800), io.DeltaTime = 1.0f / 60;
+                ::ImGui::NewFrame();
+                menu.draw_menu();
+                ::ImGui::Render();
+                for (ImTextureData* t : *::ImGui::GetDrawData()->Textures)
+                    if (t->Status != ImTextureStatus_OK) t->SetTexID(ImTextureID(1)), t->SetStatus(ImTextureStatus_OK);
+            };
+            const auto enter = [&](bool down, bool repeat) {
+                SDL_Event e{};
+                e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+                e.key.windowID = SDL_GetWindowID(window);
+                e.key.scancode = SDL_SCANCODE_RETURN, e.key.key = SDLK_RETURN;
+                e.key.down = down, e.key.repeat = repeat;
+                (void)menu.handle(&e);
+            };
+            menu.ask_about_disc();
+            menu.begin_visit();
+            for (int k = 0; k < 40; ++k) enter(true, true), frame();
+            if (menu.close_asked_ || menu.quit_) std::printf("FAIL Enter held since the game answers the disc's question\n"), ++failures;
+            enter(false, false), frame(), frame();
+            enter(true, false), frame(), frame();
+            if (!menu.close_asked_ || menu.quit_) std::printf("FAIL Enter pressed anew doesn't try the disc again\n"), ++failures;
+        }
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+    }
 };
 
 }  // namespace dreamcast
@@ -263,6 +406,8 @@ int main() {
     for (const Screen& screen : kScreens)
         for (unsigned language = 1; language <= dreamcast::text::kLanguages.size(); ++language) test.run(screen, language);
     test.revisit();
+    test.questions();
+    test.held_key();
     std::printf("%s: %d pages drawn\n", test.failures ? "FAILED" : "ok", test.drawn);
     return test.failures ? 1 : 0;
 }

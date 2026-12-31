@@ -7,7 +7,8 @@
 //
 // Read in blocks of 16 sectors (213 ms): first what plays next, over the end into the play's repeats, up
 // to 4.3 s ahead; then the first 1.3 s of every audio track, kept, so a track the game starts is there at
-// once, whatever the drive does.
+// once, whatever the drive does. What couldn't be read is silence and, while a play is on, is tried again
+// twice a second: a drive that was lost and is back gives the music back at once.
 // Runtime code: no std::format.
 #pragma once
 
@@ -64,11 +65,13 @@ public:
     // The samples from `play.at`'s sector on, and how many sectors of them follow each other; null: not read
     // yet. They stay until the next call.
     const int16_t* find(const Play& play, uint32_t& sectors) {
-        if (const Block* b = current_; b && b->from <= play.at && play.at - b->from < b->count && same(play)) return within(*b, play, sectors);
+        // (A damaged one is asked for anew each time: it may have been read since.)
+        if (const Block* b = current_; b && !b->damaged && b->from <= play.at && play.at - b->from < b->count && same(play)) return within(*b, play, sectors);
         bool due = false;
         {
             const std::lock_guard held(mutex_);
             play_ = play;
+            asked_ = Clock::now();
             plan();
             current_ = nullptr;
             for (const auto& b : blocks_)
@@ -76,7 +79,7 @@ public:
                     current_ = b.get();
                     break;
                 }
-            due = missing() != nullptr;
+            due = missing() || damaged();
         }
         if (due) changed_.notify_all();
         return current_ ? within(*current_, play, sectors) : nullptr;
@@ -86,10 +89,10 @@ public:
         {
             const std::lock_guard held(mutex_);
             play_ = play;
+            asked_ = Clock::now();
             plan();
             current_ = nullptr;
-            for (const auto& b : blocks_)
-                if (b->ready && b->damaged) b->ready = false;
+            let_go_damaged();
         }
         changed_.notify_all();
     }
@@ -105,6 +108,10 @@ public:
     }
 
 private:
+    using Clock = std::chrono::steady_clock;
+    static constexpr std::chrono::milliseconds kAgain{500};  // between two tries of what couldn't be read
+    static constexpr std::chrono::seconds kPlaying{1};       // a play asks at every block (213 ms); past this it stands
+
     struct Range {
         uint32_t from = 0, count = 0;
     };
@@ -112,6 +119,7 @@ private:
         uint32_t from = 0, count = 0;
         bool ready = false;    // false: free, or the reading thread's
         bool damaged = false;  // some of it couldn't be read
+        uint32_t tries = 0;    // since then
         std::vector<int16_t> samples;
     };
 
@@ -150,14 +158,42 @@ private:
         return nullptr;
     }
 
+    // Of what the play needs and couldn't be read, the one tried least, the play's next first; null: nothing.
+    Block* damaged() const {
+        Block* least = nullptr;
+        for (const auto* ranges : {&wanted_, &heads_})
+            for (const Range& r : *ranges)
+                for (const auto& b : blocks_)
+                    if (b->ready && b->damaged && b->from == r.from && b->count == r.count && (!least || b->tries < least->tries)) least = b.get();
+        return least;
+    }
+    // (They are missing then, and read afresh.)
+    void let_go_damaged() {
+        for (const auto& b : blocks_)
+            if (b->ready && b->damaged) b->ready = false;
+    }
+
+    // Until something is to be read: what is missing, or, while a play is on, what couldn't be read and is due
+    // again. False: the end.
+    bool wait_for_work(std::unique_lock<std::mutex>& held) {
+        for (;;) {
+            if (stop_) return false;
+            if (missing()) return true;
+            const auto now = Clock::now();
+            if (!damaged() || now - asked_ >= kPlaying) changed_.wait(held);
+            else if (now >= again_) return true;
+            else changed_.wait_until(held, again_);
+        }
+    }
+
     void run() {
         std::unique_lock held(mutex_);
-        for (;;) {
-            changed_.wait(held, [&] { return stop_ || missing(); });
-            if (stop_) return;
-            const Range next = *missing();
+        while (wait_for_work(held)) {
+            const Range* const absent = missing();
+            Block* const old = absent ? nullptr : damaged();
+            const Range next = absent ? *absent : Range{old->from, old->count};
             // A block the play is past and no track's beginning, or a new one.
-            auto free = std::ranges::find_if(blocks_, [&](const auto& b) { return !b->ready || (b.get() != current_ && !in(wanted_, *b) && !in(heads_, *b)); });
+            auto free = std::ranges::find_if(blocks_, [&](const auto& b) { return b.get() != current_ && (!b->ready || (!in(wanted_, *b) && !in(heads_, *b))); });
             try {
                 if (free == blocks_.end()) {
                     blocks_.push_back(std::make_unique<Block>());
@@ -168,9 +204,18 @@ private:
                 b.from = next.from, b.count = next.count;
                 held.unlock();
                 b.samples.resize(size_t{next.count} * kSamplesPerSector);
-                const bool whole = read(next.from, next.count, b.samples.data());
+                const auto began = Clock::now();
+                // (Tried again: whole or not at all, in one read. A drive that is gone, or a bad place, isn't kept busy with it.)
+                const bool whole = old ? read_whole(next.from, next.count, b.samples.data()).empty() : read(next.from, next.count, b.samples.data());
                 held.lock();
+                if (const auto now = Clock::now(); !whole) again_ = now + (old ? std::max<Clock::duration>(kAgain, now - began) : kAgain);
+                if (old && !whole) {
+                    ++old->tries;
+                    continue;
+                }
+                if (old) let_go_damaged();  // the disc is back: the others are read afresh too, whatever of them can be
                 b.damaged = !whole;
+                b.tries = 0;
                 b.ready = true;
                 read_.notify_all();
             } catch (const std::exception&) {  // out of memory: again in a moment, the music silent till then
@@ -180,9 +225,8 @@ private:
         }
     }
 
-    // A read can cross a data track, a gap, or a damaged sector: smaller ones keep the sound on either side,
-    // and a sector that can't be read is silence.
-    bool read(uint32_t sector, uint32_t count, int16_t* out) {
+    // In one read; why it failed, else empty.
+    std::string read_whole(uint32_t sector, uint32_t count, int16_t* out) {
         std::string why;
         try {
             if (!reader_) reader_ = disc_.reader();
@@ -191,10 +235,14 @@ private:
         } catch (const std::exception& e) {
             why = e.what();
         }
-        if (why.empty()) {
-            std::ranges::copy(one_, out);
-            return true;
-        }
+        if (why.empty()) std::ranges::copy(one_, out);
+        return why;
+    }
+    // A read can cross a data track, a gap, or a damaged sector: smaller ones keep the sound on either side,
+    // and a sector that can't be read is silence.
+    bool read(uint32_t sector, uint32_t count, int16_t* out) {
+        const std::string why = read_whole(sector, count, out);
+        if (why.empty()) return true;
         if (count == 1) {
             std::fill_n(out, kSamplesPerSector, int16_t{0});
             failed_(sector, why.c_str());
@@ -218,6 +266,7 @@ private:
     Play play_;
     std::vector<Range> wanted_, heads_;
     std::vector<std::unique_ptr<Block>> blocks_;
+    Clock::time_point asked_{}, again_{};  // the play's last asking; the next try of what couldn't be read
     bool stop_ = false;
     std::thread thread_;
 };

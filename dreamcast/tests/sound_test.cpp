@@ -124,6 +124,7 @@ struct Drive {
     std::mutex mutex;
     std::condition_variable woken;
     bool asleep = false;
+    bool gone = false;   // unplugged: every read fails at once
     unsigned reads = 0;  // begun
     void sleep() {
         const std::lock_guard held(mutex);
@@ -135,6 +136,14 @@ struct Drive {
             asleep = false;
         }
         woken.notify_all();
+    }
+    void unplug(bool out) {
+        const std::lock_guard held(mutex);
+        gone = out;
+    }
+    unsigned begun() {
+        const std::lock_guard held(mutex);
+        return reads;
     }
     // Until it has nothing more to read.
     void settle() {
@@ -154,6 +163,7 @@ struct Disc final : dreamcast::CdAudio {
             std::unique_lock held(g_drive.mutex);
             ++g_drive.reads;
             g_drive.woken.wait_for(held, std::chrono::seconds(3), [] { return !g_drive.asleep; });
+            if (g_drive.gone) return std::unexpected("no such drive");
             if (sector < kFirstTrack || sector + count > kDiscEnd) return std::unexpected("outside the disc");
             if (sector <= kDamaged && kDamaged < sector + count) return std::unexpected("a damaged sector");
             out.clear();
@@ -221,6 +231,48 @@ bool cd_end_test() {
     bool passed = expect(stream.wait({1000, 1100, 0, 1016}, sectors) != nullptr && sectors == 16, "a play of two tracks: a block over their border");
     const int16_t* const alone = stream.wait({1000, 1020, 0, 1016}, sectors);
     passed &= expect(alone && *alone == disc_left(1016) && sectors == 4, "the first track alone: nothing of the next");
+    return passed;
+}
+
+// The drive lost while a track loops, and back: the music is there again within the second, the track's
+// beginning with it at the next repeat, without a new play. What is really damaged stays silent, by itself.
+bool cd_lost_test() {
+    static const Disc disc;
+    constexpr dreamcast::CdStream::Play kLoop{kFirstTrack, kSecondTrack, 15, 0};
+    const auto place = [&](uint32_t at) { auto p = kLoop; p.at = at; return p; };
+    g_drive.unplug(true);
+    dreamcast::CdStream stream(disc, [](uint32_t, const char*) {});
+    uint32_t sectors = 0;
+    stream.begin(place(kFirstTrack));
+    const auto music = [&](uint32_t at) {
+        const int16_t* const samples = stream.find(place(at), sectors);
+        return samples && *samples == disc_left(at);
+    };
+    bool passed = expect(!stream.wait(place(kFirstTrack), sectors)[0] && !stream.wait(place(kFirstTrack + 64), sectors)[0], "the drive gone: silence");
+    g_drive.settle();
+    // Nobody plays: a drive that is gone isn't asked without end.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    const unsigned still = g_drive.begun();
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    passed &= expect(g_drive.begun() == still, "no play: the drive is left alone");
+    // It plays on: a little asking only.
+    for (int k = 0; k < 12; ++k) (void)music(kFirstTrack + 64), std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const unsigned asked = g_drive.begun() - still;
+    passed &= expect(asked >= 1 && asked <= 6, "the drive gone, a play on: it is asked now and then");
+    g_drive.unplug(false);
+    const auto back = std::chrono::steady_clock::now();
+    bool heard = false;
+    while (!heard && std::chrono::steady_clock::now() - back < std::chrono::seconds(3)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        heard = music(kFirstTrack + 64);
+    }
+    passed &= expect(heard, "the drive back: the music too, in the same play");
+    g_drive.settle();
+    bool all = true;
+    for (uint32_t at = kFirstTrack; at < kFirstTrack + 6 * 16; at += 16) all = all && music(at);
+    passed &= expect(all, "the drive back: the track's beginning is there for the next repeat");
+    const int16_t* const beside = stream.wait(place(kDamaged - 1), sectors);
+    passed &= expect(beside[0] == disc_left(kDamaged - 1) && beside[2 * 588] == 0 && beside[4 * 588] == disc_left(kDamaged + 1), "a damaged sector is silent by itself");
     return passed;
 }
 
@@ -902,6 +954,7 @@ int main() {
     }
 
     passed &= cd_test();
+    passed &= cd_lost_test();
     passed &= cd_end_test();
     return passed ? 0 : 1;
 }
