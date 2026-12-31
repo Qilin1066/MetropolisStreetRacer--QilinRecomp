@@ -54,6 +54,7 @@
 #include "guest.hpp"
 #include "interrupts.hpp"
 #include "path.hpp"
+#include "picture_time.hpp"
 #include "settings.hpp"
 #include "system.hpp"
 
@@ -135,6 +136,7 @@ void every_second_blank(rt::Context&) { ask(2); }
 double g_time = 0;        // in the game's pictures (exact enough as a double for far longer than any session)
 unsigned g_due = 0;       // the game's pictures due in this picture
 uint64_t g_frame_ns = 0;  // when the last picture began (guest time)
+PictureTime g_picture_time;  // what each picture stands for, evened out
 
 double whole_ceil(double t) { return std::ceil(t - 1e-9); }
 
@@ -438,6 +440,7 @@ void task_runner(rt::Context& c, rt::Body body) {
         g_time = 0;
         g_due = 1;
         g_frame_ns = 0;
+        g_picture_time.restart();
         put_back_shown();
         forget_between_steps();
         forget_cars();
@@ -445,7 +448,12 @@ void task_runner(rt::Context& c, rt::Body body) {
         return body(c);
     }
     put_back_shown();
-    const double games = g_frame_ns && now >= g_frame_ns ? static_cast<double>(now - g_frame_ns) * game_rate() / 1e9 : rt::g_frame_share;
+    double games = rt::g_frame_share;
+    if (g_frame_ns && now >= g_frame_ns)  // the pictures' own pace, not the moment the thread got here (picture_time.hpp)
+        games = g_picture_time.take(static_cast<double>(now - g_frame_ns) * game_rate() / 1e9,
+                                    g_rate == dreamcast::kFrameRateUnlimited ? 0.0 : game_rate() / chosen_rate());
+    else
+        g_picture_time.restart();
     const double elapsed = std::min(games, 1.0);
     const double before = g_time;
     g_time += elapsed;
@@ -1086,6 +1094,7 @@ void restart_frame_rate() {
     g_time = 0;
     g_due = 0;
     g_frame_ns = 0;
+    g_picture_time.restart();
     g_count_before = g_count_after = 0;
     g_car_count = 0;
     g_in_world_step = g_stepped = g_corners_due = false;

@@ -8,6 +8,9 @@
 #include "frame_rate.hpp"
 #include "game_places.hpp"
 #include "launcher.hpp"
+#include "picture_time.hpp"
+#include <cmath>
+#include <thread>
 #ifdef QILIN_TEST_WIDESCREEN
 #include <cmath>
 #include "game.hpp"
@@ -335,6 +338,43 @@ void test_frame_rate_choices() {
     rt::g_mem = saved;
 }
 
+// Pictures shown at an even pace whose work starts unevenly (10 and 23 ms apart at 60 a second):
+// the timeline moves on evenly, by the pictures' pace (issue #14).
+void test_timeline_even() {
+    rt::GuestMemory memory;
+    CHECK(memory.ok());
+    if (!memory.ok()) return;
+    uint8_t* const saved = rt::g_mem;
+    rt::g_mem = memory.base();
+    rt::st32(0x8C1BB960u, rt::b32(60.0f));
+    dreamcast::game::set_frame_rate(60, 0);
+    constexpr uint64_t kPeriod = 16'666'667;
+    bool on_time = false;
+    double worst = 0, sum = 0;
+    // (A busy computer that comes late to one of them says nothing: tried again.)
+    for (int attempt = 0; attempt < 20 && !on_time; ++attempt) {
+        msr::restart_frame_rate();
+        rt::Context c;
+        rt::native_at(0x8C02D0E6u)->fn(c);
+        const uint64_t start = dreamcast::guest_ns() + kPeriod;
+        on_time = true, worst = 0, sum = 0;
+        for (uint64_t k = 0; k < 13; ++k) {
+            const uint64_t at = start + k * kPeriod + (k % 2 ? kPeriod / 5 : 0) - (k % 2 ? 0 : kPeriod / 5);
+            while (dreamcast::guest_ns() < at) std::this_thread::yield();  // (a sleep wakes too late on Windows)
+            on_time &= dreamcast::guest_ns() - at < kPeriod / 8;
+            rt::wrapped(c, 0x8C02CBBCu, restart_empty_body);
+            if (k == 0) continue;
+            worst = std::max(worst, std::fabs(rt::g_frame_elapsed_share - 0.5));
+            sum += rt::g_frame_elapsed_share;
+        }
+    }
+    if (on_time) CHECK(worst < 0.05 && sum > 5.7 && sum < 6.3);  // (0.2 off, by the clock alone)
+    else std::fprintf(stderr, "  test_timeline_even: this computer was too busy to say\n");
+    dreamcast::game::set_frame_rate(dreamcast::kFrameRateOriginal, 0);
+    msr::restart_frame_rate();
+    rt::g_mem = saved;
+}
+
 // The camera's drawing eases a scale 0.8 of the way left a picture, and in the menus turns an
 // angle a picture: drawn at twice the game's rate, two pictures come to one of the game's.
 constexpr uint32_t kEasedScale = 0x8C10A014u, kSwayAngle = 0x8C10A03Cu;
@@ -489,6 +529,36 @@ void test_port_tables() {
     rt::g_mem = saved;
 }
 #endif
+
+// The timeline's pace (picture_time.hpp), times in blanks: even for uneven starts, for a screen
+// slower than the rate and for a picture every second blank; and no time lost.
+void test_picture_time() {
+    const auto even = [](double pace, double uneven, double off) {
+        msr::PictureTime time;
+        double clock = 0, given = 0, worst = 0;
+        for (int k = 1; k <= 600; ++k) {
+            const double at = k * pace + (k * 7 % 10) * 0.1 * uneven;
+            const double step = time.take(at - clock, 1.0);
+            clock = at, given += step;
+            if (k > 200) worst = std::max(worst, std::fabs(step - pace));
+        }
+        return worst < off && std::fabs(given - clock) < pace;
+    };
+    CHECK(even(1.0, 0.0, 1e-9));
+    CHECK(even(1.0, 0.4, 0.04));
+    CHECK(even(1.001, 0.4, 0.04));  // 119.88 shown of 120
+    CHECK(even(1.2, 0.3, 0.04));    // a 100 Hz screen at 120
+    CHECK(even(2.0, 0.4, 0.04));    // a 60 Hz one
+    // A picture that comes a blank late moves on by two; a long wait is given whole, never back.
+    msr::PictureTime time;
+    for (int k = 0; k < 10; ++k) CHECK(time.take(1.0, 1.0) == 1.0);
+    CHECK(std::fabs(time.take(2.0, 1.0) - 2.0) < 1e-9);
+    CHECK(std::fabs(time.take(30.0, 1.0) - 30.0) < 1e-9);
+    CHECK(time.take(1.0, 1.0) > 0.0);
+    // The time held (paused), and no blank to go by (unlimited): the clock's.
+    CHECK(time.take(0.0, 1.0) == 0.0);
+    CHECK(time.take(0.37, 0.0) == 0.37);
+}
 
 void test_launcher() {
     std::string program;
@@ -909,11 +979,13 @@ void test_game() {
     test_frame_rate_split_screen_fade();
     test_scenery_interpolation();
     test_frame_rate_choices();
+    test_timeline_even();
     test_camera_easing();
     test_camera_velocity_between_steps();
 #endif
     test_game_places();
     test_launcher();
+    test_picture_time();
     test_adx();
     test_console();
     test_unchecked_places();
