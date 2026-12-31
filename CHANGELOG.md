@@ -12,6 +12,9 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 ## [Unreleased]
 
 - Settings: a file cut short by a power cut is taken from the last good copy, as an empty one already was.
+- The title screen, too, shows no lines at higher internal resolutions: 0.16.1 left one down its right side, below the middle (#15). Nor do windows narrower than 4:3.
+- Android: the game no longer stands still for as long as another window, such as a handheld's floating panel or the other half of a split screen, holds the focus: a touch, a button or the stick makes it go on.
+- Linux: the game is compiled for one C library version (2.35) instead of your system's own. It keeps starting after Bazzite, Silverblue or SteamOS go back to an earlier image, and inside a Flatpak's or Steam's container.
 - Windows: earlier saves are kept in a very long data folder too.
 - Android: **Restore saves** waits for a game that is still closing, so that its last save doesn't replace the restored ones.
 - Windows, Mac, Linux on ARM, iPad and iPhone now have what 0.16.1 brought: the startup logos show no lines at higher internal resolutions (#15), and on an iPad or iPhone the intro can be skipped by touch (#16).
@@ -109,7 +112,6 @@ Linux (x86-64) and Android only. It already had most of what the next version li
 - Android: the game stays sideways when the phone is held upright, where it became a strip across the middle.
 - Android: closing the app while a save is being written gives it up to five seconds to finish.
 - Another region's or version's disc is called an experimental build in every message, in the launcher and in the app.
-- Linux: started from a launcher that is an AppImage (Quiver's Linux download), the build and the game no longer get that launcher's own programs and libraries, and an update uses the system's curl and tar, not ones packed in the AppImage.
 - Linux: the bundled compiler ignores a developer's include and library settings (CPATH, LIBRARY_PATH, Nix's, ZIG_LIB_DIR), which could make it build the game against the wrong headers; build.log says when it left one out.
 - Linux: when the system's security rules (SELinux, AppArmor) refuse to start the bundled compiler from where the download was unpacked, the message says so, instead of saying the file isn't marked as a program.
 - Bazzite and Fedora Atomic: without Vulkan, the launcher suggests rpm-ostree, as dnf can't install there; and a disc kept in the download folder is still found after the folder is moved, though /home is a link there.
