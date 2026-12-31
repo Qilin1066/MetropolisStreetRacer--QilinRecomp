@@ -554,6 +554,15 @@ int cmd_lift(const Args& a) {
                                   a.input, boot.sha256)};
     Cfg cfg(boot);
     cfg.run();
+    // A braf goes to a label of its own function: one whose labels weren't found stops the game when it
+    // is reached, with "a jump or call to an address with no function". A known build has none.
+    const std::vector<std::string> blind = cfg.blind_switches();
+    if (!blind.empty() && build != &kTestProgram && build != &kUnchecked) {
+        std::string list;
+        for (const std::string& s : blind) list += "\n  " + s;
+        throw Failure{std::format("{}: switches that would stop the game when they are reached "
+                                  "(KnownBuild::branch_tables, branches_to_functions):{}", a.input, list)};
+    }
     // An unchecked build: the port's natives its game's part finds by their shape (the launcher's
     // replacement and the like), so that the game reaches them as a known build does.
     static std::vector<uint32_t> unchecked_replaced;
@@ -685,6 +694,7 @@ int cmd_lift(const Args& a) {
     std::println("{} of {} functions lifted ({}), {} instructions, into {} files in {}", lifted, total,
                  percent(lifted, total, 1), instructions, chunks, utf8_path(dir));
     if (replaced) std::println("{} replaced by the port's native code", replaced);
+    for (const std::string& s : blind) std::println("a switch that stops the game when it is reached, at {}", s);
     std::vector<std::pair<std::string, size_t>> sorted(reasons.begin(), reasons.end());
     std::ranges::sort(sorted, [](const auto& x, const auto& y) { return x.second > y.second; });
     for (const auto& [why, n] : sorted) std::println("{:>6}  {}", n, why);

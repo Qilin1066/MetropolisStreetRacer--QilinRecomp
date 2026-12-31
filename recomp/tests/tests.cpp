@@ -371,6 +371,153 @@ void test_cfg() {
     const auto& fns = cfg.functions();
     CHECK(fns.size() == 5);
     {
+        // Switches whose bound isn't beside the compare: the table ends at its first label (18
+        // Wheeler's 0x8C0DAB00 and 0x8C076A40).
+        const BootFile early = program({
+            /* 00 */ 0xE102,          // mov #2,r1        (the bound, a block earlier)
+            /* 02 */ 0x2448,          // tst r4,r4
+            /* 04 */ 0x890C,          // bt 0x20
+            /* 06 */ 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+            /* 10 */ 0x3516,          // cmp/hi r1,r5
+            /* 12 */ 0x8905,          // bt 0x20
+            /* 14 */ 0xC701,          // mova 0x1c,r0
+            /* 16 */ 0x015C,          // mov.b @(r0,r5),r1
+            /* 18 */ 0x611C,          // extu.b r1,r1
+            /* 1a */ 0x0123,          // braf r1
+            /* 1c */ 0x0009,          // (the slot)
+            /* 1e */ 0x0009,
+            /* 20 */ 0x000B, 0x0009,  // rts ; nop
+        });
+        Cfg none(early);              // its table (at 0x1c) isn't one: the braf stays unresolved
+        none.run();
+        CHECK(none.functions().at(B).jtabs.empty() && none.functions().at(B).itails.size() == 1);
+        CHECK(none.blind_switches().size() == 1);
+        const BootFile spoken = program({
+            /* 00 */ 0xE102,          // mov #2,r1
+            /* 02 */ 0x2448,          // tst r4,r4
+            /* 04 */ 0x890D,          // bt 0x22
+            /* 06 */ 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+            /* 10 */ 0x3516,          // cmp/hi r1,r5
+            /* 12 */ 0x8906,          // bt 0x22
+            /* 14 */ 0xC702,          // mova 0x20,r0
+            /* 16 */ 0x0009,
+            /* 18 */ 0x015C,          // mov.b @(r0,r5),r1
+            /* 1a */ 0x611C,          // extu.b r1,r1
+            /* 1c */ 0x0123,          // braf r1
+            /* 1e */ 0x0009,
+            /* 20 */ 0x0408, 0x0002,  // 0x28, 0x24, 0x22 (inside the table: not one)
+            /* 24 */ 0xE001, 0x0009,  // mov #1,r0
+            /* 28 */ 0x000B, 0x0009,  // rts ; nop
+        });
+        Cfg misplaced(spoken);        // a nop between mova and the load: another shape, left alone
+        misplaced.run();
+        CHECK(misplaced.functions().at(B).jtabs.empty());
+        const BootFile lines = program({
+            /* 00 */ 0xE102,          // mov #2,r1
+            /* 02 */ 0x2448,          // tst r4,r4
+            /* 04 */ 0x8910,          // bt 0x28
+            /* 06 */ 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+            /* 10 */ 0x0009,
+            /* 12 */ 0x3516,          // cmp/hi r1,r5
+            /* 14 */ 0x8908,          // bt 0x28
+            /* 16 */ 0xC702,          // mova 0x20,r0
+            /* 18 */ 0x015C,          // mov.b @(r0,r5),r1
+            /* 1a */ 0x611C,          // extu.b r1,r1
+            /* 1c */ 0x0123,          // braf r1
+            /* 1e */ 0x0009,
+            /* 20 */ 0x0804, 0x0006,  // 0x24, 0x28, 0x26, and a zero (padding)
+            /* 24 */ 0xE001,          // mov #1,r0
+            /* 26 */ 0xE002,          // mov #2,r0
+            /* 28 */ 0x000B, 0x0009,  // rts ; nop
+        });
+        Cfg spoken_cfg(lines);
+        spoken_cfg.run();
+        const Function& fn = spoken_cfg.functions().at(B);
+        CHECK(fn.itails.empty() && fn.jtabs.size() == 1);
+        CHECK(spoken_cfg.blind_switches().empty());  // (three labels, as the compare with 2 allows)
+        if (fn.jtabs.size() == 1) CHECK((fn.jtabs[0].targets == std::vector<uint32_t>{B + 0x24, B + 0x28, B + 0x26}));
+        // The delayed branch, and offsets of two bytes scaled after the mova.
+        const BootFile delayed = program({
+            /* 00 */ 0xE112,          // mov #18,r1
+            /* 02 */ 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+            /* 10 */ 0x3216,          // cmp/hi r1,r2
+            /* 12 */ 0x8D09,          // bt.s 0x28
+            /* 14 */ 0x6EF3,          // mov r15,r14
+            /* 16 */ 0xC702,          // mova 0x20,r0
+            /* 18 */ 0x322C,          // add r2,r2
+            /* 1a */ 0x012D,          // mov.w @(r0,r2),r1
+            /* 1c */ 0x0123,          // braf r1
+            /* 1e */ 0x0009,
+            /* 20 */ 0x0008, 0x0006,  // 0x28, 0x26
+            /* 24 */ 0x0009,          // (padding: an odd target)
+            /* 26 */ 0xE001,          // mov #1,r0
+            /* 28 */ 0x000B, 0x0009,  // rts ; nop
+        });
+        Cfg delayed_cfg(delayed);
+        delayed_cfg.run();
+        const Function& d = delayed_cfg.functions().at(B);
+        CHECK(d.itails.empty() && d.jtabs.size() == 1);
+        if (d.jtabs.size() == 1) CHECK((d.jtabs[0].targets == std::vector<uint32_t>{B + 0x28, B + 0x26}));
+        // Its compare allows 19: a table cut short is told, not lifted without a word.
+        CHECK(d.odd_tables == (std::map<uint32_t, uint32_t>{{B + 0x1C, 19u}}) && delayed_cfg.blind_switches().size() == 1);
+        // A bound no analysis knows (an argument's), and the default's code straight after the table,
+        // named by no entry: its bytes aren't read as labels.
+        const BootFile after_default = program({
+            0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+            /* 10 */ 0x3566,          // cmp/hi r6,r5
+            /* 12 */ 0x8906,          // bt 0x22
+            /* 14 */ 0xC702,          // mova 0x20,r0
+            /* 16 */ 0x015C,          // mov.b @(r0,r5),r1
+            /* 18 */ 0x611C,          // extu.b r1,r1
+            /* 1a */ 0x0123,          // braf r1
+            /* 1c */ 0x0009, 0x0009,
+            /* 20 */ 0x0C0A,          // 0x28, 0x2a
+            /* 22 */ 0x0E0C,          // mov.b @(r0,r0),r14 (as labels: 0x2a, 0x2c)
+            /* 24 */ 0x000B, 0x0009,  // rts ; nop
+            /* 28 */ 0xE001,          // mov #1,r0
+            /* 2a */ 0x000B, 0x0009,  // rts ; nop
+        });
+        Cfg default_cfg(after_default);
+        default_cfg.run();
+        const Function& w = default_cfg.functions().at(B);
+        CHECK(w.itails.empty() && w.jtabs.size() == 1 && default_cfg.blind_switches().empty());
+        if (w.jtabs.size() == 1) CHECK((w.jtabs[0].targets == std::vector<uint32_t>{B + 0x28, B + 0x2A}));
+        // Such a bound, and a label before the table: what was cut off is told.
+        const BootFile backward = program({
+            0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+            /* 10 */ 0x3566,          // cmp/hi r6,r5
+            /* 12 */ 0x8906,          // bt 0x22
+            /* 14 */ 0xC701,          // mova 0x1c,r0
+            /* 16 */ 0x015C,          // mov.b @(r0,r5),r1
+            /* 18 */ 0x0123,          // braf r1
+            /* 1a */ 0x0009,
+            /* 1c */ 0x0406, 0x06E4,  // 0x22, 0x20, 0x00, 0x22
+            /* 20 */ 0xE001,          // mov #1,r0
+            /* 22 */ 0x000B, 0x0009,  // rts ; nop
+        });
+        Cfg backward_cfg(backward);
+        backward_cfg.run();
+        CHECK(backward_cfg.functions().at(B).odd_tables == (std::map<uint32_t, uint32_t>{{B + 0x18, 0u}}));
+        CHECK(backward_cfg.blind_switches().size() == 1);
+        // Branches run through, their index masked and scaled at once, with work in their slots
+        // (18 Wheeler's 0x8C13F91E).
+        const BootFile branches = program({
+            /* 00 */ 0x6043,          // mov r4,r0
+            /* 02 */ 0xC904,          // and #4,r0
+            /* 04 */ 0x0023,          // braf r0
+            /* 06 */ 0x0009,
+            /* 08 */ 0xA002, 0x0009,  // bra 0x10 ; nop
+            /* 0c */ 0xA002, 0x4F22,  // bra 0x14 ; sts.l pr,@-r15
+            /* 10 */ 0x000B, 0x0009,  // rts ; nop
+            /* 14 */ 0x000B, 0x4F26,  // rts ; lds.l @r15+,pr
+        });
+        Cfg branch_cfg(branches);
+        branch_cfg.run();
+        const Function& b = branch_cfg.functions().at(B);
+        CHECK(b.itails.empty() && b.jtabs.size() == 1);
+        if (b.jtabs.size() == 1) CHECK((b.jtabs[0].targets == std::vector<uint32_t>{B + 0x08, B + 0x0C}));
+    }
+    {
         // The compare bounds the signed byte table across two scheduled literal loads.
         const BootFile byte_switch = program({0xE103, 0x3216, 0xD308, 0xD408, 0x890B, 0xC702, 0x022C, 0x0223,
                                                0x0009, 0x0009, 0x0806, 0x0E0A, 0xE001, 0xE002, 0xE003, 0x0009,

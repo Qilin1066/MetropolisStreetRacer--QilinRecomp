@@ -271,26 +271,97 @@ bool Cfg::resolve_indexed_table(uint32_t at, JumpTable& out) const {
     return false;
 }
 
+// The same switches where the bound isn't in the instructions just before the compare: it was set
+// in an earlier block, is the value the selector was just found equal to (`cmp/eq #4,r0 ; bt` and
+// then `cmp/hi r0,r5`), or sits behind moves scheduled in between, or the branch is a delayed one.
+// The table says its own length then: GCC puts it straight after the braf and the first of its
+// labels straight after it, so it ends at the lowest target its entries name, or before that at an
+// entry that names none (its padding). 18 Wheeler's 0x8C0DAB00 has three such switches, which pick
+// a driver's words at the end of a match; each was lifted as a jump to an address with no function.
+bool Cfg::resolve_unbounded_table(uint32_t at, JumpTable& out) const {
+    if (at < boot_.base() + 8) return false;
+    const Insn branch = insn(at), extension = insn(at - 2);
+    const bool unsigned_offset = extension.op == Op::extu_b || extension.op == Op::extu_w;
+    uint32_t pc = at - (unsigned_offset ? 4u : 2u);
+    const Insn load = insn(pc);
+    if (branch.op != Op::braf || load.n() != branch.n() || load.m() == 0 ||
+        (load.op != Op::mov_b_load_r0 && load.op != Op::mov_w_load_r0)) return false;
+    const unsigned index = load.m();
+    const uint32_t width = load.op == Op::mov_b_load_r0 ? 1u : 2u;
+    if (unsigned_offset && (extension.n() != branch.n() || extension.m() != branch.n() ||
+                           (extension.op == Op::extu_b) != (width == 1))) return false;
+    pc -= 2;
+    const auto scales = [&](const Insn& in) {
+        return in.n() == index && (in.op == Op::shll || (in.op == Op::add && in.m() == index));
+    };
+    bool scaled = width == 1;
+    if (!scaled && scales(insn(pc))) scaled = true, pc -= 2;
+    const uint32_t mova_at = pc;
+    if (insn(mova_at).op != Op::mova) return false;
+    const uint32_t table = insn(mova_at).pc_address(mova_at);
+    if (table < at + 4 || table > at + 6) return false;
+    // A compare of the index (or of what it was copied from) and the branch it decides.
+    unsigned selector = index;
+    bool guarded = false, compared = false;
+    uint32_t first = boot_.end();  // the lowest label: the table ends before it
+    for (uint32_t back = 2; back <= 24 && !compared && mova_at - back >= boot_.base(); back += 2) {
+        const Insn in = insn(mova_at - back);
+        if (!in.valid()) return false;
+        const bool conditional = in.op == Op::bt || in.op == Op::bf || in.op == Op::bt_s || in.op == Op::bf_s;
+        // Where these branches go is code too: the default's, which no entry need name.
+        if (conditional || in.op == Op::bra)
+            if (const uint32_t label = in.branch_target(mova_at - back); label > table) first = std::min(first, label);
+        if (conditional) guarded = true;
+        else if (in.op == Op::mov && in.n() == selector) selector = in.m();
+        else if (!scaled && scales(in)) scaled = true;
+        else if (in.op == Op::cmp_hi || in.op == Op::cmp_hs) compared = in.n() == selector, out.compare = mova_at - back;
+        else if (sh4::gpr_writes(in) & (1u << selector)) return false;
+    }
+    if (!guarded || !compared || !scaled) return false;
+    out = {at, table, {}, width, out.compare};
+    uint32_t a = table;
+    for (; a + width <= first && boot_.mapped(a, width); a += width) {
+        const uint32_t raw = width == 1 ? boot_.u8(a) : boot_.u16(a);
+        const int displacement = unsigned_offset ? static_cast<int>(raw) :
+            width == 1 ? static_cast<int8_t>(raw) : static_cast<int16_t>(raw);
+        const uint32_t target = at + 4 + static_cast<uint32_t>(displacement);
+        if (!in_image(target) || target < a + width) break;
+        first = std::min(first, target);
+        out.targets.push_back(target);
+    }
+    // All of it was read if only padding (zeros or a nop) is left before the first label.
+    out.whole = first - a < 4;
+    for (; out.whole && a < first; ++a)
+        if (const uint8_t left = boot_.u8(a); left != 0 && !(left == 9 && (a & 1) == 0)) out.whole = false;
+    return out.targets.size() >= 2;
+}
+
+// A table of branches run through: braf into `bra label ; slot` pairs, one for each index, an empty
+// one two nops. Its length is the mask the index was just cut to (`and #7,r0 ; shll2 r0`, or
+// `and #28,r0`, scaled already), or the known build's.
 bool Cfg::resolve_branch_table(uint32_t at, JumpTable& out) const {
     if (at < boot_.base() + 4) return false;
     const Insn mask = insn(at - 4), scale = insn(at - 2);
     const uint32_t table = at + 4;
     uint32_t count = 0;
+    bool masked = true;
     if (insn(at).n() == 0 && mask.op == Op::and_imm && scale.op == Op::shll2 && scale.n() == 0) {
         count = mask.imm8() + 1;
+    } else if (insn(at).n() == 0 && scale.op == Op::and_imm && (scale.imm8() & 3) == 0) {
+        count = scale.imm8() / 4 + 1;
     } else if (build_) {
         const auto known = std::ranges::find(build_->branch_tables, table, &CodeTableRange::address);
-        if (known != build_->branch_tables.end()) count = known->count;
+        if (known != build_->branch_tables.end()) count = known->count, masked = false;
     }
-    if (count < 2 || (count & (count - 1)) != 0 || !boot_.mapped(table, count * 4)) return false;
+    if (count < 2 || (masked && (count & (count - 1)) != 0) || !boot_.mapped(table, count * 4)) return false;
     out = {at, table, {}, 0};
     bool branches = false;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t entry = table + 4 * i;
-        if (insn(entry + 2).op != Op::nop) return false;
-        const Insn first = insn(entry);
-        if (first.op == Op::bra && in_image(first.branch_target(entry))) branches = true;
-        else if (first.op != Op::nop) return false;
+        const Insn first = insn(entry), slot = insn(entry + 2);
+        if (first.op == Op::bra && in_image(first.branch_target(entry)) && slot.valid() &&
+            !(sh4::spec(slot.op).flags & sh4::kBranch)) branches = true;
+        else if (first.op != Op::nop || slot.op != Op::nop) return false;
         out.targets.push_back(entry);
     }
     return branches;
@@ -593,7 +664,8 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
                     exits(fp, known, record);
                 }
             } else if (in.op == Op::braf && !constant(in.n()) &&
-                       (resolve_table(pc, table) || resolve_indexed_table(pc, table) || resolve_branch_table(pc, table))) {
+                       (resolve_table(pc, table) || resolve_indexed_table(pc, table) || resolve_unbounded_table(pc, table) ||
+                        resolve_branch_table(pc, table))) {
                 State s = after;
                 s.forget(static_cast<uint16_t>(1u | 1u << insn(pc - 2).m()));
                 for (const uint32_t t : table.targets) edge(t, s);
@@ -682,6 +754,20 @@ Function Cfg::explore(uint32_t start, uint32_t bound) const {
         v->erase(std::unique(v->begin(), v->end()), v->end());
     }
     std::ranges::sort(f.jtabs, {}, &JumpTable::at);
+    // A label placed before its table would have cut the table short (resolve_unbounded_table): where
+    // the bound is known at the compare, it says how many there are. Where it isn't, what follows the
+    // table's last label does.
+    for (const JumpTable& t : f.jtabs) {
+        if (!t.compare) continue;
+        const auto state = in.find(t.compare);
+        const Insn compare = insn(t.compare);
+        if (state == in.end() || !state->second.has(compare.m())) {
+            if (!t.whole) f.odd_tables[t.at] = 0;
+            continue;
+        }
+        const uint32_t allowed = state->second.value[compare.m()] + (compare.op == Op::cmp_hi ? 1u : 0u);
+        if (allowed != t.targets.size()) f.odd_tables[t.at] = allowed;
+    }
     f.end = f.insns.empty() ? start : f.insns.back() + 2;
     return f;
 }
@@ -1236,6 +1322,26 @@ std::string Cfg::trial(uint32_t a) const {
              : acceptable(f, kinds, false)                                ? "would be accepted\n"
                                                                           : "would be accepted where a pointer names it\n";
     return s;
+}
+
+std::vector<std::string> Cfg::blind_switches() const {
+    std::vector<std::string> out;
+    const auto to_functions = [&](uint32_t at) {
+        return build_ && std::ranges::any_of(build_->branches_to_functions, [&](const BranchToFunctions& b) {
+            return b.at == at && std::ranges::all_of(b.targets, [&](uint32_t t) { return funcs_.contains(t); });
+        });
+    };
+    for (const auto& [start, f] : funcs_) {
+        for (const uint32_t pc : f.itails)
+            if (insn(pc).op == Op::braf && !to_functions(pc))
+                out.push_back(std::format("{:08x}, in {:08x}: its labels weren't found", pc, start));
+        for (const auto& [pc, allowed] : f.odd_tables) {
+            const auto table = std::ranges::find(f.jtabs, pc, &JumpTable::at);
+            out.push_back(std::format("{:08x}, in {:08x}: {} labels found, and {}", pc, start, table->targets.size(),
+                                      allowed ? std::format("its compare allows {}", allowed) : "more may follow them"));
+        }
+    }
+    return out;
 }
 
 void Cfg::find_suspects() {

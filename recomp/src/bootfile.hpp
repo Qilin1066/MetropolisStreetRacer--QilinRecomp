@@ -14,6 +14,7 @@
 // Runtime code: no std::format (see CMakeLists.txt).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -69,6 +70,12 @@ struct CodeTableRange {
     uint32_t stride = 4;  // bytes between callback pointers
 };
 
+// A braf whose offset is chosen outside its function, among whole functions: no switch to resolve.
+struct BranchToFunctions {
+    uint32_t at;
+    std::array<uint32_t, 3> targets;
+};
+
 struct JumpReturn {
     uint32_t jump;
     uint32_t resume;
@@ -122,6 +129,7 @@ struct KnownBuild {
     std::span<const FunctionRange> function_ranges = {};
     std::span<const CodeTableRange> callback_tables = {};
     std::span<const CodeTableRange> branch_tables = {};
+    std::span<const BranchToFunctions> branches_to_functions = {};
     std::span<const JumpReturn> jump_returns = {};
     uint32_t sound_driver_offset = 0;  // ARM program embedded in this boot file
     uint32_t sound_driver_size = 0;

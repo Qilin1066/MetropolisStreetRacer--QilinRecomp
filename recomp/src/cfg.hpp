@@ -75,6 +75,8 @@ struct JumpTable {
     uint32_t table = 0;             // table address
     std::vector<uint32_t> targets;  // in index order
     uint32_t entry = 2;             // data bytes per entry, zero for an executable branch table
+    uint32_t compare = 0;           // where its length was read from the table itself: the compare that bounds the index
+    bool whole = true;              // and nothing but padding is left between the labels read and the code after them
     uint32_t end() const { return table + entry * static_cast<uint32_t>(targets.size()); }
 };
 
@@ -109,6 +111,7 @@ struct Function {
     std::vector<uint32_t> icalls;   // jsr/bsrf through a register that isn't constant: indirect calls
     std::vector<uint32_t> itails;   // jmp/braf likewise: indirect tail calls, or a jump table not recognised
     std::vector<JumpTable> jtabs;
+    std::map<uint32_t, uint32_t> odd_tables;  // braf -> entries its compare allows, where the table found has another number (0: not known, and there may be more)
     std::map<uint32_t, uint32_t> jumps;  // constant jmp/braf followed inside the function: pc -> target (cached)
     std::vector<uint32_t> bad;      // reached a word that isn't an instruction, or left the image
     std::vector<uint32_t> bad_slots;      // delayed branches whose slot is missing or illegal there
@@ -250,8 +253,16 @@ private:
     bool seed_gaps();
     bool seed_data_pointers();
     void find_suspects();
+public:
+    // The switches that would stop the game when reached: a braf whose labels weren't found, and a
+    // table with another length than its compare says. A line each. (A known build's
+    // branches_to_functions are none, if every target is a function.)
+    std::vector<std::string> blind_switches() const;
+
+private:
     bool resolve_table(uint32_t at, JumpTable& out) const;
     bool resolve_indexed_table(uint32_t at, JumpTable& out) const;
+    bool resolve_unbounded_table(uint32_t at, JumpTable& out) const;
     bool resolve_branch_table(uint32_t at, JumpTable& out) const;
     // A table of absolute addresses jumped through: mov.l Ltab,rT; mov.l @(r0,rT),rT; [one
     // instruction]; jmp @rT, its entries pointing just after the jmp, before the table (the C
