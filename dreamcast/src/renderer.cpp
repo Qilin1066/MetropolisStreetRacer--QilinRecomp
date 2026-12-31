@@ -162,24 +162,33 @@ constexpr uint32_t v_size(uint32_t tsp) { return 8u << (tsp & 7u); }
 // Filter, clamp and flip, then the mip-map D adjust: what a sampler is made from.
 constexpr uint32_t sampler_bits(uint32_t tsp) { return ((tsp >> 13) & 0x3Fu) | ((tsp >> 8) & 0xFu) << 6; }
 
-// At 1x the console samples pixel-aligned, one-texel-per-pixel quads at texel
-// centers. Upscaling introduces samples between those centers and the edge,
-// where repeat filtering can pull in the opposite edge of a texture tile.
-bool quad_texel_centers(const ta::Vertex* v, uint32_t width, uint32_t height) {
-    if (v[0].z != v[1].z || v[0].z != v[2].z || v[0].z != v[3].z) return false;
-    const auto horizontal = std::find_if(v + 1, v + 4, [&](const auto& p) { return p.y == v[0].y && p.x != v[0].x; });
-    const auto vertical = std::find_if(v + 1, v + 4, [&](const auto& p) { return p.x == v[0].x && p.y != v[0].y; });
-    if (horizontal == v + 4 || vertical == v + 4) return false;
-    const float dx = horizontal->x - v[0].x, dy = vertical->y - v[0].y;
-    const float du = horizontal->u[0] - v[0].u[0], dv = vertical->v[0] - v[0].v[0];
-    if (std::abs(du) * float(width) != std::abs(dx) || std::abs(dv) * float(height) != std::abs(dy)) return false;
+// A quad drawn one texel a pixel, upright, at whole pixels and one depth: a tile of a picture, a letter, a
+// panel (a strip A, B, C, D whose A-B and A-C are sides, whichever way round). The console samples it at the
+// texels' centres alone. Drawn larger, there are samples between the outermost centres and its edges too,
+// where filtering takes in what lies beyond: the other end of a repeated texture, or the tile kept beside this
+// one in the same texture. A line showed along the edge (MetropolisStreetRacer--QilinRecomp#15).
+bool pixel_quad(const ta::Vertex* v, uint32_t width, uint32_t height, bool gouraud) {
+    const bool across = v[1].y == v[0].y && v[2].x == v[0].x;
+    if (!across && !(v[1].x == v[0].x && v[2].y == v[0].y)) return false;
+    const auto& h = across ? v[1] : v[2];  // the corner beside the first, and the one above or below it
+    const auto& d = across ? v[2] : v[1];
+    if (v[3].x != h.x || v[3].y != d.y || h.x == v[0].x || d.y == v[0].y) return false;
+    if (h.u[0] == v[0].u[0] || h.v[0] != v[0].v[0] || d.v[0] == v[0].v[0] || d.u[0] != v[0].u[0] ||
+        v[3].u[0] != h.u[0] || v[3].v[0] != d.v[0]) return false;
+    if (std::abs(h.u[0] - v[0].u[0]) * float(width) != std::abs(h.x - v[0].x) ||
+        std::abs(d.v[0] - v[0].v[0]) * float(height) != std::abs(d.y - v[0].y)) return false;
     for (size_t i = 0; i < 4; ++i) {
         const auto& p = v[i];
-        if (std::floor(p.x) != p.x || std::floor(p.y) != p.y ||
-            !(p.u[0] >= 0.0f && p.u[0] <= 1.0f && p.v[0] >= 0.0f && p.v[0] <= 1.0f) ||
-            (p.x - v[0].x) * du != (p.u[0] - v[0].u[0]) * dx ||
-            (p.y - v[0].y) * dv != (p.v[0] - v[0].v[0]) * dy) return false;
+        if (p.z != v[0].z || std::floor(p.x) != p.x || std::floor(p.y) != p.y ||
+            !(p.u[0] >= 0.0f && p.u[0] <= 1.0f && p.v[0] >= 0.0f && p.v[0] <= 1.0f)) return false;
     }
+    // Colours that run evenly over it (one colour, or a shade from side to side), which cutting it keeps. A flat
+    // strip's triangles have their last corners' colours: those of the two must be one.
+    for (size_t c = 0; c < 4; ++c)
+        if (!gouraud) {
+            if (v[2].base[0][c] != v[3].base[0][c] || v[2].offset[0][c] != v[3].offset[0][c]) return false;
+        } else if (std::abs(v[0].base[0][c] + v[3].base[0][c] - v[1].base[0][c] - v[2].base[0][c]) > 1e-4f ||
+            std::abs(v[0].offset[0][c] + v[3].offset[0][c] - v[1].offset[0][c] - v[2].offset[0][c]) > 1e-4f) return false;
     return true;
 }
 
@@ -630,6 +639,7 @@ struct Renderer::Impl {
     struct TextureBinding {
         uint64_t frame = 0, key = 0;
         VkDescriptorSet set = VK_NULL_HANDLE;
+        uint32_t width = 0, height = 0;  // the texture's as it is drawn: a pack's, or one made smaller
     };
     TextureBinding texture_bindings[256]{};
     template <uint32_t Count>
@@ -1732,17 +1742,18 @@ struct Renderer::Impl {
         dumps->done.clear();
     }
 
-    VkDescriptorSet binding_for(const Source& src, uint32_t tsp, uint32_t tcw, uint32_t sampler) {
+    const TextureBinding& binding_for(const Source& src, uint32_t tsp, uint32_t tcw) {
+        const uint32_t sampler = sampler_bits(tsp);
         const uint32_t variant = (tsp & 0x3Fu) | sampler << 6;
         const uint64_t key = uint64_t{tcw} | uint64_t{variant} << 32;
         const uint32_t bucket = ((tcw ^ (variant * 0x85EBCA6Bu)) * 0x9E3779B1u) >> 24;
         TextureBinding& binding = texture_bindings[bucket];
         // Stride and palette format are fixed within a render. On the next
         // render the texture cache checks VRAM and palette changes again.
-        if (binding.frame == frame && binding.key == key) return binding.set;
-        const VkDescriptorSet set = set_for(texture_for(src, tsp, tcw), sampler);
-        binding = {frame, key, set};
-        return set;
+        if (binding.frame == frame && binding.key == key) return binding;
+        Texture& texture = texture_for(src, tsp, tcw);
+        binding = {frame, key, set_for(texture, sampler), texture.image.width, texture.image.height};
+        return binding;
     }
 
     // Texture packs: see Renderer::set_texture_packs.
@@ -1952,9 +1963,12 @@ struct Renderer::Impl {
         const float ui = d.overlay && !d.hud.frame ? aspect::ui_scale(src.widen) : 1.0f;
         const float scale_x = d.hud.frame && !d.hud.frame_vertical ? src.widen : ui;
         const float move_y = d.overlay ? (1.0f - ui) * float(src.height) * 0.5f : 0.0f;
-        HostVertex* const first_vertex = vertices.room(gouraud ? s.count : size_t{s.count - 2} * 3);
+        const bool cut = s.textured && s.count == 4 && !background && !s.two_volumes && (scale > 1 || ui != 1.0f) && !d.hud.frame &&
+                         !d.hud.frame_sliced && ((tsp >> 13) & 3u) != 0 && !texture::mipmapped(s.tcw[vol]) &&
+                         pixel_quad(v, u_size(tsp), v_size(tsp), gouraud);
+        HostVertex* const first_vertex = vertices.room(cut ? 16 : gouraud ? s.count : size_t{s.count - 2} * 3);
         HostVertex* next_vertex = first_vertex;
-        uint32_t* const first_index = indices.room(size_t{s.count - 2} * 3);
+        uint32_t* const first_index = indices.room(cut ? 54 : size_t{s.count - 2} * 3);
         uint32_t* triangle = first_index;
         const uint32_t vertex_base = uint32_t(vertices.size());
         const auto add = [&](const ta::Vertex& a, const ta::Vertex& c) {
@@ -1975,7 +1989,57 @@ struct Renderer::Impl {
         uint32_t emitted[3] = {~0u, ~0u, ~0u};
         // Check each vertex once.
         uint32_t valid = uint32_t(sane(v[0], vol)) << 1 | uint32_t(sane(v[1], vol));
-        for (uint32_t i = 0; i + 2 < s.count; ++i) {
+        // A pixel_quad is cut in nine: its middle between the outermost texels' centres, and round it a border
+        // that keeps to those centres, so that nothing from beyond its own texels is filtered in.
+        uint32_t strip_triangles = s.count - 2;
+        if (cut) {
+            bool shown = sane(v[0], vol) && sane(v[1], vol) && sane(v[2], vol) && sane(v[3], vol);
+            if (!shown) stats.dropped += 2;
+            const float area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
+            if (shown && cull != 0 && (cull == 1 ? std::fabs(area) < src.cull_value : cull == 2 ? area < 0.0f : area > 0.0f)) {
+                stats.culled += 2;
+                shown = false;
+            }
+            if (shown) {
+                const TextureBinding& texture = binding_for(src, tsp, s.tcw[vol]);
+                const bool across = v[1].y == v[0].y;
+                // Half a texel, as a part of the way from the first corner to the second and to the third.
+                const auto inset = [&](const ta::Vertex& to) {
+                    const float half = to.u[0] != v[0].u[0] ? 0.5f / (float(std::max(texture.width, 1u)) * std::fabs(to.u[0] - v[0].u[0]))
+                                                            : 0.5f / (float(std::max(texture.height, 1u)) * std::fabs(to.v[0] - v[0].v[0]));
+                    return std::min(half, 0.5f);
+                };
+                const float near_b = inset(v[1]), near_c = inset(v[2]);
+                const float along_b[4] = {0.0f, near_b, 1.0f - near_b, 1.0f}, along_c[4] = {0.0f, near_c, 1.0f - near_c, 1.0f};
+                const auto mix = [](float a, float b, float c, float to_b, float to_c) { return a + (b - a) * to_b + (c - a) * to_c; };
+                for (uint32_t row = 0; row < 4; ++row)
+                    for (uint32_t column = 0; column < 4; ++column) {
+                        const float b = along_b[column], c = along_c[row];
+                        ta::Vertex p = v[0];
+                        if (across) p.x = mix(v[0].x, v[1].x, v[0].x, b, 0), p.y = mix(v[0].y, v[0].y, v[2].y, 0, c);
+                        else p.x = mix(v[0].x, v[0].x, v[2].x, 0, c), p.y = mix(v[0].y, v[1].y, v[0].y, b, 0);
+                        const float in_b = std::clamp(b, near_b, 1.0f - near_b), in_c = std::clamp(c, near_c, 1.0f - near_c);
+                        p.u[vol] = mix(v[0].u[vol], v[1].u[vol], v[2].u[vol], in_b, in_c);
+                        p.v[vol] = mix(v[0].v[vol], v[1].v[vol], v[2].v[vol], in_b, in_c);
+                        if (gouraud)
+                            for (uint32_t k = 0; k < 4; ++k) {
+                                p.base[vol][k] = mix(v[0].base[vol][k], v[1].base[vol][k], v[2].base[vol][k], b, c);
+                                p.offset[vol][k] = mix(v[0].offset[vol][k], v[1].offset[vol][k], v[2].offset[vol][k], b, c);
+                            }
+                        add(p, gouraud ? p : v[3]);
+                    }
+                const float depth_sum = 3.0f * clean_z(v[0].z);  // (as the strip's triangles have it)
+                for (uint32_t row = 0; row < 3; ++row)
+                    for (uint32_t column = 0; column < 3; ++column) {
+                        const uint32_t at = vertex_base + row * 4 + column;
+                        for (const uint32_t corner : {0u, 1u, 4u, 1u, 5u, 4u}) *triangle++ = at + corner;
+                        if (collect_depths) translucent_depths.insert(translucent_depths.end(), 2, std::bit_cast<uint32_t>(depth_sum));
+                    }
+                stats.triangles += 2;
+            }
+            strip_triangles = 0;
+        }
+        for (uint32_t i = 0; i < strip_triangles; ++i) {
             const ta::Vertex* t[3] = {&v[i], &v[i + 1], &v[i + 2]};
             // A vertex off in the infinite (or not a number) is the game's
             // business on the console, where the hardware draws nothing of
@@ -2018,16 +2082,7 @@ struct Renderer::Impl {
         vertices.added(size_t(next_vertex - first_vertex)), indices.added(size_t(triangle - first_index));
         d.count = uint32_t(indices.size()) - d.first;
         if (d.count == 0) return;
-        if (s.textured) {
-            uint32_t sampler = sampler_bits(tsp);
-            if (scale > 1 && s.count == 4 && !background && !s.two_volumes && (sampler & 3u) == 1 && (sampler & 12u) != 12u &&
-                !texture::mipmapped(s.tcw[vol]) && ui == 1.0f && scale_x == 1.0f && d.hud.y == 0.0f && !d.hud.frame_sliced &&
-                quad_texel_centers(v, u_size(tsp), v_size(tsp)))
-                sampler |= 12u;  // clamp U and V for pixel-mapped quads when upscaled
-            d.set = binding_for(src, tsp, s.tcw[vol], sampler);
-        } else {
-            d.set = set_for(white, 0);
-        }
+        d.set = s.textured ? binding_for(src, tsp, s.tcw[vol]).set : set_for(white, 0);
         // (Fragments of one draw at the same depth are blended in the order the GPU met them, which two
         // runs needn't share: sun glares lying over each other. An exact run draws each on its own, in order.)
         if (!draws.empty() && draws.back().same_state(d) && !(translucent && exact_time()) && draws.back().first + draws.back().count == d.first) draws.back().count += d.count;
