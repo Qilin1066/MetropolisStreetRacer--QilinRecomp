@@ -147,6 +147,12 @@ struct FoundDriver {
     const KnownBuild* build = nullptr;
 };
 std::optional<FoundDriver> find_sound_driver(std::span<const uint8_t> program);
+// The C library's setjmp in a program loaded at `base`, by its shape: it keeps the stack pointer,
+// the return address and the registers a call preserves (r8 to r14) through r4 and returns 0,
+// with no branch on the way. 0 if not exactly one routine does. An unchecked build has no table to
+// name it, and without it the library's threads stop at their first switch: a longjmp to a call of
+// setjmp needs that call lifted resumable.
+uint32_t find_setjmp(std::span<const uint8_t> program, uint32_t base);
 // An unchecked build's natives (qilin lift --unchecked): the functions the game's own part finds
 // in it by their shape, to replace as a known build's are (KnownBuild::replaced), given the
 // program loaded at `base` and its functions' starts (sorted). The game's known_builds.cpp sets

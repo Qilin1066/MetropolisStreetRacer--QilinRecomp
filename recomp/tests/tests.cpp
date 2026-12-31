@@ -285,6 +285,43 @@ BootFile program(std::initializer_list<unsigned> words) {
     return program_of(halves);
 }
 
+// setjmp by its shape (find_setjmp), in a program that isn't a known build (another region's).
+void test_find_setjmp() {
+    const std::vector<uint16_t> setjmp{
+        0x24F2, 0x14E1, 0x0E2A, 0x14E2, 0x5E41,                  // r15 at @r4, r14, pr by way of r14
+        0x14D3, 0x14C4, 0x14B5, 0x14A6, 0x1497, 0x1488, 0x1479,  // r13 to r7
+        0x006A, 0x1402, 0xF4FA, 0xF4EB, 0x000B, 0xE000};         // FPSCR, two floats; rts; mov #0,r0
+    const auto bytes = [](const std::vector<uint16_t>& code) {
+        std::vector<uint8_t> out;
+        for (const uint16_t w : code) out.push_back(static_cast<uint8_t>(w)), out.push_back(static_cast<uint8_t>(w >> 8));
+        return out;
+    };
+    // bsr to setjmp, at the program's start + 0x14; rts; and a function that stores r15 and r14 only.
+    std::vector<uint16_t> program{0xB008, 0x0009, 0x000B, 0x0009, 0x24F2, 0x14E1, 0x000B, 0xE000, 0x0009, 0x0009};
+    program.insert(program.end(), setjmp.begin(), setjmp.end());
+    CHECK(find_setjmp(bytes(program), kBootFileAddress) == kBootFileAddress + 0x14);
+    auto boot = BootFile::parse(bytes(program));
+    CHECK(boot.has_value());
+    if (boot) {
+        Cfg cfg(*boot);
+        cfg.run();
+        CHECK(cfg.setjmp() == kBootFileAddress + 0x14 && cfg.functions().contains(cfg.setjmp()));
+    }
+    // One that keeps a register less, or returns something else, isn't it; of two, neither is taken.
+    struct Edit {
+        size_t at;
+        uint16_t word;
+    };
+    for (const Edit& edit : {Edit{9, 0x0009}, Edit{17, 0xE001}, Edit{3, 0x0009}}) {
+        std::vector<uint16_t> other = program;
+        other[10 + edit.at] = edit.word;
+        CHECK(find_setjmp(bytes(other), kBootFileAddress) == 0);
+    }
+    program.insert(program.end(), setjmp.begin(), setjmp.end());
+    CHECK(find_setjmp(bytes(program), kBootFileAddress) == 0);
+    CHECK(find_setjmp({}, kBootFileAddress) == 0);
+}
+
 void test_cfg() {
     constexpr uint32_t B = 0x8C010000u;
     // Five functions, each found a different way.
@@ -3175,6 +3212,7 @@ int main() {
     test_decoder();
     test_ip_bin();
     test_boot_file();
+    test_find_setjmp();
     test_cfg();
     test_lifter();
     test_floating_point();

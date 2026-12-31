@@ -97,6 +97,37 @@ std::optional<FoundDriver> find_sound_driver(std::span<const uint8_t> program) {
     return std::nullopt;
 }
 
+uint32_t find_setjmp(std::span<const uint8_t> program, uint32_t base) {
+    const auto word = [&](size_t at) { return static_cast<uint32_t>(program[at] | program[at + 1] << 8); };
+    uint32_t found = 0;
+    for (size_t at = 0; at + 4 <= program.size(); at += 2) {
+        if (word(at) != 0x24F2u) continue;  // mov.l r15,@r4
+        uint32_t kept = 0;                  // r8 to r14, stored at @(4,r4) and up
+        bool returns_to = false, pr = false;
+        for (size_t k = 1; k < 64 && at + 2 * k + 4 <= program.size(); ++k) {
+            const uint32_t w = word(at + 2 * k);
+            if ((w & 0xFF00u) == 0x1400u) {  // mov.l Rm,@(disp,r4)
+                const uint32_t m = (w >> 4) & 15u;
+                if (m == 14 && pr) returns_to = true;
+                else if (m >= 8 && m <= 14) kept |= 1u << m;
+            } else if (w == 0x0E2Au) {  // sts pr,r14
+                pr = true;
+            } else if (w == 0x5E41u) {  // mov.l @(4,r4),r14
+                pr = false;
+            } else if (w == 0x000Bu) {  // rts; mov #0,r0
+                if (kept == 0x7F00u && returns_to && word(at + 2 * k + 2) == 0xE000u) {
+                    if (found) return 0;
+                    found = base + static_cast<uint32_t>(at);
+                }
+                break;
+            } else if ((w & 0xF000u) == 0xA000u || (w & 0xF000u) == 0xB000u || (w & 0xF900u) == 0x8900u || (w & 0xF0DFu) == 0x400Bu) {
+                break;  // bra, bsr, a conditional branch, jsr or jmp: another routine
+            }
+        }
+    }
+    return found;
+}
+
 const KnownBuild* known_build(std::string_view sha256_hex) {
     for (const KnownBuild& b : known_builds())
         if (b.sha256 == sha256_hex) return &b;

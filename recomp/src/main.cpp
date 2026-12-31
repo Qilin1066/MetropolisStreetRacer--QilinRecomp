@@ -558,6 +558,10 @@ int cmd_lift(const Args& a) {
     // replacement and the like), so that the game reaches them as a known build does.
     static std::vector<uint32_t> unchecked_replaced;
     static KnownBuild unchecked_found{};
+    if (build == &kUnchecked && cfg.functions().contains(cfg.setjmp())) {
+        unchecked_found.setjmp = cfg.setjmp();
+        std::println("{}: experimental build: the C library's setjmp found by its shape: {:08x}", a.input, cfg.setjmp());
+    }
     if (build == &kUnchecked && g_find_unchecked_replaced) {
         std::vector<uint32_t> starts;
         starts.reserve(cfg.functions().size());
@@ -565,12 +569,12 @@ int cmd_lift(const Args& a) {
         unchecked_replaced = g_find_unchecked_replaced(boot.file_image(), kBootFileAddress, starts);
         std::erase_if(unchecked_replaced, [&](uint32_t r) { return !cfg.functions().contains(r); });
         unchecked_found.replaced = unchecked_replaced;
-        build = &unchecked_found;
         std::string list;
         for (const uint32_t r : unchecked_replaced) list += std::format(" {:08x}", r);
         std::println("{}: experimental build: {} functions found by their shape, replaced by the port's native code:{}", a.input,
                      unchecked_replaced.size(), unchecked_replaced.empty() ? std::string(" none") : list);
     }
+    if (build == &kUnchecked) build = &unchecked_found;
     const Lifter lifter(cfg, build->setjmp, build->idle, build->frame_steps, build->variable_fp_bank);
     for (const uint32_t w : build->wrapped) {
         if (!cfg.functions().contains(w)) throw Failure{std::format("the wrapped function {:08x} (KnownBuild::wrapped) isn't a function", w)};

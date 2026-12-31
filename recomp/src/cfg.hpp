@@ -179,6 +179,7 @@ public:
     const BootFile& boot() const { return boot_; }
     uint8_t entry_mode() const { return entry_mode_; }  // the floating-point mode every function is entered with
     const std::map<uint32_t, Function>& functions() const { return funcs_; }
+    uint32_t setjmp() const { return setjmp_; }
     const std::vector<Suspect>& suspects() const { return suspects_; }
     const std::vector<uint32_t>& rejected() const { return rejected_; }  // weak candidates that weren't clean
     Coverage coverage() const;
@@ -259,6 +260,7 @@ private:
 
     const BootFile& boot_;
     const KnownBuild* build_;
+    uint32_t setjmp_;  // the known build's, or the one find_setjmp finds (0: none)
     uint8_t entry_mode_ = 0;             // FPSCR.PR, SZ, FR every function is entered with
     // Each function's exit mode, as explore found it last (start -> bits, known bits): callers go on
     // in it after a direct call. Settled by run(), to a fixed point.

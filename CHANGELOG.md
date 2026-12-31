@@ -12,6 +12,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 ## [Unreleased]
 
 - Above the original 30 frames a second, cars and the view move evenly from picture to picture, also in turns: how far they move goes by the pace the pictures are shown at, no longer by the moment the PC began each one (#14).
+- Experimental builds (a disc from another region or version): the switch between the game's library tasks is now recognised by its shape. Without it, such a build stops the first time those tasks take turns.
 - Settings: a file cut short by a power cut is taken from the last good copy, as an empty one already was.
 - Windows: earlier saves are kept in a very long data folder too.
 - Android: **Restore saves** waits for a game that is still closing, so that its last save doesn't replace the restored ones.

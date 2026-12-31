@@ -122,7 +122,9 @@ std::string percent(uint64_t part, uint64_t whole, int decimals) {
     return std::format("{}.{:0{}}%", scaled / scale, scaled % scale, decimals);
 }
 
-Cfg::Cfg(const BootFile& boot) : boot_(boot), build_(known_build(boot.sha256)) {
+Cfg::Cfg(const BootFile& boot)
+    : boot_(boot), build_(known_build(boot.sha256)),
+      setjmp_(build_ ? build_->setjmp : find_setjmp(boot.file_image(), kBootFileAddress)) {
     const std::span<const uint8_t> image = boot.image();
     decoded_.reserve(image.size() / 2);
     for (size_t i = 0; i + 2 <= image.size(); i += 2) decoded_.push_back(sh4::decode(read_le16(image.data() + i)));
@@ -850,12 +852,12 @@ bool Cfg::splittable(uint32_t t) const {
     // (A function entered in the interrupted code's or its caller's mode, the exception entry
     // above all, is kept whole: its parts would be analysed as entered in the program's mode.)
     if (!o.clean() || o.insns.empty() || o.arbitrary_fp_entry) return false;
+    // (A function calling setjmp is lifted resumable at the call: kept whole.)
+    if (setjmp_ && (o.start == setjmp_ || std::ranges::any_of(o.calls, [&](const auto& call) { return call.second == setjmp_; })))
+        return false;
     if (build_) {
         const auto names = [&](std::span<const uint32_t> list) { return std::ranges::find(list, o.start) != list.end(); };
-        if (o.start == build_->setjmp || names(build_->replaced) || names(build_->wrapped)) return false;
-        // (A function calling setjmp is lifted resumable at the call: kept whole.)
-        if (build_->setjmp && std::ranges::any_of(o.calls, [&](const auto& call) { return call.second == build_->setjmp; }))
-            return false;
+        if (names(build_->replaced) || names(build_->wrapped)) return false;
         for (const auto& range : build_->function_ranges)
             if (range.entry == o.start) return false;
     }
