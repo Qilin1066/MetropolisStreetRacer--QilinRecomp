@@ -58,6 +58,18 @@ void decode(const Params& p, const uint8_t* data, uint32_t* out);
 // square).
 void decode_level(const Params& p, const uint8_t* data, uint32_t level, uint32_t* out);
 
+// What names a texture by its picture alone (texture packs): zeroes in the
+// `bytes(p)` bytes at `data` everything no level of it reads, which holds
+// whatever video memory had there before: the three texels a mip-mapped one
+// starts with (6 bytes, 3 for 8-bit palette indices, one and a half for 4-bit
+// ones), the codebook entries no index names (a small codebook lies over the
+// end of what is stored before it), and a strided row's end past the width.
+// The decoded picture stays the same.
+void blank_unread(const Params& p, uint8_t* data);
+// A paletted texture's colours as its texels name them: out's palette_count
+// entries, zero for those no texel names (other textures use them).
+void palette_read(const Params& p, const uint8_t* data, uint32_t* out);
+
 // The place of texel (x, y) in a twiddled w x h texture.
 uint32_t twiddle(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 // The same as a column's part and a row's: twiddle(x, y, w, h) is

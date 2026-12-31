@@ -124,6 +124,9 @@ public:
     // list's per-pixel sort are as before. Nothing to do while unchanged.
     void set_msaa(unsigned samples);
     void set_scale(uint32_t scale);
+    // The textures the last picture didn't use, given back to the system (a phone short of memory, the app
+    // leaving the front): how many. They are decoded again from video memory when next drawn.
+    uint32_t release_unused();
     // What was lowered since the last call because the graphics card had no memory for it, in words
     // for the player; empty: nothing. It stays so until another scale or sample count is set.
     std::string take_refusal();

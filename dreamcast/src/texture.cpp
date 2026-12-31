@@ -400,4 +400,36 @@ void decode_level(const Params& p, const uint8_t* data, uint32_t level, uint32_t
     });
 }
 
+void blank_unread(const Params& p, uint8_t* data) {
+    const uint32_t fmt = format(p.tcw), size = bytes(p);
+    if (vq(p.tcw)) {
+        // Entries of four texels. The 1x1 level, the first index of a mip-mapped texture, reads only its entry's last.
+        bool named[256]{};
+        const uint32_t largest = 2048u + (mipmapped(p.tcw) ? 1u : 0u);
+        for (uint32_t k = largest; k < size; ++k) named[data[k]] = true;
+        for (uint32_t e = 0; e < 256; ++e)
+            if (!named[e]) std::memset(data + e * 8, 0, largest != 2048u && data[2048] == e ? 6u : 8u);
+        return;
+    }
+    if (mipmapped(p.tcw)) {
+        if (fmt == kPalette8) std::memset(data, 0, 3);
+        else if (fmt == kPalette4) data[0] = 0, data[1] &= 0xF0u;
+        else std::memset(data, 0, 6);
+    }
+    if (const uint32_t row = p.stride * 32u; stride_select(p.tcw) && row > p.width)
+        for (uint32_t y = 0; y < p.height; ++y) std::memset(data + (y * row + p.width) * 2u, 0, (row - p.width) * 2u);
+}
+
+void palette_read(const Params& p, const uint8_t* data, uint32_t* out) {
+    if (!paletted(p.tcw) || !p.palette) unsupported(p);
+    const uint32_t size = bytes(p), base = palette_base(p.tcw), count = palette_count(p.tcw), first = mipmapped(p.tcw) ? 3u : 0u;
+    const uint32_t mask = (p.palette_format & 3u) == 3u ? 0xFFFFFFFFu : 0xFFFFu;
+    std::fill_n(out, count, 0u);
+    const auto name = [&](uint32_t e) { out[e] = p.palette[(base + e) & 1023u] & mask; };
+    if (count == 256)
+        for (uint32_t k = first; k < size; ++k) name(data[k]);
+    else
+        for (uint32_t n = first; n < size * 2; ++n) name((data[n / 2] >> ((n & 1u) * 4)) & 15u);
+}
+
 }  // namespace dreamcast::texture

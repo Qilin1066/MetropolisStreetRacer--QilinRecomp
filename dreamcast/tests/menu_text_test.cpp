@@ -231,11 +231,13 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
     check(shown > 130, "menu.cpp's texts are found");
     std::size_t notices = 0;
     for (const Literal& each : literals(source(folder / "video.cpp"))) {
-        if (!each.before.ends_with("notify(") && !each.before.ends_with("open_for(")) continue;
+        if (!each.before.ends_with("notify(") && !each.before.ends_with("pause_note(") && !each.before.ends_with("open_for(")) continue;
         ++notices;
         if (!covered(each.text)) fail("no phrase in menu_phrases.inc for video.cpp line " + std::to_string(each.line) + ": " + each.text);
     }
     check(notices >= 5, "video.cpp's notices are found");
+    for (const char* const why : {"Paused: another app is in front. Touch the picture to go on.", "Paused: another window is in front."})
+        check(covered(why), "why the game stands still is said in every language");
     // A game's own page.
     std::string own;
     for (const std::filesystem::path& page : pages) {

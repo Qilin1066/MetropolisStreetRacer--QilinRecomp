@@ -148,6 +148,17 @@ struct MenuLayoutTest {
         page("a notice", {}, true);
         menu.notify("Drag each control to where you want it. Touch or click between them when you are done.", 60000);
         page("the controls being moved", {}, true);
+        // A pause and its end leave the other word where it is.
+        menu.pause_note("Paused: another app is in front. Touch the picture to go on.");
+        page("a notice, and the pause", {}, true);
+        const bool both = *menu.banner_.note(SDL_GetTicks()) && *menu.banner_.paused();
+        menu.pause_note("");
+        if (!both || !*menu.banner_.note(SDL_GetTicks()) || *menu.banner_.paused()) std::printf("FAIL a pause takes a notice away\n"), ++failures;
+        if (menu.banner_.any(SDL_GetTicks() + 61000)) std::printf("FAIL a notice stays for good\n"), ++failures;
+        menu.pause_note("Paused: another window is in front.");
+        page("the pause alone", {}, true);
+        if (!menu.banner_.any(uint64_t{1} << 50)) std::printf("FAIL the pause's word goes before the pause does\n"), ++failures;
+        menu.pause_note("");
         page("Controls", {});
         for (const auto& [index, name] : {std::pair{0, "Controls"}, std::pair{1, "Display"}, std::pair{2, "Game"}, std::pair{3, "Graphics"}}) page(name, tab(index));
         s.look = qilin::host::Look::crt, s.fsr = true, s.msaa = 4, s.scale = 3;
@@ -171,6 +182,70 @@ struct MenuLayoutTest {
         page("Controls, back to the defaults", press_on(0, "Back to the default controls", "Back to the default controls"));
         if (::ImGui::GetCurrentContext()->OpenPopupStack.Size != 1) std::printf("FAIL the controls' question didn't open\n"), ++failures;
     }
+
+    // A controller works the menu each time it opens (GitHub issue 11: only the first time), with no frame drawn
+    // between two visits, as in play, and however the visit before ended: also with a question open.
+    void revisit() {
+        Settings s = default_settings();
+        qilin::host::Display display({});
+        Menu menu(display, s, "C:/Users/Player/Saved Games/Game");
+        IMGUI_CHECKVERSION();
+        ::ImGui::CreateContext();
+        ImGuiIO& io = ::ImGui::GetIO();
+        io.IniFilename = nullptr, io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_HasGamepad;
+        io.DisplaySize = ImVec2(1280, 800);
+        menu.dpi_ = 1, menu.sized_ = s.menu_size;
+        scale_style(1, s.menu_size, false);
+        const auto frame = [&](const std::function<void()>& before = {}) {
+            io.DeltaTime = 1.0f / 60;
+            ::ImGui::NewFrame();
+            if (before) before();
+            menu.draw_menu();
+            ::ImGui::Render();
+            for (ImTextureData* t : *::ImGui::GetDrawData()->Textures)
+                if (t->Status != ImTextureStatus_OK) t->SetTexID(ImTextureID(1)), t->SetStatus(ImTextureStatus_OK);
+        };
+        const auto down = [&] {
+            io.AddKeyEvent(ImGuiKey_GamepadDpadDown, true);
+            frame(), frame();
+            io.AddKeyEvent(ImGuiKey_GamepadDpadDown, false);
+            frame(), frame();
+            return ::ImGui::GetCurrentContext()->NavId;
+        };
+        for (int visit = 1; visit <= 4; ++visit) {
+            menu.opening_ = true;
+            menu.begin_visit();
+            for (int i = 0; i < 4; ++i) frame();
+            const ImGuiContext& g = *::ImGui::GetCurrentContext();
+            if (!g.NavWindow || std::strcmp(g.NavWindow->RootWindow->Name, "Settings") != 0)
+                std::printf("FAIL visit %d: the settings window isn't focused\n", visit), ++failures;
+            const ImGuiID first = down(), second = down();
+            if (first == 0 || first == second) std::printf("FAIL visit %d: the controller doesn't move in the menu\n", visit), ++failures;
+            if (visit == 2) {
+                frame([] { ::ImGui::ActivateItemByID(::ImGui::FindWindowByName("Settings")->GetID(widgets::named("Quit the game").c_str())); });
+                for (int i = 0; i < 4; ++i) frame();
+                if (g.OpenPopupStack.Size != 1) std::printf("FAIL the question didn't open\n"), ++failures;
+            }
+            menu.close();
+        }
+        // The disc image that can't be read: the question is there at once, the controller in it; its first button closes the menu.
+        menu.disc_question_ = menu.opening_ = true;
+        menu.begin_visit();
+        for (int i = 0; i < 6; ++i) frame();
+        const ImGuiContext& g = *::ImGui::GetCurrentContext();
+        if (g.OpenPopupStack.Size != 1 || !g.NavWindow || g.NavWindow->PopupId != g.OpenPopupStack[0].PopupId)
+            std::printf("FAIL the disc's question isn't there, or the controller isn't in it\n"), ++failures;
+        io.AddKeyEvent(ImGuiKey_GamepadFaceDown, true);
+        frame(), frame();
+        io.AddKeyEvent(ImGuiKey_GamepadFaceDown, false);
+        frame(), frame();
+        if (!menu.close_asked_ || menu.quit_) std::printf("FAIL the disc's question: Try again isn't its first button\n"), ++failures;
+        menu.close_asked_ = false;
+        menu.close();
+        if (menu.disc_question_) std::printf("FAIL the disc's question stays after the menu closed\n"), ++failures;
+    }
 };
 
 }  // namespace dreamcast
@@ -187,6 +262,7 @@ int main() {
     dreamcast::MenuLayoutTest test;
     for (const Screen& screen : kScreens)
         for (unsigned language = 1; language <= dreamcast::text::kLanguages.size(); ++language) test.run(screen, language);
+    test.revisit();
     std::printf("%s: %d pages drawn\n", test.failures ? "FAILED" : "ok", test.drawn);
     return test.failures ? 1 : 0;
 }

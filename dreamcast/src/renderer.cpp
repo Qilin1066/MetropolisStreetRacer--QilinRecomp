@@ -162,12 +162,13 @@ constexpr uint32_t v_size(uint32_t tsp) { return 8u << (tsp & 7u); }
 // Filter, clamp and flip, then the mip-map D adjust: what a sampler is made from.
 constexpr uint32_t sampler_bits(uint32_t tsp) { return ((tsp >> 13) & 0x3Fu) | ((tsp >> 8) & 0xFu) << 6; }
 
-// A quad drawn one texel a pixel, upright, at whole pixels and one depth: a tile of a picture, a letter, a
-// panel (a strip A, B, C, D whose A-B and A-C are sides, whichever way round). The console samples it at the
-// texels' centres alone. Drawn larger, there are samples between the outermost centres and its edges too,
-// where filtering takes in what lies beyond: the other end of a repeated texture, or the tile kept beside this
-// one in the same texture. A line showed along the edge (MetropolisStreetRacer--QilinRecomp#15).
-bool pixel_quad(const ta::Vertex* v, uint32_t width, uint32_t height, bool gouraud) {
+// A quad drawn one texel a pixel, upright, at whole or half pixels (Toy Racer's title: 63.5 to 575.5) and one
+// depth: a tile of a picture, a letter, a panel (a strip A, B, C, D whose A-B and A-C are sides, whichever way
+// round). The console samples it at the texels' centres alone. Drawn larger, there are samples between the
+// outermost centres and its edges too, where filtering takes in what lies beyond: the other end of a repeated
+// texture, or the tile kept beside this one in the same texture. A line showed along the edge
+// (MetropolisStreetRacer--QilinRecomp#15).
+bool pixel_quad(const ta::Vertex* v, uint32_t width, uint32_t height) {
     const bool across = v[1].y == v[0].y && v[2].x == v[0].x;
     if (!across && !(v[1].x == v[0].x && v[2].y == v[0].y)) return false;
     const auto& h = across ? v[1] : v[2];  // the corner beside the first, and the one above or below it
@@ -179,11 +180,14 @@ bool pixel_quad(const ta::Vertex* v, uint32_t width, uint32_t height, bool goura
         std::abs(d.v[0] - v[0].v[0]) * float(height) != std::abs(d.y - v[0].y)) return false;
     for (size_t i = 0; i < 4; ++i) {
         const auto& p = v[i];
-        if (p.z != v[0].z || std::floor(p.x) != p.x || std::floor(p.y) != p.y ||
+        if (p.z != v[0].z || std::floor(p.x * 2) != p.x * 2 || std::floor(p.y * 2) != p.y * 2 ||
             !(p.u[0] >= 0.0f && p.u[0] <= 1.0f && p.v[0] >= 0.0f && p.v[0] <= 1.0f)) return false;
     }
-    // Colours that run evenly over it (one colour, or a shade from side to side), which cutting it keeps. A flat
-    // strip's triangles have their last corners' colours: those of the two must be one.
+    return true;
+}
+// Its colours run evenly over it (one colour, or a shade from side to side), which cutting it keeps. A flat
+// strip's triangles have their last corners' colours: those of the two must be one.
+bool even_colours(const ta::Vertex* v, bool gouraud) {
     for (size_t c = 0; c < 4; ++c)
         if (!gouraud) {
             if (v[2].base[0][c] != v[3].base[0][c] || v[2].offset[0][c] != v[3].offset[0][c]) return false;
@@ -756,6 +760,7 @@ struct Renderer::Impl {
     } staging[2];
     unsigned frame_slot = 0;
     std::vector<uint8_t> raw;
+    std::vector<uint8_t> names;  // the same as a texture pack's name goes by it (texture_for)
     std::vector<uint32_t> dump_texels;
 
     // QILIN_RENDER_STATS: where a render's time goes, logged every ten
@@ -1436,6 +1441,17 @@ struct Renderer::Impl {
         return textures.size() != held;
     }
 
+    // What the last picture didn't use, given back (between renders): the textures let go.
+    uint32_t release_unused() {
+        wait();
+        free_retired();
+        const uint32_t before = stats.evicted;
+        evict_textures(1);
+        trim_set_pools();
+        stats.cached = uint32_t(textures.size());
+        return stats.evicted - before;
+    }
+
     // A texture's image without the memory for it: what isn't needed goes first, and then false (a texture
     // pack's picture gives way to the game's own, that to one half as large): the game ended here.
     bool make_texture_image(Image& image, uint32_t width, uint32_t height, uint32_t levels) {
@@ -1559,6 +1575,10 @@ struct Renderer::Impl {
     // palette changed since it last was.
     Texture& texture_for(const Source& src, uint32_t tsp, uint32_t tcw) {
         tcw &= ~texture::kMirroredAddressBit;
+        // A mip-mapped texture is square: the chip ignores its V size and takes the U size for it
+        // (Dreamcast/Dev.Box System Architecture, the TSP instruction word). One whose sizes
+        // differed ended the game.
+        if (texture::mipmapped(tcw)) tsp = (tsp & ~7u) | ((tsp >> 3) & 7u);
         texture::Params p;
         p.tcw = tcw, p.width = u_size(tsp), p.height = v_size(tsp);
         p.stride = texture::stride_select(tcw) ? src.stride : 0;
@@ -1590,16 +1610,6 @@ struct Renderer::Impl {
         t.generation = generation, t.palette_hash = palette_hash;
         raw.resize(t.bytes);
         src.read(texture::address(tcw), raw.data(), t.bytes);
-        // A mip-mapped 16-bit texture starts with 6 padding bytes before its
-        // smallest (1x1) level. The GPU never reads them and the game doesn't
-        // always write them, so they can hold leftover data. Zero them so the
-        // texture's hash depends only on its pixels. What was there is kept
-        // for the packs named before this was so (below).
-        std::array<uint8_t, 6> unused{};
-        if (texture::mipmapped(tcw) && !texture::vq(tcw) && !texture::paletted(tcw) && raw.size() > unused.size()) {
-            std::copy_n(raw.begin(), unused.size(), unused.begin());
-            std::fill_n(raw.begin(), unused.size(), uint8_t{0});
-        }
         const uint32_t levels = texture::levels(p);
         const PackImage* replacement = nullptr;
         std::filesystem::path dump_file;
@@ -1607,8 +1617,22 @@ struct Renderer::Impl {
         t.pack = {};
         t.pack_retry = false;
         if (!pack_files.empty() || pack_dump_enabled) {  // hashed only when there's something to match or dump
-            const uint32_t shape[] = {tcw >> 21, tsp & 0x3Fu, p.stride, uint32_t(palette_hash), uint32_t(palette_hash >> 32)};
-            hash = hash_words(shape, 5, hash_bytes(raw.data(), raw.size(), 0xCBF29CE484222325ull));
+            // Named by what is drawn of it: not by the leftovers in the bytes nothing reads, nor by
+            // the palette's place and the entries beside its own (issue #16).
+            const auto name_of = [&](uint32_t format_bits, uint64_t colours) {
+                const uint32_t shape[] = {format_bits, tsp & 0x3Fu, p.stride, uint32_t(colours), uint32_t(colours >> 32)};
+                return hash_words(shape, 5, hash_bytes(names.data(), names.size(), 0xCBF29CE484222325ull));
+            };
+            names.assign(raw.begin(), raw.end());
+            texture::blank_unread(p, names.data());
+            uint64_t colours = 0;
+            if (texture::paletted(tcw)) {
+                uint32_t entries[256];
+                texture::palette_read(p, names.data(), entries);
+                colours = hash_words(entries, texture::palette_count(tcw), 0xCBF29CE484222325ull ^ (p.palette_format & 3u));
+            }
+            const uint32_t format_bits = (tcw & (texture::paletted(tcw) ? 0xF8000000u : 0xFE000000u)) >> 21;
+            hash = name_of(format_bits, colours);
             if (pack_dump_enabled && !dumped.contains(hash)) {
                 dump_file = pack_dump / pack_name(p.width, p.height, hash);
                 std::error_code ec;
@@ -1619,12 +1643,21 @@ struct Renderer::Impl {
             }
             PackKey pack{p.width, p.height, hash};
             auto it = pack_files.find(pack);
-            if (it == pack_files.end() && !pack_files.empty() && unused != std::array<uint8_t, 6>{}) {
-                // A pack made before they were left out may have the name with those bytes in it.
-                std::copy(unused.begin(), unused.end(), raw.begin());
-                const PackKey old{p.width, p.height, hash_words(shape, 5, hash_bytes(raw.data(), raw.size(), 0xCBF29CE484222325ull))};
-                std::fill_n(raw.begin(), unused.size(), uint8_t{0});
-                if (const auto named = pack_files.find(old); named != pack_files.end()) pack = old, it = named;
+            if (it == pack_files.end() && !pack_files.empty() &&
+                (names != raw || format_bits != tcw >> 21 || colours != palette_hash)) {
+                // A pack made before that has the names given then, with everything in them: as it was
+                // read, or (0.21 to 0.22) with a mip-mapped 16-bit texture's first 6 bytes zeroed.
+                const auto look = [&] {
+                    const PackKey old{p.width, p.height, name_of(tcw >> 21, palette_hash)};
+                    const auto named = pack_files.find(old);
+                    if (named != pack_files.end()) pack = old, it = named;
+                    return named != pack_files.end();
+                };
+                names.assign(raw.begin(), raw.end());
+                if (!look() && texture::mipmapped(tcw) && !texture::vq(tcw) && !texture::paletted(tcw)) {
+                    std::fill_n(names.begin(), 6, uint8_t{0});
+                    look();
+                }
             }
             if (it != pack_files.end() && !pack_refused.contains(pack)) {
                 t.pack = pack;
@@ -1742,8 +1775,7 @@ struct Renderer::Impl {
         dumps->done.clear();
     }
 
-    const TextureBinding& binding_for(const Source& src, uint32_t tsp, uint32_t tcw) {
-        const uint32_t sampler = sampler_bits(tsp);
+    const TextureBinding& binding_for(const Source& src, uint32_t tsp, uint32_t tcw, uint32_t sampler) {
         const uint32_t variant = (tsp & 0x3Fu) | sampler << 6;
         const uint64_t key = uint64_t{tcw} | uint64_t{variant} << 32;
         const uint32_t bucket = ((tcw ^ (variant * 0x85EBCA6Bu)) * 0x9E3779B1u) >> 24;
@@ -1963,9 +1995,13 @@ struct Renderer::Impl {
         const float ui = d.overlay && !d.hud.frame ? aspect::ui_scale(src.widen) : 1.0f;
         const float scale_x = d.hud.frame && !d.hud.frame_vertical ? src.widen : ui;
         const float move_y = d.overlay ? (1.0f - ui) * float(src.height) * 0.5f : 0.0f;
-        const bool cut = s.textured && s.count == 4 && !background && !s.two_volumes && (scale > 1 || ui != 1.0f) && !d.hud.frame &&
-                         !d.hud.frame_sliced && ((tsp >> 13) & 3u) != 0 && !texture::mipmapped(s.tcw[vol]) &&
-                         pixel_quad(v, u_size(tsp), v_size(tsp), gouraud);
+        const bool tile = s.textured && s.count == 4 && !background && !s.two_volumes && (scale > 1 || ui != 1.0f) && !d.hud.frame &&
+                          !d.hud.frame_sliced && ((tsp >> 13) & 3u) != 0 && !texture::mipmapped(s.tcw[vol]) &&
+                          pixel_quad(v, u_size(tsp), v_size(tsp));
+        const bool cut = tile && even_colours(v, gouraud);
+        // A tile is clamped to its texture too, not repeated: all there is for one of uneven colours, and with
+        // multisampling a pixel partly covered is sampled at its centre, which can lie a little past the cut.
+        const uint32_t sampler = sampler_bits(tsp) | (tile ? 12u : 0u);
         HostVertex* const first_vertex = vertices.room(cut ? 16 : gouraud ? s.count : size_t{s.count - 2} * 3);
         HostVertex* next_vertex = first_vertex;
         uint32_t* const first_index = indices.room(cut ? 54 : size_t{s.count - 2} * 3);
@@ -2001,7 +2037,7 @@ struct Renderer::Impl {
                 shown = false;
             }
             if (shown) {
-                const TextureBinding& texture = binding_for(src, tsp, s.tcw[vol]);
+                const TextureBinding& texture = binding_for(src, tsp, s.tcw[vol], sampler);
                 const bool across = v[1].y == v[0].y;
                 // Half a texel, as a part of the way from the first corner to the second and to the third.
                 const auto inset = [&](const ta::Vertex& to) {
@@ -2082,7 +2118,7 @@ struct Renderer::Impl {
         vertices.added(size_t(next_vertex - first_vertex)), indices.added(size_t(triangle - first_index));
         d.count = uint32_t(indices.size()) - d.first;
         if (d.count == 0) return;
-        d.set = s.textured ? binding_for(src, tsp, s.tcw[vol]).set : set_for(white, 0);
+        d.set = s.textured ? binding_for(src, tsp, s.tcw[vol], sampler).set : set_for(white, 0);
         // (Fragments of one draw at the same depth are blended in the order the GPU met them, which two
         // runs needn't share: sun glares lying over each other. An exact run draws each on its own, in order.)
         if (!draws.empty() && draws.back().same_state(d) && !(translucent && exact_time()) && draws.back().first + draws.back().count == d.first) draws.back().count += d.count;
@@ -2961,6 +2997,7 @@ Picture Renderer::draw(const Source& source) {
     return picture;
 }
 void Renderer::set_anisotropy(unsigned level) { impl_->set_anisotropy(level); }
+uint32_t Renderer::release_unused() { return impl_->release_unused(); }
 void Renderer::set_msaa(unsigned samples) { impl_->set_msaa(samples); }
 void Renderer::set_scale(uint32_t scale) { impl_->set_scale(std::max(scale, 1u)); }
 std::string Renderer::take_refusal() { return std::exchange(impl_->refusal, {}); }

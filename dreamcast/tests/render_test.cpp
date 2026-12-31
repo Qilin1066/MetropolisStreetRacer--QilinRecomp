@@ -348,6 +348,43 @@ void tile_accelerator_object_list_set() {
     expect(ok && ta::scene(base).strips(ta::kOpaque).size() == 2, "TA: an object list set parameter is passed over");
 }
 
+// Display lists the format has no meaning for: what is wrong is left out, what is around it kept.
+void tile_accelerator_odd_input() {
+    constexpr uint32_t base = 0xB8000u;
+    constexpr uint32_t kPolygon = 4u << 29, kSprite = 5u << 29, kVertex = 7u << 29 | 1u << 28, kEnd = 0;
+    const auto feed = [](std::initializer_list<uint32_t> control) {
+        std::vector<uint32_t> w;
+        for (const uint32_t c : control) {
+            w.push_back(c);
+            w.resize(w.size() + 7);
+        }
+        ta::list_init(base);
+        try {
+            ta::feed(reinterpret_cast<const uint8_t*>(w.data()), static_cast<unsigned>(w.size() * 4));
+        } catch (const qilin::rt::Stop&) {
+            return false;
+        }
+        return true;
+    };
+    const auto strips = [](ta::List l) { return ta::scene(base).strips(l).size(); };
+    expect(feed({kVertex, kPolygon, kVertex, kEnd, kVertex}) && strips(ta::kOpaque) == 1 && ta::scene(base).vertices.size() == 1,
+           "TA: vertices outside a polygon are left out");
+    expect(feed({3u << 29, kPolygon, 6u << 29, kVertex, kEnd}) && strips(ta::kOpaque) == 1, "TA: reserved parameter types are left out");
+    for (uint32_t type = 5; type < 8; ++type)
+        expect(feed({kPolygon | type << 24, kVertex, kEnd, kPolygon | uint32_t(ta::kTranslucent) << 24, kVertex, kEnd}) &&
+                   strips(ta::kOpaque) == 0 && strips(ta::kTranslucent) == 1 && ta::scene(base).lists_ended == 1u << ta::kTranslucent,
+               "TA: a list of a reserved type is left out to its end, the next one kept");
+    expect(feed({kEnd | 7u << 24, kPolygon, kVertex, kEnd}) && strips(ta::kOpaque) == 1 && ta::scene(base).lists_ended == 1u << ta::kOpaque,
+           "TA: the end of a list of a reserved type is passed over");
+    // (Its vertices are 64 bytes: the second halves aren't read as parameters.)
+    expect(feed({kPolygon | 7u << 24 | 1u << 3 | 1u << 4, kVertex, 3u << 29, kEnd, kPolygon, kVertex, kEnd}) && strips(ta::kOpaque) == 1,
+           "TA: a reserved list's 64-byte vertices are left out whole");
+    expect(feed({kSprite | uint32_t(ta::kOpaqueModifier) << 24, kVertex, kEnd, kEnd, kPolygon, kVertex, kEnd}) &&
+               ta::scene(base).modifiers(ta::kOpaqueModifier).empty() && strips(ta::kOpaque) == 1,
+           "TA: a sprite in a modifier volume list is left out");
+    ta::list_init(base);
+}
+
 // The YUV converter: two YUV420 macroblocks (a 32x16 picture) by word writes
 // to 0x10800000, out as YUV422 texels in video memory's 64-bit view, the
 // count and normal event 6.
@@ -816,6 +853,57 @@ void decoder() {
         tex::decode(p, d.data(), out.data());
         expect(out[9] == 0x80332211u, "8-bit palette: entry 261 at (1,1)");
     }
+    // What a texture pack names a texture by (issue #16): a byte counts exactly when some level shows it.
+    {
+        std::mt19937 random(16);
+        std::vector<uint32_t> pal(1024);
+        for (uint32_t& e : pal) e = random();
+        const auto shown = [](const tex::Params& p, const std::vector<uint8_t>& d) {
+            std::vector<uint32_t> all, level(64);
+            for (uint32_t l = 0; l < tex::levels(p); ++l) {
+                tex::decode_level(p, d.data(), l, level.data());
+                all.insert(all.end(), level.begin(), level.begin() + std::ptrdiff_t((8u >> l) * (8u >> l)));
+            }
+            return all;
+        };
+        const auto named = [](const tex::Params& p, std::vector<uint8_t> d) {
+            tex::blank_unread(p, d.data());
+            return d;
+        };
+        const uint32_t kMip = 1u << 31, kVq = 1u << 30;
+        for (const uint32_t word : {tcw(tex::kRgb565, true) | kMip, tcw(tex::kArgb1555, true) | kMip, tcw(tex::kArgb4444, true) | kMip,
+                                    tcw(tex::kRgb565, true), tcw(tex::kRgb565, false), tcw(tex::kPalette8, true) | kMip,
+                                    tcw(tex::kPalette4, true) | kMip, tcw(tex::kPalette8, true), tcw(tex::kPalette4, true),
+                                    tcw(tex::kRgb565, true) | kVq, tcw(tex::kRgb565, true) | kVq | kMip}) {
+            tex::Params p;
+            p.tcw = word, p.palette = pal.data(), p.palette_format = 3;
+            std::vector<uint8_t> d(tex::bytes(p));
+            for (uint8_t& b : d) b = uint8_t(random());
+            const auto picture = shown(p, d);
+            const auto name = named(p, d);
+            bool same = shown(p, name) == picture, exact = true;
+            for (size_t k = 0; k < d.size() * 2; ++k) {  // each half byte: a 4-bit texel's own
+                auto other = d;
+                other[k / 2] ^= uint8_t(k & 1u ? 0x90 : 0x09);
+                exact = exact && (shown(p, other) == picture) == (named(p, other) == name);
+            }
+            expect(same, "texture names: what no level reads is blanked, the picture stays");
+            expect(exact, "texture names: every byte a level reads counts, no other");
+        }
+        // A strided row past the texture's width (a 16-texel width in rows of 32).
+        tex::Params p;
+        p.tcw = tcw(tex::kRgb565, false) | 1u << 25, p.width = 16, p.stride = 1;
+        std::vector<uint8_t> d(tex::bytes(p), 0xAB);
+        tex::blank_unread(p, d.data());
+        expect(d[31] == 0xAB && d[32] == 0 && d[63] == 0 && d[64] == 0xAB, "texture names: a strided row counts to the width");
+        // The palette: the entries the texels name, wherever the bank is.
+        p = {}, p.tcw = tcw(tex::kPalette4, true) | 2u << 21, p.palette = pal.data();
+        d.assign(tex::bytes(p), 0x31);
+        uint32_t entries[256];
+        tex::palette_read(p, d.data(), entries);
+        expect(entries[1] == (pal[33] & 0xFFFFu) && entries[3] == (pal[35] & 0xFFFFu) && entries[0] == 0 && entries[2] == 0 && entries[15] == 0,
+               "texture names: only the palette entries the texels name");
+    }
     // Vector quantised RGB565: each codebook entry is a 2x2 block, in Morton order.
     {
         tex::Params p;
@@ -1005,6 +1093,12 @@ int renderer() {
         const auto image = r.read_back();
         const size_t corner = (8 * 128 + 8) * 4;
         expect(image[corner] == 0 && image[corner + 2] >= 248, "upscaled quad: the first texel does not pick up the opposite edges");
+        for (auto& v : tiles.vertices) v.x += 0.5f, v.y += 0.5f;  // (Toy Racer's title: a speck beside its flag)
+        r.draw(source);
+        const auto between = r.read_back();
+        const size_t first = (9 * 128 + 9) * 4;
+        expect(between[first] == 0 && between[first + 2] >= 248, "upscaled quad: nor does one that lies between the pixels");
+        for (auto& v : tiles.vertices) v.x -= 0.5f, v.y -= 0.5f;
         for (auto& v : tiles.vertices) v.u[0] += 1.0f;
         r.draw(source);
         const auto repeated = r.read_back();
@@ -1033,6 +1127,58 @@ int renderer() {
                 expect(whole, "upscaled quad: a tile takes in nothing of the one beside it in its texture");
             }
         }
+        // Nor in a window narrower than 4:3, where a menu is drawn smaller, a pixel and a half to one of its own here.
+        tiles.strips(ta::kOpaque).front().pcw = gouraud | 0x08u;
+        source.widen = 0.75f, source.ui_scene = true;
+        for (const unsigned samples : {1u, 4u}) {
+            r.set_msaa(samples);
+            const auto narrow = r.draw(source);
+            const auto image_narrow = r.read_back(narrow);
+            int blue = 0, red = 0;
+            for (size_t k = 0; k + 3 < image_narrow.size(); k += 4) blue = std::max(blue, int(image_narrow[k + 2])), red = std::max(red, int(image_narrow[k]));
+            std::printf("render_test: narrow window, %u samples: blue %d, red %d\n", samples, blue, red);
+            if (samples == 1) expect(blue >= 248 && red == 0, "narrow window: a tile takes in nothing of the one beside it in its texture");
+        }
+        r.set_msaa(1);
+        source.widen = 1.0f, source.ui_scene = false;
+        // A tile that is a whole texture, its corners of colours no cut keeps: still not repeated at its edges.
+        source.read = [](uint32_t offset, uint8_t* out, uint32_t size) {
+            for (uint32_t i = 0; i < size; ++i) {
+                const uint32_t byte = offset - 0x168000u + i, texel = byte / 2;
+                const uint16_t colour = texel % 8 == 7 || texel / 8 == 7 ? 0xF800 : 0x001F;
+                out[i] = uint8_t(colour >> ((byte % 2) * 8));
+            }
+        };
+        source.generation = [](uint32_t, uint32_t) -> uint64_t { return 3; };
+        tiles.vertices = {vertex(4, 4, 0.5f, 1, 1, 1, 0, 0), vertex(12, 4, 0.5f, 1, 1, 1, 1, 0),
+                          vertex(4, 12, 0.5f, 1, 1, 1, 0, 1), vertex(12, 12, 0.5f, 1, 0.25f, 1, 1, 1)};
+        tiles.strips(ta::kOpaque).front().pcw = gouraud | 0x08u;
+        r.draw(source);
+        const auto uneven = r.read_back();
+        expect(uneven[corner] == 0 && uneven[corner + 2] >= 248, "upscaled quad: one with uneven colours does not pick up the opposite edges");
+        // See-through and sorted by pixel, at every size and with multisampling: blended once everywhere, its
+        // cuts unseen (one plain colour, half its alpha over black).
+        source.read = [](uint32_t, uint8_t* out, uint32_t size) { std::memset(out, 0xFF, size); };
+        source.generation = [](uint32_t, uint32_t) -> uint64_t { return 4; };
+        for (auto& v : tiles.vertices) v.base[0][1] = 1.0f, v.base[0][3] = 0.5f;
+        tile.list = ta::kTranslucent, tile.isp = isp_ge | 1u << 26;
+        tile.tsp[0] = 1u << 13 | 1u << 20 | 3u << 6 | 4u << 29 | 5u << 26 | 2u << 22;
+        tiles.strips(ta::kOpaque).clear(), tiles.strips(ta::kTranslucent).push_back(tile);
+        source.presort = false;
+        for (const unsigned samples : {1u, 4u})
+            for (const uint32_t scale : {2u, 3u}) {
+                r.set_msaa(samples), r.set_scale(scale);
+                r.draw(source), r.draw(source);
+                const auto glass = r.read_back();
+                const size_t width = size_t{64} * scale;
+                const uint8_t* const middle = &glass[(8 * scale * width + 8 * scale) * 4];
+                bool plain = middle[0] > 64;
+                for (size_t y = 4 * scale; y < 12 * scale; ++y)
+                    for (size_t x = 4 * scale; x < 12 * scale; ++x)
+                        for (size_t c = 0; c < 3; ++c) plain = plain && std::abs(int(glass[(y * width + x) * 4 + c]) - int(middle[c])) <= 1;
+                expect(plain, "upscaled quad: a see-through tile's cuts are not seen");
+            }
+        r.set_msaa(1);
         r.set_scale(1);
     }
     // Drawn again with nothing changed: no new upload.
@@ -2258,6 +2404,12 @@ int renderer() {
         r.draw(src);
         expect(r.stats().textures == decoded + 1, "texture cache: drawn again, it's decoded anew");
         expect(r.read_back() == px, "texture cache: into the same picture");
+        // The system short of memory: what the last picture used stays, the rest goes at once.
+        expect(r.release_unused() == 0 && r.stats().cached >= 1, "memory asked for back: the last picture's textures stay");
+        r.draw(plain);
+        expect(r.release_unused() >= 1 && r.stats().cached == 0, "memory asked for back: a texture it didn't use goes");
+        r.draw(src);
+        expect(r.read_back() == px, "memory asked for back: decoded anew into the same picture");
     }
 
     // Texture packs: the scene's texture dumped once, named by its size and
@@ -2357,6 +2509,87 @@ int renderer() {
         r.draw(src);
         expect(r.read_back() == px, "texture packs: without them, the original again");
         fs::remove_all(root, ec);
+    }
+
+    // One name for one picture (issue #16): a mip-mapped 4-bit texture, its leftover first texels, its
+    // palette's bank and that bank's other entries all changed between two draws, is dumped once; a
+    // pack that still has the name from before (every byte and entry in it) is drawn all the same.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = (fs::temp_directory_path() / "qilin_render_test_names").concat("-" + std::to_string(std::random_device{}()));
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        static uint64_t changes = 1000;
+        std::vector<uint32_t> pal(1024, 0x11111111u);
+        for (const uint32_t bank : {1u, 3u}) pal[bank * 16 + 2] = 0xFFFF0000u;  // red, the one entry named
+        for (uint32_t k = 0; k < 44; ++k) g_vram[128 + k] = 0x22;               // 8x8: 12 bytes of small levels, 32 of the largest
+        ta::Scene paletted = scene;
+        auto& strip = paletted.strips(ta::kOpaque).back();
+        dreamcast::renderer::Source psrc = src;
+        psrc.scene = &paletted, psrc.palette = pal.data(), psrc.palette_format = 3;
+        psrc.generation = [](uint32_t, uint32_t) -> uint64_t { return changes; };
+        const auto draw_with = [&](uint32_t bank, uint8_t leftover) {
+            ++changes;
+            strip.tcw[0] = tcw(tex::kPalette4, true, 128) | 1u << 31 | bank << 21;
+            g_vram[128] = leftover, g_vram[129] = uint8_t(0x20 | (leftover & 15u));
+            r.draw(psrc);
+            r.wait_texture_packs();
+        };
+        const auto fnv = [](uint64_t h, uint64_t v) { return (h ^ v) * 0x100000001B3ull; };
+        const auto old_name = [&](uint32_t bank) {
+            uint64_t colours = 0xCBF29CE484222325ull ^ 3u, h = 0xCBF29CE484222325ull;
+            for (uint32_t k = 0; k < 16; ++k) colours = fnv(colours, pal[bank * 16 + k]);
+            for (uint32_t k = 0; k < 44; ++k) h = fnv(h, g_vram[128 + k]);
+            for (const uint32_t w : {strip.tcw[0] >> 21, strip.tsp[0] & 0x3Fu, 0u, uint32_t(colours), uint32_t(colours >> 32)}) h = fnv(h, w);
+            return dreamcast::renderer::pack_name(8, 8, h);
+        };
+        r.set_texture_packs({}, root / "dump");
+        const uint32_t before = r.stats().dumped;
+        draw_with(1, 0x5A);
+        pal[16] = 0x77777777u, pal[48 + 9] = 0x12345678u;
+        draw_with(3, 0xC3);
+        expect(r.stats().dumped == before + 1, "texture names: leftovers, the palette's place and its other entries make no second name");
+        pal[48 + 2] = 0xFF00FF00u;
+        draw_with(3, 0xC3);
+        expect(r.stats().dumped == before + 2, "texture names: a colour the texture shows does");
+        fs::create_directories(root / "load", ec);
+        const std::vector<uint32_t> yellow(16 * 16, 0xFF00FFFFu);
+        std::string error;
+        expect(qilin::host::save_png(root / "load" / old_name(3), 16, 16, yellow.data(), error), "texture names: a replacement under an old name written");
+        r.set_texture_packs(root / "load", {});
+        draw_with(3, 0xC3);
+        draw_with(3, 0xC3);
+        const std::vector<uint8_t> picture = r.read_back();
+        const uint8_t* q = &picture[size_t(8 * 64 + 56) * 4];
+        expect(q[0] == 255 && q[1] == 255 && q[2] == 0, "texture names: a pack with the old name is still drawn");
+        r.set_texture_packs({}, {});
+        fs::remove_all(root, ec);
+    }
+
+    // A mip-mapped texture is square: its V size is ignored, the U size taken for it.
+    {
+        ta::Scene square = scene;
+        auto& strip = square.strips(ta::kOpaque).back();
+        for (uint32_t k = 0; k < 88; ++k) g_vram[192 + k * 2] = uint8_t(k * 5), g_vram[192 + k * 2 + 1] = uint8_t(k * 3);
+        strip.tcw[0] = tcw(tex::kRgb565, true, 192) | 1u << 31;
+        dreamcast::renderer::Source psrc = src;
+        psrc.scene = &square;
+        psrc.generation = [](uint32_t, uint32_t) -> uint64_t { return 77; };
+        const auto draw_with = [&](uint32_t v_size) {
+            strip.tsp[0] = (strip.tsp[0] & ~0x3Fu) | v_size;
+            r.draw(psrc);
+            return r.read_back();
+        };
+        const auto same = draw_with(0);
+        bool drawn = true;
+        for (const uint32_t v_size : {1u, 7u}) {
+            try {
+                drawn = drawn && draw_with(v_size) == same;
+            } catch (const qilin::rt::Stop&) {
+                drawn = false;
+            }
+        }
+        expect(drawn, "renderer: a mip-mapped texture is drawn square, whatever its V size says");
     }
 
     // The pipelines kept between runs: written by the saver thread when it is
@@ -2466,6 +2699,7 @@ int renderer() {
 int main() {
     tile_accelerator_control();
     tile_accelerator_object_list_set();
+    tile_accelerator_odd_input();
     yuv_converter();
     graphics_dma();
     tile_accelerator_reusing_buffers();

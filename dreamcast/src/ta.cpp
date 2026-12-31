@@ -7,6 +7,7 @@
 #include "bus.hpp"
 #include "guest.hpp"
 #include "pvr.hpp"
+#include "system.hpp"
 
 namespace dreamcast::ta {
 
@@ -30,7 +31,15 @@ enum Para : uint32_t { kEndOfList = 0, kUserTileClip = 1, kObjectListSet = 2, kP
 // The event each list's end raises (the system bus's normal status).
 constexpr unsigned kListEndEvent[5] = {7, 8, 9, 10, 21};
 
-[[noreturn]] void unknown(uint32_t pcw) { throw rt::Stop{rt::Stop::Unsupported, 0, pcw}; }
+// Input the display list format has no meaning for: a reserved parameter or list type, a vertex
+// with no polygon before it. It is dropped and the first few are logged; a game's stray 32 bytes
+// cost at most the polygon they were in, and no longer end the game.
+void dropped(const char* what, uint32_t pcw) {
+    static unsigned said = 0;
+    if (said >= 4) return;
+    ++said;
+    rt::log("graphics: the game's display list has %s (control word %08X): left out", what, pcw);
+}
 
 struct Decoder {
     Scene scene;
@@ -44,6 +53,9 @@ struct Decoder {
     float sprite_base[4] = {}, sprite_offset[4] = {};
     unsigned vertex_size = 32;  // bytes of the current vertex type
     bool open_strip = false;
+    // What the format doesn't have: a list of a reserved type (until its end), and an object no
+    // list can hold (until the next). Their vertices are read, for their size, and left out.
+    bool bad_list = false, bad_object = false;
     // A 64-byte parameter's first half.
     uint32_t pending[16];
     bool pending_half = false;
@@ -94,8 +106,8 @@ unsigned size_of(const Decoder& d, uint32_t pcw) {
         return ct == 2 && tex && off ? 64 : 32;
     }
     case kSprite: return 32;
-    case kVertex: return d.vertex_size;
-    default: unknown(pcw);
+    case kVertex: return d.in_list && d.have_global ? d.vertex_size : 32;
+    default: return 32;  // reserved: dropped, a burst at a time
     }
 }
 
@@ -139,23 +151,25 @@ void Decoder::parameter(const uint32_t* w) {
     case kPolygon:
     case kSprite: global(w); return;
     case kVertex: vertex(w); return;
-    default: unknown(word);
+    default: dropped("a parameter of a reserved type", word); return;
     }
 }
 
 void Decoder::global(const uint32_t* w) {
     const uint32_t p = w[0];
     if (!in_list) {
-        list = static_cast<List>(list_type(p));
-        if (list > kPunchThrough) unknown(p);
+        bad_list = list_type(p) > kPunchThrough;
+        if (bad_list) dropped("a list of a reserved type", p);
+        list = bad_list ? kOpaque : static_cast<List>(list_type(p));
         in_list = true;
     }
+    bad_object = bad_list;
     open_strip = false;
     have_global = true;
     pcw = p, isp = w[1];
     modifier = list == kOpaqueModifier || list == kTranslucentModifier;
     if (modifier) {
-        if (para_type(p) != kPolygon) unknown(p);
+        if (para_type(p) != kPolygon) dropped("a sprite in a modifier volume list", p), bad_object = true;
         vertex_size = 64;
         open_modifier = false;
         return;
@@ -174,7 +188,7 @@ void Decoder::global(const uint32_t* w) {
     if (two_volumes) {
         tsp[1] = w[4], tcw[1] = w[5];
         if (col_type == 2) floats(w + 8, face_base[0]), floats(w + 12, face_base[1]);
-        if (col_type == 1) unknown(p);  // floating colour with two volumes: not a valid combination
+        if (col_type == 1) dropped("floating-point colour with two volumes", p), bad_object = true;  // not a valid combination
         vertex_size = textured ? 64 : 32;
         return;
     }
@@ -186,7 +200,8 @@ void Decoder::global(const uint32_t* w) {
 }
 
 void Decoder::vertex(const uint32_t* w) {
-    if (!have_global || !in_list) unknown(w[0]);
+    if (!have_global || !in_list) return dropped("a vertex outside a polygon", w[0]);
+    if (bad_object) return;
     if (modifier) {
         // Type 17: a triangle A, B, C.
         if (!open_modifier) {
@@ -279,9 +294,13 @@ void Decoder::vertex(const uint32_t* w) {
 
 void Decoder::end_list(uint32_t word) {
     const uint32_t ended = in_list ? uint32_t(list) : list_type(word);
-    if (ended > kPunchThrough || pending_half) unknown(word);
-    scene.lists_ended |= 1u << ended;
-    raise_event(kListEndEvent[ended]);
+    if (bad_list || ended > kPunchThrough) {
+        if (!bad_list) dropped("the end of a list of a reserved type", word);
+    } else {
+        scene.lists_ended |= 1u << ended;
+        raise_event(kListEndEvent[ended]);
+    }
+    bad_list = bad_object = false;
     in_list = false, have_global = false, open_strip = false, open_modifier = false;
 }
 
@@ -354,6 +373,7 @@ void list_init(uint32_t base) {
 void reset_input() {
     g_word_bytes = 0;
     g.in_list = false, g.have_global = false, g.open_strip = false, g.pending_half = false, g.open_modifier = false;
+    g.bad_list = false, g.bad_object = false;
 }
 
 void feed(const uint8_t* data, unsigned n) { block_write(0x10000000u, data, n); }

@@ -25,6 +25,7 @@
 
 #include "qilin/host/menu_shortcut.hpp"
 #include "qilin/host/menu_preview_input.hpp"
+#include "banner.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -75,8 +76,12 @@ public:
     void quit_refused() { quit_ = false; }  // (a save the disk doesn't take: said first, video.cpp)
     // Said in the hint's place for a while, and in the menu (the settings file's mistakes at start).
     void notify(const std::string& text, uint64_t ms = 20000);
+    // Why the game stands still, beside that until the next call; "": it goes on.
+    void pause_note(const std::string& why) { banner_.pause(why); }
     // Opens the menu for the player, saying why (the game parks at its next vertical blank).
     void open_for(const std::string& why);
+    // The disc image can't be read: the menu opens with that question over it. "Try again" closes it.
+    void ask_about_disc();
     // A port can register one game-specific settings tab before opening the window.
     static void set_extra_tab(const char* title, void (*draw)());
     void set_restore_note(const std::string& text) { restore_note_ = text; }
@@ -125,6 +130,7 @@ public:
     void close();
 
 private:
+    void begin_visit();
     friend struct MenuLayoutTest;  // (tests/menu_layout_test.cpp draws its pages)
     qilin::MenuShortcut menu_shortcut_;
     qilin::MenuPreviewInput preview_input_;
@@ -148,7 +154,7 @@ private:
     void display_page();
     void game_page();
     void draw_hint();
-    void say_at_foot(const char* words) const;
+    void say_at_foot(const char* words, const char* more = "") const;
     void draw_frame_times();
     void begin_capture(int control);
     void end_capture(uint32_t release_buttons);
@@ -173,14 +179,14 @@ private:
     bool ok_ = false, opening_ = false, open_ = false, quit_ = false, close_asked_ = false;
     bool sdl_backend_ = false, vulkan_backend_ = false, parked_ = false;
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false, reload_textures_ = false;
+    bool disc_question_ = false;  // (until the menu closes)
     bool focus_next_ = false;  // focus the settings window at the next draw (each visit's first)
     float dpi_ = 1.0f;
     unsigned sized_ = 100;       // Settings::menu_size as the style has it
     uint64_t rumble_until_ = 0;  // "Try it" (SDL ticks)
     std::vector<std::string> frame_details_;
     uint64_t hint_until_ = 0;  // SDL ticks (ms)
-    std::string banner_;         // said in the hint's place for a while (notify)
-    uint64_t banner_until_ = 0;
+    Banner banner_;            // said in the hint's place (notify, pause_note)
     struct TouchPicture {  // what the controls look like: drawn again only as it changes
         TouchLayout layout;
         TouchControls::Show show = TouchControls::Show::None;

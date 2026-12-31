@@ -76,6 +76,17 @@ function(qilin_dreamcast_tests game title)
     add_test(NAME dreamcast_fine_condition_test COMMAND dreamcast_fine_condition_test)
     set_tests_properties(dreamcast_fine_condition_test PROPERTIES TIMEOUT 60)
 
+    # The disc's reads on a thread of their own, one that hangs told from one that is over (disc_hand.hpp).
+    add_executable(dreamcast_disc_hand_test dreamcast/tests/disc_hand_test.cpp host/src/short_memory.cpp)
+    target_include_directories(dreamcast_disc_hand_test PRIVATE dreamcast/src host/include)
+    target_link_libraries(dreamcast_disc_hand_test PRIVATE Threads::Threads qilin_warnings)
+    add_test(NAME dreamcast_disc_hand_test COMMAND dreamcast_disc_hand_test)
+    # The GD-ROM requests a game can ask after (gd_requests.hpp).
+    add_executable(dreamcast_gd_requests_test dreamcast/tests/gd_requests_test.cpp)
+    target_include_directories(dreamcast_gd_requests_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_gd_requests_test PRIVATE qilin_warnings)
+    add_test(NAME dreamcast_gd_requests_test COMMAND dreamcast_gd_requests_test)
+
     add_executable(dreamcast_aica_reset_test dreamcast/tests/aica_reset_test.cpp dreamcast/src/aica.cpp dreamcast/src/clock.cpp)
     target_include_directories(dreamcast_aica_reset_test PRIVATE dreamcast/src recomp/runtime)
     target_link_libraries(dreamcast_aica_reset_test PRIVATE qilin_warnings Threads::Threads)
