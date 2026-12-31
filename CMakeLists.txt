@@ -273,6 +273,17 @@ if(QILIN_HOST)
     target_compile_definitions(dreamcast_hw PRIVATE QILIN_ASPECT_NOTE="Races and the attract demo are drawn wider. Menus and the HUD stay 4:3.")
     qilin_host_tests(msr)
 
+    # The controls on the screen while the intro plays, before the game draws (video.cpp's show).
+    if(NOT QILIN_IOS AND NOT ANDROID)
+        add_executable(msr_film_test msr/tests/film_test.cpp recomp/runtime/bus.cpp recomp/runtime/dispatch.cpp recomp/runtime/system.cpp)
+        target_link_libraries(msr_film_test PRIVATE dreamcast_hw qilin_platform SDL3::SDL3-static qilin_warnings)
+        if(NOT MSVC)
+            target_compile_options(msr_film_test PRIVATE -Wno-missing-field-initializers)  # (as video.cpp)
+        endif()
+        add_test(NAME msr_film_test COMMAND msr_film_test)
+        set_tests_properties(msr_film_test PROPERTIES ENVIRONMENT "QILIN_HEADLESS=1" TIMEOUT 60)
+    endif()
+
     # The sound chip with the sound CPU (shinobi/src/sound_cpu.cpp) running a stand-in driver,
     # and CD audio through the disc reader (shinobi/src/disc_audio.hpp).
     add_executable(shinobi_aica_test shinobi/tests/aica_test.cpp shinobi/src/sound_cpu.cpp recomp/runtime/bus.cpp
