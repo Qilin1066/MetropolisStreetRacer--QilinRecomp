@@ -2012,9 +2012,9 @@ struct Renderer::Impl {
             h.x = a.x * scale_x, h.y = a.y * ui + move_y + d.hud.y, h.z = clean_z(a.z), h.u = a.u[vol], h.v = a.v[vol];
             if (d.hud.frame_sliced) {
                 const auto& r = src.hud_viewports.safe[0];
-                const float tile = src.hud_viewports.frame_tile, fit = aspect::ui_scale(src.widen);
-                h.x = hud::frame_coordinate(a.x, r.x, r.x + r.width, tile, src.widen, fit);
-                h.y = hud::frame_coordinate(a.y, r.y, r.y + r.height, tile, 1, fit);
+                const float edge = src.hud_viewports.frame_tile, fit = aspect::ui_scale(src.widen);
+                h.x = hud::frame_coordinate(a.x, r.x, r.x + r.width, edge, src.widen, fit);
+                h.y = hud::frame_coordinate(a.y, r.y, r.y + r.height, edge, 1, fit);
             }
             std::memcpy(h.base, c.base[vol], sizeof h.base), std::memcpy(h.offset, c.offset[vol], sizeof h.offset);
             z_max = std::max(z_max, h.z);
