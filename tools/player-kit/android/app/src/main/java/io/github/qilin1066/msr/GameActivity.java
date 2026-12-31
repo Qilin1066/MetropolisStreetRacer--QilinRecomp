@@ -5,6 +5,9 @@ import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.PowerManager;
 import android.view.Display;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import org.libsdl.app.SDLActivity;
@@ -91,6 +94,53 @@ public final class GameActivity extends SDLActivity {
             @Override public void surfaceDestroyed(SurfaceHolder holder) {}
         });
         getSystemService(DisplayManager.class).registerDisplayListener(screens, null);
+    }
+
+    // The game stands still while another window has the focus (video.cpp, [display] pause_unfocused): not while it is
+    // played (GameFocus).
+    private final GameFocus focus = new GameFocus();
+    private boolean resumed;
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        focus.system(hasFocus);
+    }
+
+    private void playedHere() {
+        if (!stale && resumed && mSurface != null && focus.input()) nativeFocusChanged(true);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) playedHere();
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) playedHere();
+        return super.dispatchKeyEvent(event);
+    }
+
+    private static final int[] PLAYED_AXES = { MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y };
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_MOVE && event.isFromSource(InputDevice.SOURCE_CLASS_JOYSTICK))
+            for (int axis : PLAYED_AXES)
+                if (GameFocus.pushed(event.getAxisValue(axis))) {
+                    playedHere();
+                    break;
+                }
+        return super.dispatchGenericMotionEvent(event);
     }
 
     @Override protected void onDestroy() {
