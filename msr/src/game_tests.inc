@@ -339,15 +339,15 @@ void test_frame_rate_choices() {
 }
 
 // Pictures shown at an even pace whose work starts unevenly (10 and 23 ms apart at 60 a second):
-// the timeline moves on evenly, by the pictures' pace (issue #14).
-void test_timeline_even() {
+// the timeline moves on evenly, by the pictures' pace (issue #14). Unlimited with vsync too: the screen's.
+void test_timeline_even(unsigned rate, double display_hz) {
     rt::GuestMemory memory;
     CHECK(memory.ok());
     if (!memory.ok()) return;
     uint8_t* const saved = rt::g_mem;
     rt::g_mem = memory.base();
     rt::st32(0x8C1BB960u, rt::b32(60.0f));
-    dreamcast::game::set_frame_rate(60, 0);
+    dreamcast::game::set_frame_rate(rate, display_hz);
     constexpr uint64_t kPeriod = 16'666'667;
     bool on_time = false;
     double worst = 0, sum = 0;
@@ -555,6 +555,30 @@ void test_picture_time() {
     CHECK(std::fabs(time.take(2.0, 1.0) - 2.0) < 1e-9);
     CHECK(std::fabs(time.take(30.0, 1.0) - 30.0) < 1e-9);
     CHECK(time.take(1.0, 1.0) > 0.0);
+    // Starts that come early and very late in turn (4 ms of 240 a second's blank) are a picture each.
+    for (const double late : {0.8, 0.9}) {
+        time.restart();
+        double worst = 0;
+        for (int k = 0; k < 400; ++k) {
+            const double step = time.take(k % 2 ? 1.0 - late : 1.0 + late, 1.0);
+            if (k > 100) worst = std::max(worst, std::fabs(step - 1.0));
+        }
+        CHECK(worst < 0.05);
+    }
+    // A rough patch, whose pictures catch up in a burst, doesn't leave a shorter pace behind.
+    time.restart();
+    for (const double rough : {1.0, 1.9, 0.1, 1.9, 0.1, 0.05, 0.05}) time.take(rough, 1.0);
+    double after = 0;
+    for (int k = 0; k < 400; ++k) {
+        const double step = time.take(k % 2 ? 0.7 : 1.3, 1.0);
+        if (k > 200) after = std::max(after, std::fabs(step - 1.0));
+    }
+    CHECK(after < 0.05);
+    // Pictures that come faster than the screen after all: never far ahead of the clock.
+    time.restart();
+    double clock = 0, given = 0;
+    for (int k = 0; k < 3000; ++k) clock += 0.3, given += time.take(0.3, 1.0);
+    CHECK(std::fabs(given - clock) < 2.0 && time.take(0.3, 1.0) == 0.3);
     // The time held (paused), and no blank to go by (unlimited): the clock's.
     CHECK(time.take(0.0, 1.0) == 0.0);
     CHECK(time.take(0.37, 0.0) == 0.37);
@@ -979,7 +1003,8 @@ void test_game() {
     test_frame_rate_split_screen_fade();
     test_scenery_interpolation();
     test_frame_rate_choices();
-    test_timeline_even();
+    test_timeline_even(60, 0);
+    test_timeline_even(dreamcast::kFrameRateUnlimited, 60.0);
     test_camera_easing();
     test_camera_velocity_between_steps();
 #endif

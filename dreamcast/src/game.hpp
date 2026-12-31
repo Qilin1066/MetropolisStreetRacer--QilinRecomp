@@ -44,7 +44,8 @@ void widen_to(float target);
 bool movie_playing();
 // The game can be drawn at other frame rates (the settings menu then offers frame_rate).
 // set_frame_rate: the player's choice (Settings::frame_rate: kFrameRate* or pictures a second)
-// and the display's refresh (Hz, 0 unknown; only looked up for kFrameRateDisplay); called at every
+// and the display's refresh (Hz, 0 unknown; only looked up for kFrameRateDisplay, and for
+// kFrameRateUnlimited with vsync, which holds the pictures to it); called at every
 // vertical blank on the guest thread, so a change takes effect at once.
 bool frame_rate_choice();
 void set_frame_rate(unsigned rate, double display_hz);

@@ -76,7 +76,7 @@ double min_rate() { return g_own_refresh / 2; }
 
 uint32_t g_asked = 0;  // the blanks a picture the game last asked for (0: it hasn't yet)
 unsigned g_rate = dreamcast::kFrameRateOriginal;  // the player's choice (Settings::frame_rate)
-double g_display_hz = 0;                          // the display's refresh, for kFrameRateDisplay
+double g_display_hz = 0;                          // the display's refresh, for kFrameRateDisplay; unlimited: where vsync waits for it
 // The choice changed (set_frame_rate, from the vertical blank, which comes at any of the lifted
 // code's polls: inside a game step, at_game_rate's float and share in force): stored at the next
 // task runner, between the game's pictures.
@@ -85,6 +85,8 @@ double g_unlimited_rate = 0;                      // unlimited: the rate the las
 
 float refresh() { return rt::f32(rt::ld32(g_refresh)); }
 float game_rate() { return refresh() / static_cast<float>(g_asked); }
+
+bool goes_by_display(unsigned rate) { return rate == dreamcast::kFrameRateDisplay || rate == dreamcast::kFrameRateUnlimited; }
 
 // The port's pictures a second in a race, or 0 for the game's own.
 double chosen_rate() {
@@ -100,6 +102,13 @@ double chosen_rate() {
 void set_rate(float pictures_per_second) {
     rt::st32(g_pictures_per_second, rt::b32(pictures_per_second));
     rt::g_frame_share = game_rate() / pictures_per_second;
+}
+
+// The least time from picture to picture, in the game's pictures (0: none): a vertical blank;
+// unlimited, whose blanks don't hold it, the screen's refresh where vsync waits for it.
+double least_period() {
+    if (g_rate == dreamcast::kFrameRateUnlimited) return g_display_hz > 0 ? game_rate() / g_display_hz : 0.0;
+    return game_rate() / chosen_rate();
 }
 
 uint64_t g_stores = 0;  // store()s so far: at_game_rate keeps one made inside its body
@@ -450,8 +459,7 @@ void task_runner(rt::Context& c, rt::Body body) {
     put_back_shown();
     double games = rt::g_frame_share;
     if (g_frame_ns && now >= g_frame_ns)  // the pictures' own pace, not the moment the thread got here (picture_time.hpp)
-        games = g_picture_time.take(static_cast<double>(now - g_frame_ns) * game_rate() / 1e9,
-                                    g_rate == dreamcast::kFrameRateUnlimited ? 0.0 : game_rate() / chosen_rate());
+        games = g_picture_time.take(static_cast<double>(now - g_frame_ns) * game_rate() / 1e9, least_period());
     else
         g_picture_time.restart();
     const double elapsed = std::min(games, 1.0);
@@ -1150,7 +1158,7 @@ namespace dreamcast::game {
 bool frame_rate_choice() { return true; }
 
 void set_frame_rate(unsigned rate, double display_hz) {
-    if (rate == msr::g_rate && (rate != kFrameRateDisplay || display_hz == msr::g_display_hz)) return;
+    if (rate == msr::g_rate && (!msr::goes_by_display(rate) || display_hz == msr::g_display_hz)) return;
     msr::g_rate = rate;
     msr::g_display_hz = display_hz;
     msr::g_choice_changed = true;

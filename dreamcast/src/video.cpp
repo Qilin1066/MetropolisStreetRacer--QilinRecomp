@@ -1082,7 +1082,7 @@ static void show_blank() {
     sound::set_volume(g_settings.volume, silent());
     sound::set_shape(g_settings.sound_mono, g_settings.sound_balance, g_settings.night_mode);
     const unsigned chosen = ease ? kFrameRateOriginal : g_settings.frame_rate;
-    game::set_frame_rate(chosen, chosen == kFrameRateDisplay ? g_display->refresh_rate() : 0.0);
+    game::set_frame_rate(chosen, chosen == kFrameRateDisplay || (chosen == kFrameRateUnlimited && g_settings.vsync) ? g_display->refresh_rate() : 0.0);
     // (A number of the player's own, or the game's blanks; no wish where the pictures follow the screen, or nothing.)
     const unsigned rate = game::frame_rate_choice() ? chosen : kFrameRateOriginal;
     qilin::host::ask_picture_rate(rate == kFrameRateOriginal ? int(std::lround(blank_rate())) : rate == kFrameRateDisplay || rate == kFrameRateUnlimited ? 0 : int(rate));
