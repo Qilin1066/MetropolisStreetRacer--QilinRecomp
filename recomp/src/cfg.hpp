@@ -177,6 +177,8 @@ int fp_required_pr(sh4::Op op);
 class Cfg {
 public:
     explicit Cfg(const BootFile& boot);
+    // An unchecked build, with what was found of it (qilin lift --unchecked); `build` is kept.
+    Cfg(const BootFile& boot, const KnownBuild& build);
     void run();
 
     const BootFile& boot() const { return boot_; }

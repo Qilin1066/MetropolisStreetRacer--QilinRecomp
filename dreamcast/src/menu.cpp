@@ -1648,6 +1648,8 @@ void Menu::display_page() {
                 if (ImGui::Selectable(label(r).c_str(), s_.frame_rate == r)) s_.frame_rate = r;
             ImGui::EndCombo();
         }
+    } else if (rate_unknown_) {
+        ImGui::TextDisabled("This disc's program differs from the one this port was made with: the game keeps its own frame rate.");
     }
 #if defined(QILIN_MENU_HANDHELD)
     ImGui::Checkbox("Ease off when the device is hot or saves its battery", &s_.ease_off);
@@ -1808,10 +1810,11 @@ void Menu::game_page() {
     }
 
     ImGui::SeparatorText("The Dreamcast's own settings (read the next time the game starts)");
-    const int lang = std::clamp(int(s_.language), 1, 4);  // the disc's languages
-    if (ImGui::BeginCombo("Language", kLanguages[lang])) {
+    // The disc's languages; a disc with one has nothing to choose (it was offered four that changed nothing).
+    const int lang = std::clamp(int(s_.language), 1, 4);
+    if ((languages_ & (languages_ - 1)) && ImGui::BeginCombo("Language", kLanguages[lang])) {
         for (int i = 1; i <= 4; ++i)
-            if (ImGui::Selectable(kLanguages[i], i == lang)) s_.language = unsigned(i);
+            if ((languages_ >> i & 1u) && ImGui::Selectable(kLanguages[i], i == lang)) s_.language = unsigned(i);
         ImGui::EndCombo();
     }
     static constexpr const char* kSound[] = {"Mono", "Stereo"};

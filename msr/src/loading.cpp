@@ -14,6 +14,7 @@
 #include "loading.hpp"
 
 #include <array>
+#include <span>
 
 namespace msr {
 
@@ -185,15 +186,15 @@ void next_sector(rt::Context& c, rt::Body) {
 }
 
 void install_loading(const GamePlaces& places) {
-    if (!places.loading.reader) return;
     g_loading = places.loading;
     static std::array<rt::Wrapper, 4> wrappers{{{0, "MSR: a packed file's byte", unpack_byte},
                                                 {0, "MSR: a wait for a file", wait_done},
                                                 {0, "MSR: a file read ahead", read_ahead},
                                                 {0, "MSR: a file's next sector", next_sector}}};
     const uint32_t entries[] = {g_loading.unpack_byte, g_loading.wait_done, g_loading.read_ahead, g_loading.next_sector};
-    for (size_t k = 0; k < wrappers.size(); ++k) wrappers[k].entry = entries[k];
-    rt::provide_wrappers(wrappers);
+    // (Another region's build may have only some of them as they are here.)
+    for (size_t k = 0; k < wrappers.size(); ++k)
+        if ((wrappers[k].entry = entries[k]) != 0) rt::provide_wrappers(std::span(&wrappers[k], 1));
 }
 
 }  // namespace msr

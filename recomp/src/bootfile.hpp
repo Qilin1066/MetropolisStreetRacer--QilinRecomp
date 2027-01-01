@@ -168,6 +168,14 @@ uint32_t find_setjmp(std::span<const uint8_t> program, uint32_t base);
 using FindUncheckedReplaced = std::vector<uint32_t> (*)(std::span<const uint8_t> program, uint32_t base,
                                                         std::span<const uint32_t> functions);
 inline FindUncheckedReplaced g_find_unchecked_replaced = nullptr;
+// The same for a game that finds more than natives in such a build: everything a KnownBuild would
+// say of it (each list sorted). Where it is set, it is asked instead.
+struct UncheckedBuild {
+    std::vector<uint32_t> replaced, wrapped, idle, frame_steps, extra_entries;
+    uint32_t setjmp = 0;
+};
+using FindUncheckedParts = UncheckedBuild (*)(std::span<const uint8_t> program, uint32_t base, std::span<const uint32_t> functions);
+inline FindUncheckedParts g_find_unchecked_parts = nullptr;
 
 // Thrown only for programming errors: reading outside the image.
 struct BootFileError : std::runtime_error {

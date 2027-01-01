@@ -122,6 +122,8 @@ std::string percent(uint64_t part, uint64_t whole, int decimals) {
     return std::format("{}.{:0{}}%", scaled / scale, scaled % scale, decimals);
 }
 
+Cfg::Cfg(const BootFile& boot, const KnownBuild& build) : Cfg(boot) { build_ = &build, setjmp_ = build.setjmp; }
+
 Cfg::Cfg(const BootFile& boot)
     : boot_(boot), build_(known_build(boot.sha256)),
       setjmp_(build_ ? build_->setjmp : find_setjmp(boot.file_image(), kBootFileAddress)) {

@@ -9,6 +9,9 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <initializer_list>
+
+#include "signatures.hpp"
 
 namespace msr {
 
@@ -298,6 +301,217 @@ std::vector<uint32_t> unchecked_replaced(const GamePlaces& found) {
     if (found.start_program && found.argument_block) out.push_back(found.start_program);
     if (found.settings_work_area) out.insert(out.end(), {found.get_language, found.get_sound_mode, found.set_sound_mode});
     std::ranges::sort(out);
+    return out;
+}
+
+// ---- Every part of the port, in a build it doesn't know ----
+
+std::optional<TaskPlaces> find_task(std::span<const uint8_t> program, uint32_t base, std::string_view name,
+                                    std::span<const uint32_t> functions) {
+    const Program p{program, base};
+    // The name's addresses: whole words of the program, so an end of a longer name isn't one.
+    std::vector<uint32_t> names;
+    const auto text = std::as_bytes(std::span(name));
+    const auto bytes = std::as_bytes(program);
+    for (auto from = bytes.begin();;) {
+        const auto at = std::search(from, bytes.end(), text.begin(), text.end());
+        if (at == bytes.end()) break;
+        from = at + 1;
+        const auto i = static_cast<size_t>(at - bytes.begin());
+        if ((i == 0 || program[i - 1] == 0) && i + name.size() < program.size() && program[i + name.size()] == 0)
+            names.push_back(base + static_cast<uint32_t>(i));
+    }
+    std::optional<TaskPlaces> found;
+    const auto function = [&](uint32_t a) { return a == 0 || std::ranges::binary_search(functions, a); };
+    for (uint32_t at = base + 16; p.has(at, 8); at += 4) {
+        if (std::ranges::find(names, p.u32(at)) == names.end() || p.u32(at + 4) > 0xFFFFu) continue;
+        const TaskPlaces task{p.u32(at - 16), p.u32(at - 12), p.u32(at - 8), p.u32(at - 4)};
+        if (!task.frame || !function(task.setup) || !function(task.draw) || !function(task.frame) || !function(task.end)) continue;
+        if (found && *found != task) return std::nullopt;
+        found = task;
+    }
+    return found;
+}
+
+namespace {
+// The North American build's, in known_builds.cpp, and of the places there that aren't in its row:
+// its setjmp, its wait loop (KnownBuild::idle) and the entries only a pointer names.
+constexpr std::string_view kKnownProgram = "7780f031bc7124dd68e2b411daf5e6fb636589ab4ea9b36427531d95517d9888";
+constexpr uint32_t kKnownSetjmp = 0x8C0EE5BCu, kKnownWait = 0x8C12B980u;
+constexpr uint32_t kKnownEntries[] = {0x8C071C54u, 0x8C0715E0u, 0x8C071ED4u, 0x8C03217Eu, 0x8C05A01Cu, 0x8C0B7DB4u, 0x8C11BAEAu};
+// What sets the view up (game.cpp, "Widescreen"), and the game's random numbers.
+constexpr uint32_t kViewSetUp[] = {0x8C092B26u, 0x8C092F1Cu, 0x8C092CE6u, 0x8C01DA0Cu};
+constexpr uint32_t kRandomNumbers = 0x8C02FC08u;
+
+#include "signatures.inc"
+}  // namespace
+std::span<const Anchor> anchors() { return kAnchors; }
+
+UncheckedParts find_unchecked_parts(std::span<const uint8_t> program, uint32_t base, std::span<const uint32_t> functions) {
+    // The places as the known build has them: what is looked for.
+    static const GamePlaces& known = *game_places(kKnownProgram);
+    const Correspondence map(program, base, functions, anchors());
+    UncheckedParts out;
+    out.functions_matched = map.matched(), out.functions_known = anchors().size();
+    GamePlaces& found = out.places;
+    const auto at = [&](uint32_t k) { return map.at(k); };
+    const auto same = [&](uint32_t k) { return map.function(k); };            // a function that does the same
+    const auto exactly = [&](uint32_t k) { return map.function(k, true); };   // with the same registers and layout
+    const auto all = [](std::initializer_list<uint32_t> places) { return std::ranges::find(places, 0u) == places.end(); };
+    // A part's places, or none of them.
+    const auto missing = [&](std::string_view what) { out.missing.push_back(what); };
+
+    // By their shape, which needs least to be the same; else by their signatures.
+    const GamePlaces shaped = find_unchecked_places(program, base, functions);
+    found.start_program = shaped.start_program ? shaped.start_program : exactly(known.start_program);
+    found.argument_block = shaped.argument_block ? shaped.argument_block : at(known.argument_block);
+    if (!found.start_program || !found.argument_block) found.start_program = found.argument_block = 0, missing("the launcher's part");
+    found.settings_work_area = shaped.settings_work_area, found.get_language = shaped.get_language;
+    found.get_sound_mode = shaped.get_sound_mode, found.set_sound_mode = shaped.set_sound_mode;
+    if (!found.settings_work_area) {
+        found.settings_work_area = at(known.settings_work_area), found.get_language = same(known.get_language);
+        found.get_sound_mode = same(known.get_sound_mode), found.set_sound_mode = same(known.set_sound_mode);
+        if (!all({found.settings_work_area, found.get_language, found.get_sound_mode, found.set_sound_mode})) {
+            found.settings_work_area = found.get_language = found.get_sound_mode = found.set_sound_mode = 0;
+            missing("the console's language and sound settings");
+        }
+    }
+    found.unhandled_exception = same(known.unhandled_exception);
+    out.setjmp = same(kKnownSetjmp);
+
+    // Widescreen: the view's fields are where the known build has them only if what sets them does
+    // the same there.
+    found.view = at(known.view), found.copy_projection = same(known.copy_projection), found.multiply = same(known.multiply);
+    found.camera_draw = same(known.camera_draw);
+    if (!found.camera_draw)
+        if (const auto camera = find_task(program, base, "CAMERA", functions)) found.camera_draw = camera->draw;
+    if (!all({found.view, found.camera_draw, found.copy_projection, found.multiply}) ||
+        !std::ranges::all_of(kViewSetUp, [&](uint32_t f) { return same(f) != 0; })) {
+        found.view = found.camera_draw = found.copy_projection = found.multiply = 0;
+        missing("the widescreen picture and the draw distance");
+    }
+
+    found.time_zone_select = same(known.time_zone_select), found.time_zone = at(known.time_zone);
+    if (!all({found.time_zone_select, found.time_zone})) found.time_zone_select = found.time_zone = 0, missing("the computer's time zone");
+
+    // The busiest routines' natives: each leaves what the lifted code would, down to its return
+    // addresses, so only where that code is the same to the instruction.
+    ScenePlaces& scene = found.scene;
+    const ScenePlaces& ks = known.scene;
+    scene = {.points = exactly(ks.points), .points_clipped = exactly(ks.points_clipped), .vertices = exactly(ks.vertices),
+             .strips = exactly(ks.strips), .indexed = exactly(ks.indexed), .indexed_reversed = exactly(ks.indexed_reversed),
+             .number_records = same(ks.number_records), .field = exactly(ks.field), .view = at(ks.view), .lists = at(ks.lists),
+             .facing_only = at(ks.facing_only)};
+    if (!scene.view) scene.points_clipped = 0;
+    if (!scene.lists) scene.vertices = scene.strips = scene.indexed = scene.indexed_reversed = 0;
+    if (!all({scene.number_records, scene.field, scene.facing_only})) scene.strips = 0;
+    if (!all({scene.points, scene.points_clipped, scene.vertices, scene.strips, scene.indexed, scene.indexed_reversed}))
+        missing("some of the faster drawing");
+    LoadingPlaces& loading = found.loading;
+    const LoadingPlaces& kl = known.loading;
+    loading = {.unpack_byte = exactly(kl.unpack_byte), .read_byte = exactly(kl.read_byte), .wait_done = exactly(kl.wait_done),
+               .read_ahead = exactly(kl.read_ahead), .next_sector = exactly(kl.next_sector), .done = same(kl.done),
+               .status = same(kl.status), .request = same(kl.request), .reader = at(kl.reader), .reads = at(kl.reads)};
+    if (!all({loading.reader, loading.read_byte})) loading.unpack_byte = 0;
+    if (!loading.done) loading.wait_done = 0;
+    if (!all({loading.reader, loading.status, loading.request, loading.reads})) loading.read_ahead = 0;
+    if (!all({loading.reader, loading.status, loading.read_ahead})) loading.next_sector = 0;
+    if (!all({loading.unpack_byte, loading.wait_done, loading.read_ahead, loading.next_sector})) missing("some of the faster loading");
+
+    // Higher frame rates: the setters by shape, then everything of the race that goes by pictures.
+    // The cars' words are read at the known build's offsets, so their step and update must do the
+    // same; what only has to run at the game's own rate may be another version, known by its name.
+    const RacePlaces& kr = known.race;
+    RacePlaces race;
+    if (const auto setters = find_frame_rate(program, base)) found.frame_rate = *setters;
+    found.count_pictures = exactly(known.count_pictures);
+    race.task_runner = exactly(kr.task_runner), race.run_chain = at(kr.run_chain);
+    race.car_step = same(kr.car_step), race.car_update = same(kr.car_update);
+    race.paused = at(kr.paused), race.picture_count = at(kr.picture_count), race.seconds = at(kr.seconds);
+    race.random_seed = same(kRandomNumbers) ? at(kr.random_seed) : 0;
+    race.player = at(kr.player), race.viewport = at(kr.viewport);
+    const auto task = [&](std::string_view name, uint32_t k) {
+        const auto named = find_task(program, base, name, functions);
+        const uint32_t by_body = same(k);
+        return !named ? by_body : by_body && by_body != named->frame ? 0u : named->frame;
+    };
+    const auto cars = find_task(program, base, "CARS", functions);
+    race.setup = cars ? cars->setup : same(kr.setup);
+    race.world_step = task("CARS", kr.world_step), race.corners = task("TYRE_TRACKS", kr.corners);
+    struct Kept {
+        std::string_view name;
+        uint32_t RacePlaces::* frame;
+    };
+    static constexpr Kept kKept[] = {
+        {"PRESENTATION", &RacePlaces::presentation}, {"ANIM_TEXT", &RacePlaces::animated_text}, {"BIRDS", &RacePlaces::birds},
+        {"BOAT", &RacePlaces::boats}, {"CHOPPER", &RacePlaces::chopper}, {"CONES", &RacePlaces::cones}, {"FLAGS", &RacePlaces::flags},
+        {"FOGSETUP", &RacePlaces::fog}, {"PARTICLE", &RacePlaces::particles}, {"PLANE", &RacePlaces::plane},
+        {"RAINDROPS", &RacePlaces::raindrops}, {"SEAGULL", &RacePlaces::seagulls}, {"SPARKS", &RacePlaces::sparks},
+        {"SPRAY", &RacePlaces::spray}, {"STOPZONES", &RacePlaces::stop_zones}, {"TRAFFIC", &RacePlaces::traffic},
+        {"TRAIN", &RacePlaces::train}, {"LANDSCAPE", &RacePlaces::landscape}};
+    bool paced = true;
+    for (const Kept& k : kKept) paced &= (race.*k.frame = task(k.name, kr.*k.frame)) != 0;
+    if (found.frame_rate.pictures_per_second) out.frame_steps = find_frame_steps(program, base, found.frame_rate.pictures_per_second);
+    const bool faster =
+        paced && found.camera_draw && out.frame_steps.size() == 2 &&
+        all({found.frame_rate.every_blank, found.count_pictures, race.task_runner, race.run_chain, race.car_step, race.car_update, race.paused,
+             race.picture_count, race.seconds, race.random_seed, race.player, race.viewport, race.setup, race.world_step, race.corners});
+    if (faster) {
+        // What is shown between its steps: each where the code that moves and draws it is the
+        // known build's; else that piece is shown a step at a time, as on the console.
+        bool between = true;
+        const auto fields = [&](std::initializer_list<uint32_t> code, std::initializer_list<uint32_t RacePlaces::*> places) {
+            bool have = std::ranges::all_of(code, [&](uint32_t f) { return same(f) != 0; });
+            for (const auto place : places) have &= (race.*place = at(kr.*place)) != 0;
+            if (!have)
+                for (const auto place : places) race.*place = 0;
+            between &= have;
+            return have;
+        };
+        using R = RacePlaces;
+        fields({kr.landscape}, {&R::sky_turn});
+        fields({kr.flags}, {&R::flag_list});
+        fields({kr.cones}, {&R::cone_list});
+        fields({kr.plane}, {&R::plane_count, &R::plane_list});
+        fields({kr.train}, {&R::train_count, &R::train_list});
+        fields({kr.chopper}, {&R::chopper_count, &R::chopper_list});
+        fields({kr.boats}, {&R::boat_count, &R::boat_list});
+        fields({kr.traffic}, {&R::traffic_count, &R::traffic_list});
+        fields({kr.sparks}, {&R::spark_list});
+        fields({kr.spray}, {&R::spray_first, &R::spray_nodes});
+        if (fields({kr.birds}, {&R::flock_count, &R::flock_list}) && fields({kr.birds_draw}, {&R::wing_table}))
+            race.birds_draw = same(kr.birds_draw);
+        if (fields({kr.raindrops}, {&R::weather, &R::drops}) &&
+            fields({kr.raindrops_draw}, {&R::rain_camera, &R::rain_camera_before, &R::live_camera}))
+            race.raindrops_draw = same(kr.raindrops_draw);
+        if (fields({kr.intro_camera}, {&R::intro_view, &R::shot_fraction})) race.intro_camera = same(kr.intro_camera);
+        fields({known.camera_draw}, {&R::camera_scale, &R::scale_targets, &R::scale_choice, &R::sway_on, &R::sway_angle});
+        race.seagulls_draw = same(kr.seagulls_draw), race.light_fade = same(kr.light_fade);
+        between &= race.seagulls_draw && race.light_fade;
+        found.race = race;
+        if (!between) missing("some of the scenery's movement between its steps");
+    } else {
+        // At the game's own rate everything is as its own code has it: nothing of the part is needed.
+        found.frame_rate = {}, found.count_pictures = 0, out.frame_steps.clear();
+        missing("frame rates above the game's own");
+    }
+
+    // The wait for the sound or the disc, where the processor can rest.
+    out.idle = {at(kKnownWait)};
+    if (!out.idle[0]) out.idle.clear(), missing("the rest while the menus wait");
+    for (const uint32_t k : kKnownEntries)
+        if (const uint32_t a = at(k)) out.extra_entries.push_back(a);
+
+    out.replaced = unchecked_replaced(found);
+    if (faster) out.replaced.insert(out.replaced.end(), {found.frame_rate.every_blank, found.frame_rate.every_second_blank, found.count_pictures});
+    const RacePlaces& r = found.race;
+    out.wrapped = {r.task_runner, r.setup, r.world_step, r.car_step, r.corners, r.car_update, r.light_fade, r.seagulls_draw,
+                   r.intro_camera, r.raindrops_draw, r.birds_draw, found.camera_draw, found.time_zone_select,
+                   scene.points, scene.points_clipped, scene.vertices, scene.strips, scene.indexed, scene.indexed_reversed,
+                   loading.unpack_byte, loading.wait_done, loading.read_ahead, loading.next_sector};
+    for (const Kept& k : kKept) out.wrapped.push_back(r.*k.frame);
+    std::erase(out.wrapped, 0u);
+    for (auto* list : {&out.replaced, &out.wrapped, &out.idle, &out.frame_steps, &out.extra_entries}) std::ranges::sort(*list);
     return out;
 }
 

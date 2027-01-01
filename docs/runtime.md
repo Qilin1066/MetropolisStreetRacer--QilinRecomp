@@ -246,6 +246,21 @@ A point is then drawn at cx + (d/w) x/z, and the renderer spreads the picture w 
 
 **Checked** (headless, `QILIN_SHOT_SCREEN=1`): 1920x1080 (w = 4/3) and 2560x1080 (w = 16/9), the attract demo's flyover of London and its recorded race, and the first race (the script above): the world wider and in shape, the HUD's corner pieces at the wide screen's corners, the title 4:3 between bars. The race's physics is the same with and without widening: `QILIN_PHYSICS_LOG` from the same script at 1280x960 (no widening), 1920x1080 and 2560x1080 gives identical files: 2,157 world steps (1,800 of them with the throttle held, the car up to 35 MPH and into the first barrier), the same text and the same 4.4 MB of car states.
 
+
+## Another region's program
+
+An experimental build (`qilin lift --unchecked`) is made from a program with no row in `msr/recomp/known_builds.cpp`. Its places are looked for (`msr::find_unchecked_parts`, `msr/recomp/game_places.hpp`), once as it is lifted and again, from the same functions, as the game starts:
+
+- **Signatures** (`msr/recomp/signatures.hpp`). `signatures.inc` holds a hash of each function the port needs, and of some that name the port's data, as they are in the North American program: what each does, without where it lies. A function found exactly once gives its own address and, one by one, those it names. Places named by several must agree.
+- **The task table.** The game's tasks have names (`BIRDS`, `CARS`, `TYRE_TRACKS`, ...) beside their functions: a task that only has to run at the game's own rate is found by its name, even if it isn't the same.
+- **Shapes**, as before: the frame-rate setters and the race clock's steps, the settings queries, the launcher's start-a-program, `setjmp`.
+
+A part is used whole or not at all: a native that replaces code needs that code the same to the instruction, the widescreen needs the four functions that set the view up, another frame rate needs the cars' physics as the port knows it. `msr.log` lists what is missing. After a change to the places, make `signatures.inc` again (`tools/place_signatures.cpp`).
+
+The checks (`qilin_tests` with `QILIN_MSR_BIN` naming the North American `MSR.BIN`): that program must give its own row; the same program with space put in between its functions and other registers in some (`msr/tests/moved_program.hpp`) its row, moved; a changed function must cost only its own part. `QILIN_MSR_MOVED=<file>` writes the moved program, which can be lifted and played.
+
+The port says it has a VGA cable, as the North American game is played; the game's own code then shows 60 pictures a second, in this program for every region.
+
 ## The Dreamcast and host layers
 
 Since December 2026 `dreamcast/` and `host/` are identical copies of Toy Commander--QilinRecomp's (its `dreamcast` group, with the player kit's scripts, the workflows and `tools/shared/`: `docs/shared-code.md`): changed there and copied here by `tools/shared/sync.py`, and checked by ctest's `shared_files_check`. Their builds are `host/host.cmake` and `dreamcast/dreamcast.cmake`: this project calls `qilin_host_library(msr ...)`, `qilin_dreamcast_menu`, `qilin_dreamcast_tests` and `qilin_host_tests`, and builds `dreamcast_hw` from `QILIN_DREAMCAST_SOURCES`. CD audio is read through `dreamcast/src/cd_audio.hpp`, which names no disc reader (this port's adapter is `shinobi/src/disc_audio.hpp`); the log, crash reports and priority, once in `msr/src/main.cpp`, are `dreamcast/src/program.cpp`. What follows is how the copies came together.

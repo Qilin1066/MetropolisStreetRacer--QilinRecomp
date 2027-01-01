@@ -129,9 +129,12 @@ endforeach()
 
 # ---- Disc image, IP.BIN and boot-file loaders: runtime code too (no std::format) ----
 # msr/recomp/known_builds.cpp: the game's own builds and disc, the one part that isn't shared.
-# msr/recomp/game_places.cpp: the frame-rate setters found by their shape (game_places.hpp).
+# msr/recomp/game_places.cpp, signatures.cpp: the port's places found in another region's program (game_places.hpp).
 add_library(qilin_disc STATIC recomp/src/gdrom.cpp recomp/src/bootfile.cpp recomp/src/sha256.cpp
-    msr/recomp/known_builds.cpp msr/recomp/game_places.cpp)
+    msr/recomp/known_builds.cpp msr/recomp/game_places.cpp msr/recomp/signatures.cpp)
+# msr/recomp/signatures.inc's maker, run by hand: cmake --build build --target place_signatures.
+add_executable(place_signatures EXCLUDE_FROM_ALL tools/place_signatures.cpp)
+target_link_libraries(place_signatures PRIVATE qilin_disc qilin_warnings)
 # msr/recomp: game_places.hpp, the places of the port's own parts in each known build.
 target_include_directories(qilin_disc PUBLIC recomp/src recomp/runtime msr/recomp)  # recomp/runtime: path.hpp, command_line.hpp
 target_link_libraries(qilin_disc PRIVATE chdr-static qilin_warnings)

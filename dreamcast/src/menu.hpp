@@ -108,7 +108,12 @@ public:
     // The game can be drawn at other frame rates (game::frame_rate_choice): the Display page
     // offers the frame rate.
     void offer_frame_rates(bool offer) { frame_rates_ = offer; }
+    // Another release's disc, whose program the port couldn't find its frame rates in: the page says so.
+    void explain_frame_rate() { rate_unknown_ = true; }
     void offer_draw_distance() { draw_distance_ = true; }
+    // Which languages the disc has (bit 1 English to bit 4 Spanish, as the settings number them):
+    // the Game page offers the choice where there is more than one.
+    void offer_languages(unsigned bits) { languages_ = bits; }
     // The game widens its world to the screen (game::widen_to): the Display page offers the
     // aspect ratio, with a line of the game's own under it (where its HUD goes, say).
     void offer_aspect(std::string note) { aspect_ = true, aspect_note_ = std::move(note); }
@@ -249,7 +254,8 @@ private:
     std::string restore_note_;   // said under the previous saves (why a restore wasn't done)
     std::vector<std::string> sound_devices_;  // the playback devices, as the list last opened
     unsigned screens_scale_ = 1;
-    bool frame_rates_ = false, draw_distance_ = false;
+    bool frame_rates_ = false, rate_unknown_ = false, draw_distance_ = false;
+    unsigned languages_ = 0x1E;  // offer_languages
     bool aspect_ = false;
     std::string aspect_note_;
     // F9: the frames still to take, and those taken (PNG); where the capture

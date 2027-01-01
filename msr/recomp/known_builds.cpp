@@ -108,7 +108,26 @@ constexpr msr::GamePlaces kGamePlaces[] = {
                .view = 0x8C1AC3F0u, .lists = 0x8C1ADC5Cu, .facing_only = 0x8C1147E0u},
      .loading = {.unpack_byte = 0x8C097054u, .read_byte = 0x8C02E76Cu, .wait_done = 0x8C02D972u, .read_ahead = 0x8C02E30Eu,
                  .next_sector = 0x8C02E388u, .done = 0x8C1239C8u, .status = 0x8C120DFCu, .request = 0x8C120D50u,
-                 .reader = 0x8C4E2268u, .reads = 0x8C4F37A4u}},
+                 .reader = 0x8C4E2268u, .reads = 0x8C4F37A4u},
+     .race = {.task_runner = 0x8C02CBBCu, .run_chain = 0x8C02CF0Cu, .setup = 0x8C03B3E2u, .world_step = 0x8C03BAD4u,
+              .car_step = 0x8C03C14Eu, .corners = 0x8C03DCBCu, .car_update = 0x8C0AB7B8u, .light_fade = 0x8C036310u,
+              .presentation = 0x8C074204u, .animated_text = 0x8C03E6F8u, .birds = 0x8C03ECDCu, .boats = 0x8C03F818u,
+              .chopper = 0x8C03FF9Cu, .cones = 0x8C041A90u, .flags = 0x8C04334Au, .fog = 0x8C04597Eu,
+              .particles = 0x8C04AAF2u, .plane = 0x8C04B660u, .raindrops = 0x8C04C7BCu, .seagulls = 0x8C04DA68u,
+              .sparks = 0x8C04E8F4u, .spray = 0x8C04EBFEu, .stop_zones = 0x8C050D18u, .traffic = 0x8C0511E6u,
+              .train = 0x8C0516CCu, .landscape = 0x8C07660Cu,
+              .seagulls_draw = 0x8C04D834u, .intro_camera = 0x8C074532u, .raindrops_draw = 0x8C04C5A8u, .birds_draw = 0x8C03EC14u,
+              .paused = 0x8C53B380u, .picture_count = 0x8C54571Cu, .seconds = 0x8C545718u, .random_seed = 0x8C114888u,
+              .player = 0x8C51F79Cu, .viewport = 0x8C10AD99u,
+              .sky_turn = 0x8C53B50Cu, .flag_list = 0x8C528864u, .cone_list = 0x8C5287F8u,
+              .plane_count = 0x8C52ACD4u, .plane_list = 0x8C52ACD8u, .train_count = 0x8C536854u, .train_list = 0x8C536858u,
+              .chopper_count = 0x8C5286CCu, .chopper_list = 0x8C5286D0u, .boat_count = 0x8C5286A8u, .boat_list = 0x8C5286ACu,
+              .traffic_count = 0x8C536830u, .traffic_list = 0x8C536834u, .flock_count = 0x8C528670u, .flock_list = 0x8C528674u,
+              .wing_table = 0x8C528680u, .spark_list = 0x8C530DD4u, .spray_first = 0x8C5367D8u, .spray_nodes = 0x8C532094u,
+              .weather = 0x8C1A3F34u, .drops = 0x8C52AFACu, .rain_camera = 0x8C52AE80u, .rain_camera_before = 0x8C52AD80u,
+              .live_camera = 0x8C1AC3E8u, .intro_view = 0x8C53B3A0u, .shot_fraction = 0x8C114318u,
+              .camera_scale = 0x8C10A014u, .scale_targets = 0x8C1146FCu, .scale_choice = 0x8C1146F4u,
+              .sway_on = 0x8C1AC394u, .sway_angle = 0x8C10A03Cu}},
 };
 
 }  // namespace
@@ -117,14 +136,15 @@ std::span<const KnownBuild> known_builds() { return kKnownBuilds; }
 
 namespace {
 
-// Another region's disc, lifted unchecked: the launcher's start-a-program and Shinobi's settings
-// queries found by their shape (game_places.hpp), replaced as the known build's are, so that the
-// game doesn't stop as its attract loop hands back to the launcher. (Registered here, where
+// Another region's disc, lifted unchecked: what of the port's own parts is found in it
+// (game_places.hpp), replaced and wrapped as the known build's are. (Registered here, where
 // qilin lift's known_build calls pull this file in.)
 struct RegisterUnchecked {
     RegisterUnchecked() {
-        g_find_unchecked_replaced = [](std::span<const uint8_t> program, uint32_t base, std::span<const uint32_t> functions) {
-            return msr::unchecked_replaced(msr::find_unchecked_places(program, base, functions));
+        g_find_unchecked_parts = [](std::span<const uint8_t> program, uint32_t base, std::span<const uint32_t> functions) {
+            msr::UncheckedParts found = msr::find_unchecked_parts(program, base, functions);
+            return UncheckedBuild{std::move(found.replaced), std::move(found.wrapped), std::move(found.idle),
+                                  std::move(found.frame_steps), std::move(found.extra_entries), found.setjmp};
         };
     }
 } g_register_unchecked;
@@ -146,7 +166,9 @@ std::span<const SupportedDisc> supported_discs() {
     // 1ST_READ.BIN, the launcher, is replaced natively and not lifted.
     static const SupportedDisc kDiscs[] = {
         {"Metropolis Street Racer (USA)", "MK-51012", "V1.010", "MSR.BIN", known_sha256("MSR.BIN", "MK-51012"), "METROPOLIS STREET RACER",
-         "https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues"},
+         "https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues",
+         "Your disc will do. The port looks in it for everything it adds to the game (the wide picture, higher frame rates, faster "
+         "loading) and uses what it finds; msr.log says what it goes without. It may still stop where the North American disc doesn't."},
     };
     return kDiscs;
 }

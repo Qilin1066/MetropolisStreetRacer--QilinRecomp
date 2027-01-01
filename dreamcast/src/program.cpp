@@ -300,9 +300,8 @@ std::string unchecked_note(const UncheckedDisc& d) {
                        text(d.boot_file) + " SHA-256 " + text(d.boot_sha256);
     if (!d.ip_sha256.empty()) note += ", IP.BIN SHA-256 " + std::string(d.ip_sha256);
     note += ".\n  This disc is " + text(d.game) + ", in a release this port has no description of: it was lifted with "
-            "the control flow the recompiler finds on its own, without the jump tables, callbacks and native parts a "
-            "supported build has, so it stops at the first indirect jump or call to code it didn't find, or at the first "
-            "thing the port doesn't do for it.\n  Please report this message, with the hashes above";
+            "the control flow the recompiler finds on its own, without the tables a supported build has, so it can stop at "
+            "an indirect jump or call to code it didn't find, or at something the port doesn't do for it.\n  Please report this message, with the hashes above";
     if (!d.issues.empty()) note += ", at " + std::string(d.issues);
     note += ": they say which disc to add.";
     return note;

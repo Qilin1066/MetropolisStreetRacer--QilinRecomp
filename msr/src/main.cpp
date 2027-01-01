@@ -349,7 +349,7 @@ int run(int argc, char** argv) {
     // Another build of the game than the port's (qilin lift --unchecked made it from this disc's
     // MSR.BIN): no places for the port's own parts (game_places.hpp), and every stop says what the
     // disc is and what to report.
-    const msr::GamePlaces* const places = msr::game_places(sha);
+    const msr::GamePlaces* places = msr::game_places(sha);
     if (!places) {
         const auto ip = qilin::IpBin::parse(disc.ip_bin);
         static const std::string ip_sha = qilin::sha256_hex(disc.ip_bin);
@@ -358,7 +358,24 @@ int run(int argc, char** argv) {
         dreamcast::program::set_unchecked({.game = "Metropolis Street Racer", .title = title, .product = product, .version = version,
                                            .boot_file = disc.program_name, .boot_sha256 = sha, .ip_sha256 = ip_sha,
                                            .issues = "https://github.com/Qilin1066/MetropolisStreetRacer--QilinRecomp/issues"});
+        // The port's own parts where their places are found in this program (as qilin lift
+        // --unchecked found them, from the same functions). A part that isn't there is left to
+        // the game's own code.
+        std::vector<uint32_t> starts;
+        starts.reserve(rt::g_function_count);
+        for (size_t i = 0; i < rt::g_function_count; ++i) starts.push_back(rt::g_functions[i].addr);
+        static const msr::UncheckedParts parts = msr::find_unchecked_parts(disc.program, kProgram, starts);
+        places = &parts.places;
+        msr::set_other_region(true);
+        rt::log("msr: experimental build: %zu of the %zu functions looked for are as in the North American build; "
+                "%zu native, %zu wrapped, start-a-program %08X (argument block %08X), settings' work area %08X",
+                parts.functions_matched, parts.functions_known, parts.replaced.size(), parts.wrapped.size(),
+                places->start_program, places->argument_block, places->settings_work_area);
+        for (const std::string_view what : parts.missing)
+            rt::log("msr: experimental build: goes without %.*s (not found in this disc's program)", static_cast<int>(what.size()), what.data());
+        if (parts.missing.empty()) rt::log("msr: experimental build: every part of the port was found in this disc's program");
     }
+    msr::use_game_places(places);
 
     // Static: run returns (a stop's report, the game's end) with the sound, interrupt and display
     // threads still using guest memory, and main ends the process without destructors. A local
@@ -406,7 +423,16 @@ int run(int argc, char** argv) {
     static std::optional<shinobi::DiscAudio> disc_audio;  // static, as the disc: the sound thread reads it to the end
     if (const qilin::GdRom* image = disc.drive->image()) disc_audio.emplace(*image);
     dreamcast::map_aica(disc_audio ? &*disc_audio : nullptr);
-    if (places) dreamcast::video::offer_draw_distance();
+    // The refresh the program starts with, from its file (where it's loaded: kProgram).
+    double own_refresh = 60.0;
+    if (const uint32_t at = places->frame_rate.refresh - kProgram;
+        places->frame_rate.refresh >= kProgram && at < disc.program.size() && disc.program.size() - at >= 4) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, disc.program.data() + at, 4);
+        own_refresh = static_cast<double>(rt::f32(bits));
+    }
+    msr::install_frame_rate(*places, own_refresh);  // (before the menu, which offers the rates a build can have)
+    if (places->view) dreamcast::video::offer_draw_distance();
     dreamcast::video::start();
     msr::play_intro(std::move(disc.movie));  // the launcher's cold start, before the game's sound starts
     dreamcast::sound::start();
@@ -421,48 +447,21 @@ int run(int argc, char** argv) {
                                 });
                             }});
     shinobi::install_bios(*disc.drive);
-    msr::use_game_places(places);
     // The argument block the game is started again with (the launcher's hand-back); 0: none known.
     static uint32_t argument_block = 0;
-    if (!places) {
-        // An unchecked build: the launcher's replacement and the settings queries where their
-        // shape is found in this program (as qilin lift --unchecked found them, from the same
-        // functions), so that the attract loop's hand-back to the launcher doesn't stop the game.
-        std::vector<uint32_t> starts;
-        starts.reserve(rt::g_function_count);
-        for (size_t i = 0; i < rt::g_function_count; ++i) starts.push_back(rt::g_functions[i].addr);
-        const msr::GamePlaces found = msr::find_unchecked_places(disc.program, kProgram, starts);
-        if (found.start_program && found.argument_block) {
-            msr::install_launcher(found.start_program);
-            argument_block = found.argument_block;
-        }
-        if (found.settings_work_area) msr::install_console_settings(found);
-        rt::log("msr: experimental build: start-a-program %08X (argument block %08X), settings queries %08X %08X %08X "
-                "(work area %08X), found by their shape (0: not found)",
-                found.start_program, found.argument_block, found.get_language, found.get_sound_mode, found.set_sound_mode,
-                found.settings_work_area);
-    }
-    if (places) {  // (an unchecked build has none of the port's own parts: game_places.hpp)
+    if (places->start_program && places->argument_block) {
         msr::install_launcher(places->start_program);
         argument_block = places->argument_block;
-        msr::install_console_settings(*places);
-        msr::install_time_zone(*places);
-        keep_the_time_zone();
-        msr::install_scene(*places);
-        msr::install_loading(*places);
-        // The refresh the program starts with, from its file (where it's loaded: kProgram).
-        double own_refresh = 60.0;
-        if (const uint32_t at = places->frame_rate.refresh - kProgram; at < disc.program.size() && disc.program.size() - at >= 4) {
-            uint32_t bits = 0;
-            std::memcpy(&bits, disc.program.data() + at, 4);
-            own_refresh = static_cast<double>(rt::f32(bits));
-        }
-        msr::install_frame_rate(*places, own_refresh);
-        msr::set_after_camera([](rt::Context& c) {
-            msr::widen_view(c);
-            msr::extend_draw_distance(dreamcast::video::draw_distance());
-        });
     }
+    msr::install_console_settings(*places);
+    msr::install_time_zone(*places);
+    if (places->time_zone_select) keep_the_time_zone();
+    msr::install_scene(*places);
+    msr::install_loading(*places);
+    msr::set_after_camera([](rt::Context& c) {
+        msr::widen_view(c);
+        msr::extend_draw_distance(dreamcast::video::draw_distance());
+    });
     // A GD-ROM DMA's end is the system bus's normal event 14 (0xA40), delivered at the next poll.
     // (Only the normal events 0xA00-0xAE0 are that; another would wrap into a wrong event.)
     shinobi::set_bus_event([](rt::Context& c, uint32_t event) {

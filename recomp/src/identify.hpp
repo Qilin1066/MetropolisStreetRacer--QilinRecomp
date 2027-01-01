@@ -40,6 +40,7 @@ struct SupportedDisc {
     std::string_view sha256;
     std::string_view ip_title;  // the game's title as IP.BIN gives it ("SOME GAME"): another release's has it too
     std::string_view issues;    // where a player reports an unchecked release (the project's issues page)
+    std::string_view others = {};  // what a player gets of another release, a sentence or two (empty: the general words)
 };
 
 // What this port supports (the game's known_builds.cpp).

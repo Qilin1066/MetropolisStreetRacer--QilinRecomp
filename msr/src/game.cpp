@@ -22,14 +22,29 @@
 #include "frame_rate.hpp"
 #include "game_places.hpp"
 #include "guest.hpp"
+#include "hud.hpp"
 #include "pvr.hpp"
 #include "system.hpp"
 
 namespace msr {
-// The build's places (msr::use_game_places): null for an unchecked build, which has none of the
-// port's own parts (no widescreen) and whose start-up's default handler isn't known.
+// The build's places (msr::use_game_places): another region's build has those found in it (a part
+// that wasn't is 0); null until the program is known.
 const GamePlaces* g_places = nullptr;
 void use_game_places(const GamePlaces* places) { g_places = places; }
+
+// Where the cameras of a picture's views are centred, in the game's 640x480 pixels: one for the
+// whole screen, two to four with the screen split.
+struct Centres {
+    std::array<std::array<float, 2>, 4> at{};
+    unsigned count = 0;
+    void add(std::array<float, 2> centre) {
+        for (unsigned i = 0; i < count; ++i)
+            if (at[i] == centre) return;
+        if (count < at.size() && std::isfinite(centre[0]) && std::isfinite(centre[1])) at[count++] = centre;
+    }
+};
+// Each view's part of the screen (the rest empty).
+std::array<dreamcast::hud::Rect, 4> screen_parts(const Centres& centres);
 }  // namespace msr
 
 namespace dreamcast::game {
@@ -98,13 +113,18 @@ bool movie_playing() { return false; }
 // and while a race is drawn wider, the 4:3 screen as one player whose safe
 // area is the whole screen. The HUD's pieces then keep the game's own
 // margins from the screen's edges: those at its corners move out to the wide
-// screen's corners, those in the middle stay there.
+// screen's corners, those in the middle stay there. With the screen split, each
+// player's part is one of its own: a piece goes to its own part's corner, and two
+// players' pieces either side of the seam aren't taken for one.
 bool menu_scene() { return false; }
+msr::Centres g_render_centres;  // the scene being rendered: where its cameras' views are centred (widening)
 hud::Viewports hud_viewports(const ta::Scene&) {
     hud::Viewports out;
-    if (g_render_widening > 1.0f) {
-        out.player[0] = out.safe[0] = {0.0f, 0.0f, 640.0f, 480.0f};
-        out.count = 1;
+    if (!(g_render_widening > 1.0f)) return out;
+    for (const hud::Rect& part : msr::screen_parts(g_render_centres)) {
+        if (!(part.width > 0.0f)) break;
+        out.player[out.count] = out.safe[out.count] = part;
+        ++out.count;
     }
     return out;
 }
@@ -165,6 +185,7 @@ float g_target = 1.0f;  // what the screen asks for (widen_to), 1 to 3
 struct SceneWidening {
     uint32_t base;
     float widen;
+    Centres centres;
 };
 std::array<SceneWidening, 4> g_scenes{};
 unsigned g_scene_count = 0;
@@ -178,20 +199,27 @@ bool trace_widening() {
     return on;
 }
 
-void remember(uint32_t base, float widen) {
+uint32_t g_last_base = UINT32_MAX;  // the buffer of the last camera set up: another is another picture
+void remember(uint32_t base, float widen, std::array<float, 2> centre) {
+    const bool new_picture = base != g_last_base;
+    g_last_base = base;
+    SceneWidening* scene = nullptr;
     for (unsigned i = 0; i < g_scene_count; ++i)
-        if (g_scenes[i].base == base) {
-            g_scenes[i].widen = widen;
-            return;
-        }
-    if (g_scene_count == g_scenes.size()) g_scene_count = 0;  // more buffers than a game uses: start again
-    g_scenes[g_scene_count++] = {base, widen};
+        if (g_scenes[i].base == base) scene = &g_scenes[i];
+    if (!scene) {
+        if (g_scene_count == g_scenes.size()) g_scene_count = 0;  // more buffers than a game uses: start again
+        scene = &g_scenes[g_scene_count++];
+        *scene = {base, widen, {}};
+    }
+    scene->widen = widen;
+    if (new_picture) scene->centres = {};
+    scene->centres.add(centre);
 }
 
 }  // namespace
 
 void widen_view(rt::Context& c) {
-    if (!g_places) return;  // (only a known build's camera drawing is wrapped to call it)
+    if (!g_places || !g_places->view) return;  // (only where the camera's drawing is wrapped to call it)
     const uint32_t view = g_places->view;
     const uint32_t kSidePlane = view + kSidePlaneAt, kSidePlaneX = view + kSidePlaneXAt;
     const uint32_t kCameraMatrix = view + kCameraMatrixAt, kProjectionView = view + kProjectionViewAt;
@@ -236,14 +264,14 @@ void widen_view(rt::Context& c) {
     g_plane_d = {plane_d, d_widened, d_widened != plane_d};
     g_plane_x = {plane_x, x_widened, x_widened != plane_x};
 
-    remember(base, widen);
+    remember(base, widen, {rt::f32(rt::ld32(view + 0x10u)), rt::f32(rt::ld32(view + 0x14u))});
     if (trace_widening())
         std::fprintf(stderr, "widen: camera, buffer %06X, widened %.4f (scale %g, planes %g %g)\n", base, double(widen),
                      double(rt::f32(scale)), double(rt::f32(plane_d)), double(rt::f32(plane_x)));
 }
 
 void extend_draw_distance(unsigned multiplier) {
-    if (!g_places) return;
+    if (!g_places || !g_places->view) return;
     const uint32_t view = g_places->view;
     // The sphere and box visibility tests read +0x4C. The camera derives
     // the pass cutoff at +0x50 and the reciprocal distances at +0x40/+0x44.
@@ -268,7 +296,29 @@ void restart_widescreen() {
     g_distance = {};
     g_scale = g_plane_d = g_plane_x = {};
     g_scene_count = 0;
+    g_last_base = UINT32_MAX;
     g_renders_since_camera = 1000;
+}
+
+std::array<dreamcast::hud::Rect, 4> screen_parts(const Centres& centres) {
+    constexpr float kWidth = 640.0f, kHeight = 480.0f;
+    std::array<dreamcast::hud::Rect, 4> parts{};
+    parts[0] = {0.0f, 0.0f, kWidth, kHeight};
+    if (centres.count < 2) return parts;
+    // Side by side, one above the other, or both: halves each way the centres differ.
+    bool across = false, down = false;
+    for (unsigned i = 1; i < centres.count; ++i) {
+        across |= std::fabs(centres.at[i][0] - centres.at[0][0]) > 1.0f;
+        down |= std::fabs(centres.at[i][1] - centres.at[0][1]) > 1.0f;
+    }
+    const float width = across ? kWidth / 2 : kWidth, height = down ? kHeight / 2 : kHeight;
+    for (unsigned i = 0; i < centres.count; ++i)
+        parts[i] = {across && centres.at[i][0] > kWidth / 2 ? width : 0.0f, down && centres.at[i][1] > kHeight / 2 ? height : 0.0f, width, height};
+    // Two views in one part (a mirror, a picture in the picture) aren't a split: one screen.
+    for (unsigned i = 0; i < centres.count; ++i)
+        for (unsigned j = i + 1; j < centres.count; ++j)
+            if (parts[i] == parts[j]) return {dreamcast::hud::Rect{0.0f, 0.0f, kWidth, kHeight}};
+    return parts;
 }
 
 }  // namespace msr
@@ -286,7 +336,7 @@ float widening() {
     if (since <= 2) {
         const uint32_t base = pvr_register(msr::kParamBase) & 0x00FFFFFCu;
         for (unsigned i = 0; i < msr::g_scene_count; ++i)
-            if (msr::g_scenes[i].base == base) widen = msr::g_scenes[i].widen;
+            if (msr::g_scenes[i].base == base) widen = msr::g_scenes[i].widen, g_render_centres = msr::g_scenes[i].centres;
     }
     g_render_widening = widen;
     return widen;

@@ -163,11 +163,21 @@ struct MenuLayoutTest {
         for (const auto& [index, name] : {std::pair{0, "Controls"}, std::pair{1, "Display"}, std::pair{2, "Game"}, std::pair{3, "Graphics"}}) page(name, tab(index));
         s.look = qilin::host::Look::crt, s.fsr = true, s.msaa = 4, s.scale = 3;
         page("Display, a television", tab(1));
+        menu.offer_frame_rates(false), menu.explain_frame_rate();
+        page("Display, a release without other frame rates", tab(1));
+        menu.offer_frame_rates(true);
         page("Display, its colours", press_on(1, nullptr, "Colours"));
         s.colour_aid = qilin::host::ColourAid::deutan, s.touch = TouchMode::always, s.touch_places[0] = {-40, 30};
         page("Display, its colours with the aid", {});
         page("Game", tab(2));
         page("Game, previous saves", press_on(2, nullptr, "Previous saves"));
+        // The disc's languages: a choice where it has more than one, no row where it has not.
+        for (const bool several : {true, false}) {
+            menu.offer_languages(several ? 0x1Eu : 0x02u);
+            page("Game, the disc's language", press_on(2, nullptr, "Language"));
+            if ((::ImGui::GetCurrentContext()->OpenPopupStack.Size == 1) != several) std::printf("FAIL the disc's languages: %s\n", several ? "no choice" : "one is offered as a choice"), ++failures;
+            if (several) ::ImGui::ClosePopupToLevel(0, false);
+        }
         page("Quit?", press("Quit the game"));
         if (::ImGui::GetCurrentContext()->OpenPopupStack.Size != 1) std::printf("FAIL the question didn't open\n"), ++failures;
         ::ImGui::ClosePopupToLevel(0, false);

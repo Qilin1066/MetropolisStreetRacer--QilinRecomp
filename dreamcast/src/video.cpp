@@ -56,6 +56,7 @@
 #include "qilin/host/start_mark.hpp"
 #include "qilin/host/thread_priority.hpp"
 #include "qilin/host/writes_under_way.hpp"
+#include "program.hpp"
 #include "renderer.hpp"
 #include "save_history.hpp"
 #include "sound.hpp"
@@ -669,6 +670,10 @@ void make_menu() {
     });
     g_menu = std::make_unique<Menu>(*g_display, g_settings, g_data);
     g_menu->offer_frame_rates(game::frame_rate_choice());
+    if (!game::frame_rate_choice() && program::unchecked()) g_menu->explain_frame_rate();
+    unsigned languages = 0;
+    for (unsigned i = 1; i <= 4; ++i) languages |= game::has_language(i) ? 1u << i : 0u;
+    g_menu->offer_languages(languages);
     if (g_draw_distance_offered) g_menu->offer_draw_distance();
 #if defined(QILIN_ASPECT_NOTE)  // (CMake: a game that widens its world, game::widen_to)
     g_menu->offer_aspect(QILIN_ASPECT_NOTE);

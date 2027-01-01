@@ -21,6 +21,7 @@
 
 #include <array>
 #include <cstring>
+#include <span>
 
 #include "game_places.hpp"
 #include "vectors.hpp"
@@ -434,7 +435,6 @@ void send_strips(rt::Context& c, rt::Body body) {
 ScenePlaces g_scene;
 
 void install_scene(const GamePlaces& places) {
-    if (!places.scene.points) return;
     g_scene = places.scene;
     static std::array<rt::Wrapper, 6> wrappers{{{0, "MSR: the scenery's points", place_points},
                                                 {0, "MSR: the scenery's points, clipped", place_points_clipped},
@@ -444,8 +444,9 @@ void install_scene(const GamePlaces& places) {
                                                 {0, "MSR: strips by number, backwards", send_indexed_reversed}}};
     const uint32_t entries[] = {g_scene.points, g_scene.points_clipped, g_scene.vertices,
                                 g_scene.strips, g_scene.indexed, g_scene.indexed_reversed};
-    for (size_t k = 0; k < wrappers.size(); ++k) wrappers[k].entry = entries[k];
-    rt::provide_wrappers(wrappers);
+    // (Another region's build may have only some of them as they are here.)
+    for (size_t k = 0; k < wrappers.size(); ++k)
+        if ((wrappers[k].entry = entries[k]) != 0) rt::provide_wrappers(std::span(&wrappers[k], 1));
 }
 #endif
 

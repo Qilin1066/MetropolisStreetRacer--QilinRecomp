@@ -552,8 +552,31 @@ int cmd_lift(const Args& a) {
         throw Failure{std::format("{}: not a supported program (SHA-256 {}). If it is the game from another region's or version's "
                                   "disc, `qilin lift --unchecked` lifts it with the control flow found on its own",
                                   a.input, boot.sha256)};
-    Cfg cfg(boot);
-    cfg.run();
+    std::optional<Cfg> analysis(std::in_place, boot);
+    analysis->run();
+    // An unchecked build whose game's part knows entries only a pointer names, and the analysis
+    // missed one: again, told of them.
+    static UncheckedBuild parts;
+    static KnownBuild unchecked_found{};
+    const auto starts_of = [](const Cfg& from) {
+        std::vector<uint32_t> starts;
+        starts.reserve(from.functions().size());
+        for (const auto& entry : from.functions()) starts.push_back(entry.first);
+        return starts;
+    };
+    if (build == &kUnchecked && g_find_unchecked_parts) {
+        parts = g_find_unchecked_parts(boot.file_image(), kBootFileAddress, starts_of(*analysis));
+        if (!std::ranges::all_of(parts.extra_entries, [&](uint32_t e) { return analysis->functions().contains(e); })) {
+            static std::vector<uint32_t> entries;
+            entries = parts.extra_entries;
+            unchecked_found.setjmp = analysis->setjmp() ? analysis->setjmp() : parts.setjmp;
+            unchecked_found.extra_entries = entries;
+            analysis.emplace(boot, unchecked_found);
+            analysis->run();
+            parts = g_find_unchecked_parts(boot.file_image(), kBootFileAddress, starts_of(*analysis));
+        }
+    }
+    const Cfg& cfg = *analysis;
     // A braf goes to a label of its own function: one whose labels weren't found stops the game when it
     // is reached, with "a jump or call to an address with no function". A known build has none.
     const std::vector<std::string> blind = cfg.blind_switches();
@@ -566,22 +589,32 @@ int cmd_lift(const Args& a) {
     // An unchecked build: the port's natives its game's part finds by their shape (the launcher's
     // replacement and the like), so that the game reaches them as a known build does.
     static std::vector<uint32_t> unchecked_replaced;
-    static KnownBuild unchecked_found{};
     if (build == &kUnchecked && cfg.functions().contains(cfg.setjmp())) {
         unchecked_found.setjmp = cfg.setjmp();
         std::println("{}: experimental build: the C library's setjmp found by its shape: {:08x}", a.input, cfg.setjmp());
     }
-    if (build == &kUnchecked && g_find_unchecked_replaced) {
-        std::vector<uint32_t> starts;
-        starts.reserve(cfg.functions().size());
-        for (const auto& entry : cfg.functions()) starts.push_back(entry.first);
-        unchecked_replaced = g_find_unchecked_replaced(boot.file_image(), kBootFileAddress, starts);
+    if (build == &kUnchecked && (g_find_unchecked_parts || g_find_unchecked_replaced)) {
+        unchecked_replaced = g_find_unchecked_parts ? parts.replaced
+                                                    : g_find_unchecked_replaced(boot.file_image(), kBootFileAddress, starts_of(cfg));
         std::erase_if(unchecked_replaced, [&](uint32_t r) { return !cfg.functions().contains(r); });
         unchecked_found.replaced = unchecked_replaced;
         std::string list;
         for (const uint32_t r : unchecked_replaced) list += std::format(" {:08x}", r);
         std::println("{}: experimental build: {} functions found by their shape, replaced by the port's native code:{}", a.input,
                      unchecked_replaced.size(), unchecked_replaced.empty() ? std::string(" none") : list);
+        // (What the analysis doesn't bear out is left to the game's own code: such a build is never
+        // refused for it. The game finds the same places again as it starts, and a wrapper for a
+        // function not lifted as wrapped is never called.)
+        std::erase_if(parts.wrapped, [&](uint32_t f) { return !cfg.functions().contains(f) || std::ranges::contains(unchecked_replaced, f); });
+        const auto in_code = [&](uint32_t pc) {
+            return std::ranges::any_of(cfg.functions(), [&](const auto& e) { return std::ranges::binary_search(e.second.insns, pc); });
+        };
+        std::erase_if(parts.frame_steps, [&](uint32_t pc) { return !in_code(pc) || cfg.insn(pc).op != sh4::Op::ftrc; });
+        std::erase_if(parts.idle, [&](uint32_t pc) { return !in_code(pc); });
+        unchecked_found.wrapped = parts.wrapped, unchecked_found.frame_steps = parts.frame_steps, unchecked_found.idle = parts.idle;
+        if (g_find_unchecked_parts)
+            std::println("{}: experimental build: {} functions wrapped, {} wait loops and {} steps of a clock found as the port's own "
+                         "build has them", a.input, parts.wrapped.size(), parts.idle.size(), parts.frame_steps.size());
     }
     if (build == &kUnchecked) build = &unchecked_found;
     const Lifter lifter(cfg, build->setjmp, build->idle, build->frame_steps, build->variable_fp_bank);
@@ -640,7 +673,7 @@ int cmd_lift(const Args& a) {
             continue;
         }
         LiftResult result = lifter.lift(f);
-        if (std::ranges::contains(build->wrapped, start)) {
+        if (std::ranges::contains(build->wrapped, start) && (result.ok || build != &unchecked_found)) {
             // KnownBuild::wrapped: the lifted body under its own name, the function a call to the wrapper.
             if (!result.ok) throw Failure{std::format("the wrapped function {:08x} isn't lifted: {}", start, result.why)};
             const std::string head = std::format("void {}(rt::Context& c) {{", name);

@@ -22,6 +22,7 @@ namespace {
 uint32_t g_language = 1;  // Shinobi's numbers: 0 Japanese, 1 English, 2 German, 3 French, 4 Spanish, 5 Italian
 uint32_t g_sound = 0;     // 0 stereo, 1 mono
 void (*g_save_sound_mode)(bool) = nullptr;
+bool g_other_region = false;  // set_other_region
 
 // Shinobi's settings library (1.68) in MSR.BIN. Its start (0x8C1303EC) keeps the work area the
 // game gives it at 0x8C151E08 (GamePlaces::settings_work_area: the build's) and its end (0x8C1303FE) clears it; both stay lifted, and the
@@ -73,7 +74,10 @@ void set_sound_mode(rt::Context& c) {
 
 }  // namespace
 
+void set_other_region(bool other) { g_other_region = other; }
+
 void install_console_settings(const GamePlaces& places) {
+    if (!places.settings_work_area) return;  // (not found in this build: its own code answers)
     g_work_area = places.settings_work_area;
     const std::array<rt::Provided, 3> natives{{
         {places.get_language, "Shinobi: the console's language", get_language},
@@ -159,8 +163,9 @@ void set_console(unsigned language, bool stereo) {
     if (language > 5) qilin::rt::fatal("language %u isn't one of Shinobi's (0 to 5)", language);
     msr::g_language = language, msr::g_sound = stereo ? 0u : 1u;
 }
-// (The USA disc's text is English whatever the setting.)
-bool has_language(unsigned language) { return language == 1; }
+// (The North American disc's text is English whatever the setting. Another region's asks the console
+// for its language, and has those of its region: the settings' 1 to 4.)
+bool has_language(unsigned language) { return language == 1 || (msr::g_other_region && language >= 1 && language <= 4); }
 void on_sound_mode(void (*save)(bool stereo)) { msr::g_save_sound_mode = save; }
 
 }  // namespace dreamcast::game

@@ -58,7 +58,7 @@ public final class LauncherActivity extends Activity {
         instruction.setText(Say.it(this, "Choose your own disc of Metropolis Street Racer: a CHD file, or a folder holding "
             + "its GDI or CUE file and the track files (a folder of their own: Android doesn't let an app "
             + "open Download itself). Then build the game on this device. The USA disc "
-            + "is the supported one: another release gives an experimental build and may stop early. "
+            + "is the supported one. The European and Japanese discs can be used too, as an experimental build that may stop early. "
             + "Play it by touch or with a game controller."));
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);

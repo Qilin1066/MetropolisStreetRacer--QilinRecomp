@@ -74,6 +74,10 @@ constexpr double kMaxRate = dreamcast::kFrameRateMax;
 // Slower than half the game's refresh isn't a rate to draw a race at (30 at 60 Hz, 25 at 50).
 double min_rate() { return g_own_refresh / 2; }
 
+// What of the race goes by pictures (RacePlaces: the build's). Empty where the build's weren't
+// found: the game then keeps its own rate, and nothing here is installed.
+RacePlaces g_race;
+
 uint32_t g_asked = 0;  // the blanks a picture the game last asked for (0: it hasn't yet)
 unsigned g_rate = dreamcast::kFrameRateOriginal;  // the player's choice (Settings::frame_rate)
 double g_display_hz = 0;                          // the display's refresh, for kFrameRateDisplay; unlimited: where vsync waits for it
@@ -155,26 +159,25 @@ double whole_ceil(double t) { return std::ceil(t - 1e-9); }
 // the race (the cars' physics among them) read those seconds. Drawn faster than the game asked, it
 // counts the game's pictures due (the timeline), its seconds at the game's rate; chain 9 still
 // runs every picture.
-constexpr uint32_t kPaused = 0x8C53B380u, kPictureCount = 0x8C54571Cu, kSeconds = 0x8C545718u;
 void count_one(uint32_t rate) {
-    if (rt::ld32(kPaused) != 0) return;
-    const uint32_t count = rt::fadd(rt::ld32(kPictureCount), 0x3F800000u);
-    rt::st32(kPictureCount, count);
-    rt::st32(kSeconds, rt::fdiv(count, rate));
+    if (rt::ld32(g_race.paused) != 0) return;
+    const uint32_t count = rt::fadd(rt::ld32(g_race.picture_count), 0x3F800000u);
+    rt::st32(g_race.picture_count, count);
+    rt::st32(g_race.seconds, rt::fdiv(count, rate));
 }
 float g_count_before = 0, g_count_after = 0;  // the count before and after the last of the game's pictures counted
 void count_pictures(rt::Context& c) {
     if (rt::g_frame_share >= 1.0) {
         count_one(rt::ld32(g_pictures_per_second));
-        g_count_before = g_count_after = rt::f32(rt::ld32(kPictureCount));
+        g_count_before = g_count_after = rt::f32(rt::ld32(g_race.picture_count));
     } else
         for (unsigned i = 0; i < g_due; ++i) {
-            g_count_before = rt::f32(rt::ld32(kPictureCount));
+            g_count_before = rt::f32(rt::ld32(g_race.picture_count));
             count_one(rt::b32(game_rate()));
-            g_count_after = rt::f32(rt::ld32(kPictureCount));
+            g_count_after = rt::f32(rt::ld32(g_race.picture_count));
         }
     c.r[4] = 9;
-    rt::call_guest(c, 0x8C02CF0Cu);
+    rt::call_guest(c, g_race.run_chain);
 }
 
 
@@ -240,7 +243,6 @@ double g_units = 1;            // the cars' per-picture values are in the game's
 // picture count and seconds; and the car itself, 2 KB a step, in <file>.bin. Two runs driven the
 // same way at different frame rates give the same lines: the test that the physics is the game's at
 // any rate (docs/runtime.md, "Frame rate").
-constexpr uint32_t kPlayer = 0x8C51F79Cu;
 void log_step() {
     static const std::string path = qilin::env_utf8("QILIN_PHYSICS_LOG");  // (any characters, on Windows too)
     if (path.empty()) return;
@@ -253,11 +255,11 @@ void log_step() {
     uint64_t hash = 1469598103934665603ull;
     for (uint32_t off = 0; off < 0x800; off += 4)
         if (off != 0x4F0 && off != 0x4FC && off != 0x504)  // the drawing's: its lighting colour, running totals
-            hash = (hash ^ rt::ld32(kPlayer + off)) * 1099511628211ull;
-    std::fprintf(out, "%llu %g %016llx %.9g %.9g\n", static_cast<unsigned long long>(step++), double(rt::f32(rt::ld32(kPlayer + 0x324))),
-                 static_cast<unsigned long long>(hash), double(rt::f32(rt::ld32(kPictureCount))), double(rt::f32(rt::ld32(kSeconds))));
+            hash = (hash ^ rt::ld32(g_race.player + off)) * 1099511628211ull;
+    std::fprintf(out, "%llu %g %016llx %.9g %.9g\n", static_cast<unsigned long long>(step++), double(rt::f32(rt::ld32(g_race.player + 0x324))),
+                 static_cast<unsigned long long>(hash), double(rt::f32(rt::ld32(g_race.picture_count))), double(rt::f32(rt::ld32(g_race.seconds))));
     if (std::fflush(out) != 0) rt::fatal("QILIN_PHYSICS_LOG: cannot write %s", path.c_str());
-    const uint8_t* car = rt::ram_range(kPlayer, 0x800);
+    const uint8_t* car = rt::ram_range(g_race.player, 0x800);
     if (!car || std::fwrite(car, 1, 0x800, raw) != 0x800) rt::fatal("cannot write %s.bin", path.c_str());
 }
 
@@ -424,11 +426,10 @@ void forget_between_steps();
 // (the boats', traffic's, birds', flags' and sparks' steps among them) and the drawing (the intro
 // picks its shots). The original drew once a step; a picture drawn between steps leaves the seed
 // as it found it, so the tasks draw the same numbers as at 30.
-constexpr uint32_t kRandomSeed = 0x8C114888u;
 uint32_t g_seed = 0;
 bool g_seed_drawn = false;  // the last picture was drawn between steps, from g_seed
 void keep_random_numbers() {
-    if (g_seed_drawn && rt::ld32(kRandomSeed) != g_seed) rt::st32(kRandomSeed, g_seed);
+    if (g_seed_drawn && rt::ld32(g_race.random_seed) != g_seed) rt::st32(g_race.random_seed, g_seed);
     g_seed_drawn = false;
 }
 uint64_t g_step = 0;  // the game's pictures stepped while drawing faster (a new one: the scenery's states moved on)
@@ -492,7 +493,7 @@ void task_runner(rt::Context& c, rt::Body body) {
     g_in_tasks = false;
     show_scenery(shown());
     g_seed_drawn = g_due == 0;  // drawn now: a picture the original didn't draw
-    g_seed = rt::ld32(kRandomSeed);
+    g_seed = rt::ld32(g_race.random_seed);
 }
 
 // Values shown for a picture: each written with the true one kept, and put back (latest first)
@@ -536,6 +537,7 @@ void floats(Fields& out, uint32_t at, unsigned n, uint64_t key, float loop = 0, 
 }
 // A pool: a count at `count_at`, its objects from the pointer at `array_at`, `stride` apart.
 template <typename Each> void pool(uint32_t count_at, uint32_t array_at, uint32_t stride, unsigned most, Each each) {
+    if (!in_ram(count_at, 4) || !in_ram(array_at, 4)) return;  // (not found in this build)
     const uint32_t n = rt::ld32(count_at), array = rt::ld32(array_at);
     if (n == 0 || n > most || !in_ram(array, n * stride)) return;
     for (uint32_t i = 0; i < n; ++i) each(array + i * stride);
@@ -544,12 +546,14 @@ template <typename Each> void pool(uint32_t count_at, uint32_t array_at, uint32_
 float path_length(uint32_t path) { return in_ram(path, 64) ? fl(path + 60) : 0.0f; }
 
 // LANDSCAPE (0x8C07660C): the sky's turn, degrees, +0x8C53B510 a step, from 360 back by 360.
-void landscape(Fields& out, uint64_t) { out.push_back({0x8C53B50Cu, 360.0f, false, 0}); }
+void landscape(Fields& out, uint64_t) {
+    if (g_race.sky_turn) out.push_back({g_race.sky_turn, 360.0f, false, 0});
+}
 // FLAGS (0x8C04334A): header 0x8C528864 (+0 count, +4 the flags, 48 bytes each). A cloth flag
 // (+0 type 0) moves its model's vertices: +16 nodes, +20 the nodes (20 bytes: +0 pinned, +4 a
 // vertex's x, y, z). The header's gust angles only feed the cloth.
 void flags(Fields& out, uint64_t) {
-    pool(0x8C528864u, 0x8C528868u, 48, 64, [&](uint32_t flag) {
+    pool(g_race.flag_list, g_race.flag_list + 4, 48, 64, [&](uint32_t flag) {
         if (rt::ld32(flag) != 0) return;
         const uint32_t n = rt::ld32(flag + 16), nodes = rt::ld32(flag + 20);
         if (n > 4096 || !in_ram(nodes, n * 20)) return;
@@ -562,12 +566,12 @@ void flags(Fields& out, uint64_t) {
 // PLANE (0x8C04B660): count 0x8C52ACD4, planes at *0x8C52ACD8 (12 bytes: +0 the distance along its
 // path, +8 the path, a loop). The trail and the model come from the distance.
 void plane(Fields& out, uint64_t) {
-    pool(0x8C52ACD4u, 0x8C52ACD8u, 12, 64, [&](uint32_t e) { out.push_back({e, path_length(rt::ld32(e + 8)), false, rt::ld32(e + 8)}); });
+    pool(g_race.plane_count, g_race.plane_list, 12, 64, [&](uint32_t e) { out.push_back({e, path_length(rt::ld32(e + 8)), false, rt::ld32(e + 8)}); });
 }
 // TRAIN (0x8C0516CC): count 0x8C536854, trains at *0x8C536858 (36 bytes: +0 the distance along its
 // path, +32 the path: a loop if its +56 has bit 2, else it shuttles between ends, which is smooth).
 void train(Fields& out, uint64_t) {
-    pool(0x8C536854u, 0x8C536858u, 36, 64, [&](uint32_t e) {
+    pool(g_race.train_count, g_race.train_list, 36, 64, [&](uint32_t e) {
         const uint32_t path = rt::ld32(e + 32);
         const bool loops = in_ram(path, 64) && (rt::ld32(path + 56) & 4u);
         out.push_back({e, loops ? path_length(path) : 0.0f, false, path});
@@ -582,23 +586,24 @@ void on_paths(Fields& out, uint32_t count_at, uint32_t array_at) {
         floats(out, e + 4, 2, path);
     });
 }
-void chopper(Fields& out, uint64_t) { on_paths(out, 0x8C5286CCu, 0x8C5286D0u); }
-void boat(Fields& out, uint64_t) { on_paths(out, 0x8C5286A8u, 0x8C5286ACu); }
+void chopper(Fields& out, uint64_t) { on_paths(out, g_race.chopper_count, g_race.chopper_list); }
+void boat(Fields& out, uint64_t) { on_paths(out, g_race.boat_count, g_race.boat_list); }
 // TRAFFIC (0x8C0511E6): count 0x8C536830, vehicles at *0x8C536834 (16 bytes: +0 the distance along
 // the path; near the path's end the vehicle starts again as another (+12, its kind): a reset).
 void traffic(Fields& out, uint64_t) {
-    pool(0x8C536830u, 0x8C536834u, 16, 256, [&](uint32_t e) { out.push_back({e, 0.0f, true, rt::ld32(e + 12)}); });
+    pool(g_race.traffic_count, g_race.traffic_list, 16, 256, [&](uint32_t e) { out.push_back({e, 0.0f, true, rt::ld32(e + 12)}); });
 }
 // CONES (0x8C041A90): header 0x8C5287F8 (+4 count, +8 the cones, 232 bytes each): the matrix the
 // model is drawn with, rotation rows +0..+44 and position +48..+56. They slide and bounce
 // smoothly; nothing outside reads them back.
-void cones(Fields& out, uint64_t) { pool(0x8C5287FCu, 0x8C528800u, 232, 1024, [&](uint32_t e) { floats(out, e, 15, 0); }); }
+void cones(Fields& out, uint64_t) { pool(g_race.cone_list + 4, g_race.cone_list + 8, 232, 1024, [&](uint32_t e) { floats(out, e, 15, 0); }); }
 // BIRDS (0x8C03ECDC): count 0x8C528670, flocks at *0x8C528674 (36 bytes: +28 birds, +32 the birds,
 // 64 bytes each: +0 position, +12 the forward direction the model is turned to). The wing's
 // frame (+60, 0-9) picks a table entry: it stays a step's.
 void birds(Fields& out, uint64_t) {
-    const uint32_t flocks = rt::ld32(0x8C528674u);
-    pool(0x8C528670u, 0x8C528674u, 36, 64, [&](uint32_t flock) {
+    if (!g_race.flock_list) return;
+    const uint32_t flocks = rt::ld32(g_race.flock_list);
+    pool(g_race.flock_count, g_race.flock_list, 36, 64, [&](uint32_t flock) {
         const uint32_t n = rt::ld32(flock + 28), list = rt::ld32(flock + 32);
         if (n > 256 || !in_ram(list, n * 64)) return;
         for (uint32_t i = 0; i < n; ++i) floats(out, list + i * 64, 6, flocks);
@@ -608,8 +613,9 @@ void birds(Fields& out, uint64_t) {
 // +28 points (at most 8) from +48, 24 bytes each: a position and the one before. Frames left plus
 // age (+32) stays the same through a step; a new spark's differs.
 void sparks(Fields& out, uint64_t) {
+    if (!g_race.spark_list) return;
     for (uint32_t i = 0; i < 20; ++i) {
-        const uint32_t e = 0x8C530DD4u + i * 240;
+        const uint32_t e = g_race.spark_list + i * 240;
         const int32_t life = static_cast<int32_t>(rt::ld32(e + 24)), points = static_cast<int32_t>(rt::ld32(e + 28));
         if (life <= 0 || points < 1 || points > 8) continue;
         const uint64_t key = static_cast<uint64_t>(e) << 32 | static_cast<uint32_t>(life + static_cast<int32_t>(rt::ld32(e + 32)));
@@ -620,9 +626,10 @@ void sparks(Fields& out, uint64_t) {
 // 0x8C532094 (76 bytes each): +8 position, +48 size. Life (+60) goes down by one a step: life plus
 // the step stays the same for a node that goes on; a node freed and taken again differs.
 void spray(Fields& out, uint64_t step) {
-    uint32_t node = rt::ld32(0x8C5367D8u);
+    if (!g_race.spray_first) return;
+    uint32_t node = rt::ld32(g_race.spray_first);
     for (unsigned n = 0; node != 0 && n < 240; ++n, node = rt::ld32(node + 4)) {
-        if (node < 0x8C532094u || node >= 0x8C532094u + 240 * 76 || (node - 0x8C532094u) % 76) return;
+        if (node < g_race.spray_nodes || node >= g_race.spray_nodes + 240 * 76 || (node - g_race.spray_nodes) % 76) return;
         const uint64_t key = key_of(double(fl(node + 60)) + double(step)) ^ node;
         floats(out, node + 8, 3, key);
         floats(out, node + 48, 1, key);
@@ -632,9 +639,9 @@ void spray(Fields& out, uint64_t step) {
 // each: +0 position, +12 the streak's tail, +36 state (0 falling; a drop that lands or starts
 // again changes it).
 void raindrops(Fields& out, uint64_t) {
-    if (static_cast<int32_t>(rt::ld32(0x8C1A3F34u)) < 2) return;
+    if (!g_race.weather || static_cast<int32_t>(rt::ld32(g_race.weather)) < 2) return;
     for (uint32_t i = 0; i < 300; ++i) {
-        const uint32_t e = 0x8C52AFACu + i * 40;
+        const uint32_t e = g_race.drops + i * 40;
         if (rt::ld32(e + 36) == 0) floats(out, e, 6, 0);
     }
 }
@@ -645,13 +652,13 @@ void raindrops(Fields& out, uint64_t) {
 // whole seconds), STOPZONES (no picture), ANIM_TEXT (whole frames of animated textures) and
 // PARTICLE (nothing in it ever runs).
 struct SceneryTask {
-    uint32_t frame;
+    uint32_t RacePlaces::* frame;
     void (*list)(Fields&, uint64_t step);
 };
 constexpr std::array<SceneryTask, 12> kScenery{{
-    {0x8C07660Cu, landscape}, {0x8C04334Au, flags},  {0x8C04B660u, plane},  {0x8C0516CCu, train},  {0x8C03FF9Cu, chopper},
-    {0x8C03F818u, boat},      {0x8C0511E6u, traffic}, {0x8C041A90u, cones}, {0x8C03ECDCu, birds}, {0x8C04E8F4u, sparks},
-    {0x8C04EBFEu, spray},     {0x8C04C7BCu, raindrops},
+    {&RacePlaces::landscape, landscape}, {&RacePlaces::flags, flags},  {&RacePlaces::plane, plane},  {&RacePlaces::train, train},  {&RacePlaces::chopper, chopper},
+    {&RacePlaces::boats, boat},      {&RacePlaces::traffic, traffic}, {&RacePlaces::cones, cones}, {&RacePlaces::birds, birds}, {&RacePlaces::sparks, sparks},
+    {&RacePlaces::spray, spray},     {&RacePlaces::raindrops, raindrops},
 }};
 struct Scenery {  // a task's state, kScenery's in order
     uint64_t steps = 0;
@@ -671,7 +678,7 @@ const SceneryTask* scenery_of(rt::Context& c, Scenery*& state) {
     if (!in_ram(c.r[14] + 8, 4)) return nullptr;
     const uint32_t frame = rt::ld32(c.r[14] + 8);
     for (size_t i = 0; i < kScenery.size(); ++i)
-        if (kScenery[i].frame == frame) return state = &g_scenery[i], &kScenery[i];
+        if (g_race.*kScenery[i].frame == frame) return state = &g_scenery[i], &kScenery[i];
     return nullptr;
 }
 
@@ -768,11 +775,11 @@ void at_game_pace(rt::Context& c, rt::Body body) {
 // shows: the count the timeline's fraction of the way through its last step.
 void seagulls(rt::Context& c, rt::Body body) {
     if (rt::g_frame_share >= 1.0) return body(c);
-    const uint32_t seconds = rt::ld32(kSeconds);
+    const uint32_t seconds = rt::ld32(g_race.seconds);
     const float count = g_count_before + (g_count_after - g_count_before) * static_cast<float>(std::clamp(shown(), 0.0, 1.0));
-    rt::st32(kSeconds, rt::b32(count / game_rate()));
+    rt::st32(g_race.seconds, rt::b32(count / game_rate()));
     body(c);
-    rt::st32(kSeconds, seconds);
+    rt::st32(g_race.seconds, seconds);
 }
 
 // The intro's camera (0x8C074532, the intro camera's callback, every picture): its eye and target
@@ -781,8 +788,6 @@ void seagulls(rt::Context& c, rt::Body body) {
 // order, so a new value comes a picture after the step. Shown from the last value to the new one
 // over one of the game's pictures from when the new one came; a new shot (its fraction starting
 // again) is a cut, shown as it is.
-constexpr uint32_t kIntroCamera = 0x8C53B3A0u + 64, kShotFraction = 0x8C114318u;
-constexpr uint32_t kViewport = 0x8C10AD99u;  // the byte: the viewport being drawn
 struct IntroCamera {
     bool have = false, have_before = false;
     float shot = 0, shot_before = 0;
@@ -793,15 +798,15 @@ struct IntroCamera {
 std::array<IntroCamera, 4> g_intros;  // a viewport each
 void intro_camera(rt::Context& c, rt::Body body) {
     body(c);
-    const uint32_t view = rt::ld8(kViewport);
+    const uint32_t view = rt::ld8(g_race.viewport);
     if (rt::g_frame_share >= 1.0 || view >= g_intros.size()) return;
     IntroCamera& cam = g_intros[view];
     const uint64_t now_ns = dreamcast::guest_ns();
     if (now_ns - cam.seen > 250'000'000u) cam.have = false;  // not called for a while: a new intro
     cam.seen = now_ns;
-    const float shot = fl(kShotFraction);
+    const float shot = fl(g_race.shot_fraction);
     uint32_t now[6];
-    for (unsigned i = 0; i < 6; ++i) now[i] = rt::ld32(kIntroCamera + 4 * i);
+    for (unsigned i = 0; i < 6; ++i) now[i] = rt::ld32((g_race.intro_view + 64) + 4 * i);
     if (!cam.have || shot != cam.shot) {
         cam.have_before = cam.have && shot > cam.shot;
         std::copy(std::begin(cam.now), std::end(cam.now), cam.before);
@@ -814,7 +819,7 @@ void intro_camera(rt::Context& c, rt::Body body) {
     const float f = static_cast<float>(std::clamp(g_time - cam.came, 0.0, 1.0));
     for (unsigned i = 0; i < 6; ++i) {
         const float a = rt::f32(cam.before[i]), b = rt::f32(now[i]);
-        show_word(kIntroCamera + 4 * i, rt::b32(a + (b - a) * f));
+        show_word((g_race.intro_view + 64) + 4 * i, rt::b32(a + (b - a) * f));
     }
 }
 
@@ -823,20 +828,19 @@ void intro_camera(rt::Context& c, rt::Body body) {
 // table is the wing a frame's fraction back: entry k the wing at k - 1 + the timeline's fraction,
 // each bird's frame being k after the step. Put back after. Not while the birds stood still (the
 // game paused).
-constexpr uint32_t kWingTable = 0x8C528680u;
 void birds_draw(rt::Context& c, rt::Body body) {
-    static_assert(kScenery[8].frame == 0x8C03ECDCu, "kScenery[8] is BIRDS");
+    static_assert(kScenery[8].frame == &RacePlaces::birds, "kScenery[8] is BIRDS");
     const Scenery& state = g_scenery[8];  // kScenery[8]: BIRDS
     const double t = shown();
     if (rt::g_frame_share >= 1.0 || !state.moved || t >= 1.0) return body(c);
     uint32_t table[10];
     for (unsigned k = 0; k < 10; ++k) {
-        table[k] = rt::ld32(kWingTable + 4 * k);
+        table[k] = rt::ld32(g_race.wing_table + 4 * k);
         const double phase = (static_cast<double>(k) - 1.0 + t) * (2.0 * 3.14159265358979 / 10.0);
-        rt::st32(kWingTable + 4 * k, rt::b32(static_cast<float>(0.15 * std::sin(phase))));
+        rt::st32(g_race.wing_table + 4 * k, rt::b32(static_cast<float>(0.15 * std::sin(phase))));
     }
     body(c);
-    for (unsigned k = 0; k < 10; ++k) rt::st32(kWingTable + 4 * k, table[k]);
+    for (unsigned k = 0; k < 10; ++k) rt::st32(g_race.wing_table + 4 * k, table[k]);
 }
 
 // The camera's drawing (0x8C01CC20, every picture) eases a scale (0x8C10A014) towards its target
@@ -844,8 +848,6 @@ void birds_draw(rt::Context& c, rt::Body body) {
 // the word at 0x8C1AC394 is set (not in a race), turns an angle (0x8C10A03C) by 0x8C10A048's
 // degrees a picture. Drawn faster, a picture is a share of the game's: 0.8 to that power, and the
 // share of the turn.
-constexpr uint32_t kCameraScale = 0x8C10A014u, kScaleTargets = 0x8C1146FCu, kScaleChoice = 0x8C1146F4u;
-constexpr uint32_t kSwayOn = 0x8C1AC394u, kSwayAngle = 0x8C10A03Cu;
 void (*g_after_camera)(rt::Context& c) = nullptr;
 
 // The race camera uses the velocity vector at car +40..+48 to frame the car.
@@ -888,25 +890,25 @@ struct CameraVelocity {
 
 void camera_draw_body(rt::Context& c, rt::Body body) {
     const double share = rt::g_frame_share;
-    if (share >= 1.0) return body(c);
+    if (share >= 1.0 || !g_race.camera_scale) return body(c);
     const CameraVelocity velocity;
-    const float sway = fl(kSwayAngle);
-    const bool swaying = rt::ld32(kSwayOn) != 0 && rt::ld32(kPaused) == 0;
+    const float sway = fl(g_race.sway_angle);
+    const bool swaying = rt::ld32(g_race.sway_on) != 0 && rt::ld32(g_race.paused) == 0;
     // The drawing sets the scale to 0.8 of it plus 0.2 of the target, and uses it: given x such
     // that the result is the target plus 0.8^share of the way left.
-    const uint32_t choice = rt::ld32(kScaleChoice);
+    const uint32_t choice = rt::ld32(g_race.scale_choice);
     if (choice < 64) {
-        const float scale = fl(kCameraScale), target = fl(kScaleTargets + 4 * choice);
+        const float scale = fl(g_race.camera_scale), target = fl(g_race.scale_targets + 4 * choice);
         const float wanted = target + (scale - target) * static_cast<float>(std::pow(0.8, share));
-        rt::st32(kCameraScale, rt::b32((wanted - 0.2f * target) / 0.8f));
+        rt::st32(g_race.camera_scale, rt::b32((wanted - 0.2f * target) / 0.8f));
     }
     body(c);
     if (swaying) {
-        float turn = fl(kSwayAngle) - sway;
+        float turn = fl(g_race.sway_angle) - sway;
         if (turn < -180.0f) turn += 360.0f;
         float v = sway + turn * static_cast<float>(share);
         if (v > 360.0f) v -= 360.0f;
-        rt::st32(kSwayAngle, rt::b32(v));
+        rt::st32(g_race.sway_angle, rt::b32(v));
     }
 }
 void camera_draw(rt::Context& c, rt::Body body) {
@@ -927,7 +929,7 @@ struct Fade {
 std::vector<Fade> g_fades;
 void light_fade(rt::Context& c, rt::Body body) {
     if (rt::g_frame_share >= 1.0 || g_in_tasks) return body(c);
-    const uint32_t at = c.r[4], view = rt::ld8(kViewport);
+    const uint32_t at = c.r[4], view = rt::ld8(g_race.viewport);
     auto it = std::find_if(g_fades.begin(), g_fades.end(), [&](const Fade& f) { return f.at == at && f.view == view; });
     if (it == g_fades.end()) {
         g_fades.push_back({at, view, rt::ld32(at), rt::ld32(at), UINT64_MAX});
@@ -966,9 +968,9 @@ struct RainCamera {
 };
 std::array<RainCamera, 4> g_rain;
 void rain_draw(rt::Context& c, rt::Body body) {
-    const uint32_t view = rt::ld8(kViewport), live_at = rt::ld32(0x8C1AC3E8u);
-    if (rt::g_frame_share >= 1.0 || view >= g_rain.size() || !in_ram(live_at, 64) || static_cast<int32_t>(rt::ld32(0x8C1A3F34u)) < 2) return body(c);
-    const uint32_t current = 0x8C52AE80u + view * 64, previous = 0x8C52AD80u + view * 64;
+    const uint32_t view = rt::ld8(g_race.viewport), live_at = rt::ld32(g_race.live_camera);
+    if (rt::g_frame_share >= 1.0 || view >= g_rain.size() || !in_ram(live_at, 64) || static_cast<int32_t>(rt::ld32(g_race.weather)) < 2) return body(c);
+    const uint32_t current = g_race.rain_camera + view * 64, previous = g_race.rain_camera_before + view * 64;
     RainCamera& r = g_rain[view];
     float live[16];
     for (unsigned i = 0; i < 16; ++i) live[i] = fl(live_at + 4 * i);
@@ -1057,37 +1059,41 @@ void race_setup(rt::Context& c, rt::Body body) {
     on_true_cars(c, body);
 }
 
-constexpr std::array<rt::Wrapper, 30> kWrappers{{
-    {0x8C02CBBCu, "MSR: the task runner, the game's timeline", task_runner},
-    {0x8C074204u, "MSR: the race's presentation (PRESENTATION), at the game's rate", at_game_pace},
-    {0x8C03E6F8u, "MSR: the race's animated text (ANIM_TEXT), at the game's rate", at_game_pace},
-    {0x8C03ECDCu, "MSR: birds (BIRDS), at the game's rate", at_game_pace},
-    {0x8C03F818u, "MSR: boats (BOAT), at the game's rate", at_game_pace},
-    {0x8C03FF9Cu, "MSR: the helicopter (CHOPPER), at the game's rate", at_game_pace},
-    {0x8C041A90u, "MSR: cones (CONES), at the game's rate", at_game_pace},
-    {0x8C04334Au, "MSR: flags (FLAGS), at the game's rate", at_game_pace},
-    {0x8C04597Eu, "MSR: fog (FOGSETUP), at the game's rate", at_game_pace},
-    {0x8C04AAF2u, "MSR: particles (PARTICLE), at the game's rate", at_game_pace},
-    {0x8C04B660u, "MSR: the plane (PLANE), at the game's rate", at_game_pace},
-    {0x8C04C7BCu, "MSR: raindrops (RAINDROPS), at the game's rate", at_game_pace},
-    {0x8C04DA68u, "MSR: seagulls (SEAGULL), at the game's rate", at_game_pace},
-    {0x8C04E8F4u, "MSR: sparks (SPARKS), at the game's rate", at_game_pace},
-    {0x8C04EBFEu, "MSR: spray (SPRAY), at the game's rate", at_game_pace},
-    {0x8C050D18u, "MSR: stop zones (STOPZONES), at the game's rate", at_game_pace},
-    {0x8C0511E6u, "MSR: traffic (TRAFFIC), at the game's rate", at_game_pace},
-    {0x8C0516CCu, "MSR: the train (TRAIN), at the game's rate", at_game_pace},
-    {0x8C07660Cu, "MSR: the landscape (its sky's turn) (LANDSCAPE), at the game's rate", at_game_pace},
-    {0x8C04D834u, "MSR: the seagulls' drawing, at the seconds shown", seagulls},
-    {0x8C074532u, "MSR: the intro camera, between its steps", intro_camera},
-    {0x8C04C5A8u, "MSR: the raindrops' drawing, the camera's move a step", rain_draw},
-    {0x8C03EC14u, "MSR: the birds' drawing, their wings between steps", birds_draw},
-    {0x8C01CC20u, "MSR: the camera's drawing, its easing a picture's share", camera_draw},
-    {0x8C036310u, "MSR: the cars' lights' fade, once a step", light_fade},
-    {0x8C03B3E2u, "MSR: the race's setup, at the game's own frame rate", race_setup},
-    {0x8C03BAD4u, "MSR: the race's world step, at the game's own frame rate", world_step},
-    {0x8C03C14Eu, "MSR: a car's step in the race", car_step},
-    {0x8C03DCBCu, "MSR: the cars' corners after the world step, at its rate", corners},
-    {0x8C0AB7B8u, "MSR: a car's update, at the game's own frame rate", car_update},
+struct RaceWrapper {
+    uint32_t RacePlaces::* entry;
+    const char* name;
+    void (*fn)(rt::Context& c, rt::Body body);
+};
+constexpr std::array<RaceWrapper, 29> kWrappers{{
+    {&RacePlaces::task_runner, "MSR: the task runner, the game's timeline", task_runner},
+    {&RacePlaces::presentation, "MSR: the race's presentation (PRESENTATION), at the game's rate", at_game_pace},
+    {&RacePlaces::animated_text, "MSR: the race's animated text (ANIM_TEXT), at the game's rate", at_game_pace},
+    {&RacePlaces::birds, "MSR: birds (BIRDS), at the game's rate", at_game_pace},
+    {&RacePlaces::boats, "MSR: boats (BOAT), at the game's rate", at_game_pace},
+    {&RacePlaces::chopper, "MSR: the helicopter (CHOPPER), at the game's rate", at_game_pace},
+    {&RacePlaces::cones, "MSR: cones (CONES), at the game's rate", at_game_pace},
+    {&RacePlaces::flags, "MSR: flags (FLAGS), at the game's rate", at_game_pace},
+    {&RacePlaces::fog, "MSR: fog (FOGSETUP), at the game's rate", at_game_pace},
+    {&RacePlaces::particles, "MSR: particles (PARTICLE), at the game's rate", at_game_pace},
+    {&RacePlaces::plane, "MSR: the plane (PLANE), at the game's rate", at_game_pace},
+    {&RacePlaces::raindrops, "MSR: raindrops (RAINDROPS), at the game's rate", at_game_pace},
+    {&RacePlaces::seagulls, "MSR: seagulls (SEAGULL), at the game's rate", at_game_pace},
+    {&RacePlaces::sparks, "MSR: sparks (SPARKS), at the game's rate", at_game_pace},
+    {&RacePlaces::spray, "MSR: spray (SPRAY), at the game's rate", at_game_pace},
+    {&RacePlaces::stop_zones, "MSR: stop zones (STOPZONES), at the game's rate", at_game_pace},
+    {&RacePlaces::traffic, "MSR: traffic (TRAFFIC), at the game's rate", at_game_pace},
+    {&RacePlaces::train, "MSR: the train (TRAIN), at the game's rate", at_game_pace},
+    {&RacePlaces::landscape, "MSR: the landscape (its sky's turn) (LANDSCAPE), at the game's rate", at_game_pace},
+    {&RacePlaces::seagulls_draw, "MSR: the seagulls' drawing, at the seconds shown", seagulls},
+    {&RacePlaces::intro_camera, "MSR: the intro camera, between its steps", intro_camera},
+    {&RacePlaces::raindrops_draw, "MSR: the raindrops' drawing, the camera's move a step", rain_draw},
+    {&RacePlaces::birds_draw, "MSR: the birds' drawing, their wings between steps", birds_draw},
+    {&RacePlaces::light_fade, "MSR: the cars' lights' fade, once a step", light_fade},
+    {&RacePlaces::setup, "MSR: the race's setup, at the game's own frame rate", race_setup},
+    {&RacePlaces::world_step, "MSR: the race's world step, at the game's own frame rate", world_step},
+    {&RacePlaces::car_step, "MSR: a car's step in the race", car_step},
+    {&RacePlaces::corners, "MSR: the cars' corners after the world step, at its rate", corners},
+    {&RacePlaces::car_update, "MSR: a car's update, at the game's own frame rate", car_update},
 }};
 
 }  // namespace
@@ -1132,30 +1138,41 @@ bool drawn_faster() { return rt::g_frame_share < 1.0; }
 double console_refresh() { return g_own_refresh; }
 
 void install_frame_rate(const GamePlaces& places, double own_refresh) {
-    g_blanks_per_picture = places.frame_rate.blanks_per_picture;
-    g_pictures_per_second = places.frame_rate.pictures_per_second;
-    g_refresh = places.frame_rate.refresh;
     // The program's own refresh, as it starts (50 or 60; anything else is taken as 60).
     g_own_refresh = own_refresh == 50.0 ? 50.0 : 60.0;
     if (g_own_refresh != 60.0) dreamcast::set_blank_rate(g_own_refresh);  // (the blanks start at 60 Hz)
-    // (The table's names and functions; the addresses this build's.)
-    static std::array<rt::Provided, 3> natives{{
-        {0, "MSR: a picture every vertical blank", every_blank},
-        {0, "MSR: a picture every second vertical blank", every_second_blank},
-        {0, "MSR: the count of the game's pictures and seconds", count_pictures},
-    }};
-    natives[0].entry = places.frame_rate.every_blank;
-    natives[1].entry = places.frame_rate.every_second_blank;
-    natives[2].entry = places.count_pictures;
-    rt::provide(natives);
-    rt::provide_wrappers(kWrappers);
+    // The camera's drawing: the widescreen goes after it too, at the game's own rate or not.
+    static std::array<rt::Wrapper, kWrappers.size() + 1> wrappers{};
+    size_t used = 0;
+    if (places.camera_draw)
+        wrappers[used++] = {places.camera_draw, "MSR: the camera's drawing, its easing a picture's share", camera_draw};
+    g_race = places.race;
+    if (g_race.task_runner) {
+        g_blanks_per_picture = places.frame_rate.blanks_per_picture;
+        g_pictures_per_second = places.frame_rate.pictures_per_second;
+        g_refresh = places.frame_rate.refresh;
+        // (The table's names and functions; the addresses this build's.)
+        static std::array<rt::Provided, 3> natives{{
+            {0, "MSR: a picture every vertical blank", every_blank},
+            {0, "MSR: a picture every second vertical blank", every_second_blank},
+            {0, "MSR: the count of the game's pictures and seconds", count_pictures},
+        }};
+        natives[0].entry = places.frame_rate.every_blank;
+        natives[1].entry = places.frame_rate.every_second_blank;
+        natives[2].entry = places.count_pictures;
+        rt::provide(natives);
+        for (const RaceWrapper& w : kWrappers)
+            if (const uint32_t entry = g_race.*w.entry) wrappers[used++] = {entry, w.name, w.fn};
+    }
+    rt::provide_wrappers(std::span(wrappers).first(used));
 }
 
 }  // namespace msr
 
 namespace dreamcast::game {
 
-bool frame_rate_choice() { return true; }
+// (A build whose race the port doesn't know well enough keeps the game's own rate: nothing to choose.)
+bool frame_rate_choice() { return msr::g_race.task_runner != 0; }
 
 void set_frame_rate(unsigned rate, double display_hz) {
     if (rate == msr::g_rate && (!msr::goes_by_display(rate) || display_hz == msr::g_display_hz)) return;

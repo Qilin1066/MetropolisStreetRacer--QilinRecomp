@@ -17,6 +17,8 @@ struct GamePlaces;
 // Registers the natives for the build's three queries (MSR.BIN's 0x8C1304BC, 0x8C13043E and
 // 0x8C130408: GamePlaces, msr/recomp/known_builds.cpp, which lists them as replaced too).
 void install_console_settings(const GamePlaces& places);
+// The program is another region's (an unchecked build), which has that region's languages.
+void set_other_region(bool other);
 
 // Time Zone Select (GamePlaces::time_zone_select, wrapped): the first time it opens after each
 // start of the game, at the computer's own zone (its offset from UTC now, daylight saving

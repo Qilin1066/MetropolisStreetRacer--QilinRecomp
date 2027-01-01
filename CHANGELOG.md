@@ -11,6 +11,9 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- The European and Japanese discs get what the port adds to the North American one: the wide picture, the draw distance, higher frame rates, the faster drawing and loading, the computer's time zone. Each is looked for in the disc's own program and used where it is found; `msr.log` names what the game goes without ("goes without ...").
+- The European disc's languages: the game starts in your computer's (English, German, French or Spanish), and the menu's Game page changes it. With the North American disc, which is in English only, the page no longer offers a choice that changed nothing.
+- Split screen on a wide screen: each player's display keeps to that player's own part of the picture.
 - The date and time you set in the game are kept: the next start goes on from them. So is the time zone you choose. Both went back to the computer's at every start, and with them the time of day in the three cities.
 - The log says why a picture came late: the graphics card, the screen, a shader being made, new textures, the disc, or the game's own work and other programs. Send `msr.log` with a report of stutter.
 - The log says that the run before was ended from outside (no memory left, for example), and what the game waited for when it froze: the graphics driver, the screen or the disc's drive.

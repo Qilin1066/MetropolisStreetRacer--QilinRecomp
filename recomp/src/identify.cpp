@@ -284,9 +284,11 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
                 return i;
             }
             i.message = "This is " + name + release + " (" + std::string(game->program) +
-                        "): a release of the game this port has no description of, so it is built as an experimental build. It plays only as far "
-                        "as the recompiler's own analysis reaches, without widescreen and the port's other additions, and may stop "
-                        "early. If it does, please report it" +
+                        "): a release of the game this port has no description of, so it is built as an experimental build. " +
+                        std::string(!game->others.empty() ? game->others
+                                                          : std::string_view("It plays only as far as the recompiler's own analysis reaches, without "
+                                                                             "widescreen and the port's other additions, and may stop early.")) +
+                        " If it stops, please report it" +
                         (game->issues.empty() ? std::string() : " at " + std::string(game->issues)) +
                         ", with the game's message or with these: " + i.report + ".";
             return i;

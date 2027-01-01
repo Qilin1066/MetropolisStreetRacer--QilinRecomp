@@ -7,6 +7,8 @@
 #include "console.hpp"
 #include "frame_rate.hpp"
 #include "game_places.hpp"
+#include "signatures.hpp"
+#include "../tests/moved_program.hpp"
 #include "launcher.hpp"
 #include "movie_end.hpp"
 #include "picture_time.hpp"
@@ -14,6 +16,7 @@
 #include <thread>
 #ifdef QILIN_TEST_WIDESCREEN
 #include <cmath>
+#include "pvr.hpp"
 #include "game.hpp"
 #endif
 
@@ -832,7 +835,11 @@ void test_unchecked_places() {
     const std::vector<uint32_t> replaced{kBase, kBase + 0x40, kBase + 0x80, kBase + 0xC0};
     CHECK(msr::unchecked_replaced(found) == replaced);
     // qilin lift --unchecked reaches the same through the hook known_builds.cpp registers.
-    CHECK(qilin::g_find_unchecked_replaced && qilin::g_find_unchecked_replaced(image, kBase, functions) == replaced);
+    CHECK(qilin::g_find_unchecked_parts && qilin::g_find_unchecked_parts(image, kBase, functions).replaced == replaced);
+    // (And nothing else of the port: none of its other functions is in this program.)
+    const msr::UncheckedParts little = msr::find_unchecked_parts(image, kBase, functions);
+    CHECK(little.wrapped.empty() && little.idle.empty() && little.frame_steps.empty() && little.extra_entries.empty());
+    CHECK(little.functions_matched == 0 && little.functions_known > 100 && little.missing.size() == 6);
     // Without its argument block (a second literal naming it), the launcher isn't replaced.
     std::vector<uint8_t> two_names = image;
     two_names[0x2C] = image[0x28], two_names[0x2D] = image[0x29], two_names[0x2E] = image[0x2A], two_names[0x2F] = image[0x2B];
@@ -862,6 +869,184 @@ void test_unchecked_places() {
           real.get_sound_mode == usa.get_sound_mode && real.set_sound_mode == usa.set_sound_mode);
     std::fprintf(stderr, "unchecked places: the real MSR.BIN's start-a-program %08X, argument block %08X, settings %08X, by shape\n",
                  real.start_program, real.argument_block, real.settings_work_area);
+}
+
+// Functions known by what they do (msr/recomp/signatures.hpp), in programs of this test's own.
+struct SmallProgram {
+    static constexpr uint32_t kBase = 0x8C010000u;
+    std::vector<uint8_t> bytes = std::vector<uint8_t>(0x400, 0);
+    void h(uint32_t at, std::initializer_list<uint16_t> code) {
+        for (const uint16_t v : code) bytes[at] = static_cast<uint8_t>(v), bytes[at + 1] = static_cast<uint8_t>(v >> 8), at += 2;
+    }
+    void w(uint32_t at, uint32_t v) { h(at, {static_cast<uint16_t>(v), static_cast<uint16_t>(v >> 16)}); }
+    // mov.l Ra,@-r15; mov.l <object>,Ra; mov.l <number>,Rb; mov.l @(8,Ra),r0; tst r0,r0; bt over;
+    // bsr <callee>; mov r0,r4; over: mov.l Rb,@(12,Ra); rts; mov.l @r15+,Ra: 11 instructions.
+    void object_step(uint32_t at, unsigned a, unsigned b, uint32_t object, uint32_t number, uint32_t callee, unsigned offset = 2, uint32_t pool = 0x20) {
+        const auto lit = [&](uint32_t pc, uint32_t to) { return static_cast<uint16_t>((to - ((pc & ~3u) + 4)) / 4); };
+        h(at, {static_cast<uint16_t>(0x2F06 | a << 4), static_cast<uint16_t>(0xD000 | a << 8 | lit(at + 2, at + pool)),
+               static_cast<uint16_t>(0xD000 | b << 8 | lit(at + 4, at + pool + 4)), static_cast<uint16_t>(0x5000 | a << 4 | offset), 0x2008, 0x8901,
+               static_cast<uint16_t>(0xB000 | (((callee - (at + 12) - 4) / 2) & 0xFFF)), 0x6403, static_cast<uint16_t>(0x1003 | a << 8 | b << 4),
+               0x000B, static_cast<uint16_t>(0x60F6 | a << 8)});
+        w(at + pool, object), w(at + pool + 4, number);
+    }
+    msr::Signature of(uint32_t at, std::span<const uint32_t> functions = {}) const { return msr::signature(bytes, kBase, kBase + at, functions); }
+};
+void test_signatures() {
+    constexpr uint32_t kBase = SmallProgram::kBase;
+    SmallProgram one;
+    one.object_step(0x40, 14, 3, 0x8C500000u, 0x42700000u, 0x200);
+    const msr::Signature s = one.of(0x40);
+    CHECK(s.hash && s.insns.size() == 11 && !s.has_switch);
+    CHECK((s.refs == std::vector<uint32_t>{0x8C500000u, kBase + 0x200}));  // (the number isn't an address)
+    // Elsewhere, its object and the function it calls elsewhere, its literals further off: the same.
+    SmallProgram other;
+    other.object_step(0x104, 14, 3, 0x8C612340u, 0x42700000u, 0x300, 2, 0x40);
+    CHECK(other.of(0x104).hash == s.hash && other.of(0x104).exact == s.exact);
+    CHECK((other.of(0x104).refs == std::vector<uint32_t>{0x8C612340u, kBase + 0x300}));
+    // With other registers of the same kinds: the same, but not exactly.
+    SmallProgram renamed;
+    renamed.object_step(0x40, 9, 1, 0x8C500000u, 0x42700000u, 0x200);
+    CHECK(renamed.of(0x40).hash == s.hash && renamed.of(0x40).exact != s.exact);
+    // Another number (50 for 60), another field, another order of the same: not the same function.
+    SmallProgram pal;
+    pal.object_step(0x40, 14, 3, 0x8C500000u, 0x42480000u, 0x200);
+    CHECK(pal.of(0x40).hash && pal.of(0x40).hash != s.hash);
+    SmallProgram field;
+    field.object_step(0x40, 14, 3, 0x8C500000u, 0x42700000u, 0x200, 3);
+    CHECK(field.of(0x40).hash && field.of(0x40).hash != s.hash);
+    // An argument's register isn't the compiler's choice.
+    SmallProgram argument = one;
+    argument.h(0x40 + 14, {0x6503});
+    CHECK(argument.of(0x40).hash != s.hash);
+    // Running out of the program: no signature.
+    CHECK(one.of(0x3FE).hash == 0);
+
+    // The places it gives away, in another program: once found, twice (none), and two that disagree.
+    const msr::AnchorPlace places[] = {{0, false, 0x8C500000u}, {1, false, 0x8C010200u}, {5, true, 0x8C01004Au}};
+    const msr::Anchor anchors[] = {{0x8C010040u, s.hash, s.exact, places}};
+    const std::vector<uint32_t> functions{kBase + 0x104, kBase + 0x300};
+    other.h(0x300, {0x000B, 0x0009});
+    const msr::Correspondence there(other.bytes, kBase, functions, anchors);
+    CHECK(there.matched() == 1 && there.at(0x8C010040u) == kBase + 0x104 && there.function(0x8C010040u, true) == kBase + 0x104);
+    CHECK(there.at(0x8C500000u) == 0x8C612340u && there.at(0x8C010200u) == kBase + 0x300 && there.at(0x8C01004Au) == kBase + 0x10E);
+    CHECK(there.at(0x8C500004u) == 0 && there.function(0x8C010200u) == 0);
+    SmallProgram twice = other;
+    twice.object_step(0x180, 14, 3, 0x8C612340u, 0x42700000u, 0x300);
+    const std::vector<uint32_t> three{kBase + 0x104, kBase + 0x180, kBase + 0x300};
+    const msr::Correspondence unsure(twice.bytes, kBase, three, anchors);
+    CHECK(unsure.matched() == 0 && unsure.at(0x8C010040u) == 0 && unsure.at(0x8C500000u) == 0);
+    SmallProgram differ = other;
+    differ.object_step(0x180, 14, 3, 0x8C700000u, 0x42480000u, 0x300);
+    const msr::Anchor both[] = {anchors[0], {0x8C010080u, pal.of(0x40).hash, pal.of(0x40).exact, std::span(places).first(1)}};
+    const msr::Correspondence split(differ.bytes, kBase, three, both);
+    CHECK(split.matched() == 2 && split.at(0x8C500000u) == 0 && split.at(0x8C010200u) == kBase + 0x300);
+
+    // A task by its name.
+    SmallProgram tasks;
+    const std::vector<uint32_t> task_functions{kBase + 0x10, kBase + 0x20, kBase + 0x30};
+    std::memcpy(tasks.bytes.data() + 0x100, "BIRDS", 6), std::memcpy(tasks.bytes.data() + 0x110, "SEABIRDS", 9);
+    const auto record = [&](uint32_t at, uint32_t draw, uint32_t frame, uint32_t name) {
+        tasks.w(at, kBase + 0x10), tasks.w(at + 4, draw), tasks.w(at + 8, frame), tasks.w(at + 12, 0), tasks.w(at + 16, name), tasks.w(at + 20, 5);
+    };
+    record(0x200, kBase + 0x20, kBase + 0x30, kBase + 0x100);
+    record(0x218, kBase + 0x20, kBase + 0x20, kBase + 0x113);  // (the end of a longer name)
+    record(0x230, kBase + 0x20, 0, kBase + 0x100);              // (no function for each picture)
+    const auto birds = msr::find_task(tasks.bytes, kBase, "BIRDS", task_functions);
+    CHECK(birds && (*birds == msr::TaskPlaces{kBase + 0x10, kBase + 0x20, kBase + 0x30, 0}));
+    CHECK(!msr::find_task(tasks.bytes, kBase, "PLANE", task_functions));
+    record(0x248, kBase + 0x20, kBase + 0x10, kBase + 0x100);  // two that differ
+    CHECK(!msr::find_task(tasks.bytes, kBase, "BIRDS", task_functions));
+
+    // The table that ships: every place of the known build's row is named in it, but the refresh,
+    // which is found with the setters.
+    std::vector<uint32_t> named;
+    for (const msr::Anchor& a : msr::anchors()) {
+        named.push_back(a.known);
+        for (const msr::AnchorPlace& p : a.places) named.push_back(p.known);
+    }
+    std::ranges::sort(named);
+    msr::GamePlaces row = usa_places();
+    unsigned unnamed = 0;
+    msr::each_place(row, [&](uint32_t& at) { unnamed += at && at != usa_places().frame_rate.refresh && !std::ranges::binary_search(named, at); });
+    CHECK(unnamed == 0);
+}
+
+// Every part of the port in a program the port doesn't know: with QILIN_MSR_BIN, the North
+// American program itself (its own row), the same moved about (moved_program.hpp: its row, moved),
+// one with functions changed (only their parts left out) and data that is no such program (none).
+// QILIN_MSR_MOVED=<file>: the moved program written there, to lift and run.
+void test_unchecked_parts() {
+    const char* path = std::getenv("QILIN_MSR_BIN");
+    if (!path || !*path) return;
+    constexpr uint32_t kBase = qilin::kBootFileAddress;
+    const auto boot = qilin::BootFile::load(path);
+    CHECK(boot.has_value());
+    if (!boot) return;
+    qilin::Cfg cfg(*boot);
+    cfg.run();
+    std::vector<uint32_t> functions;
+    for (const auto& entry : cfg.functions()) functions.push_back(entry.first);
+    const std::vector<uint8_t> program(boot->file_image().begin(), boot->file_image().end());
+    const qilin::KnownBuild& game = *qilin::known_build(usa_places().sha256);
+    const auto is_known = [&](msr::UncheckedParts parts, auto moved) {
+        msr::GamePlaces row = usa_places();
+        msr::each_place(row, [&](uint32_t& at) { at = at ? moved(at) : 0; });
+        parts.places.sha256 = row.sha256;
+        const auto list = [&](std::span<const uint32_t> known, const std::vector<uint32_t>& found) {
+            std::vector<uint32_t> want;
+            for (const uint32_t a : known) want.push_back(moved(a));
+            std::ranges::sort(want);
+            return want == found;
+        };
+        return parts.places == row && parts.missing.empty() && parts.setjmp == moved(game.setjmp) && list(game.replaced, parts.replaced) &&
+               list(game.wrapped, parts.wrapped) && list(game.idle, parts.idle) && list(game.frame_steps, parts.frame_steps) &&
+               list(game.extra_entries, parts.extra_entries);
+    };
+    CHECK(is_known(msr::find_unchecked_parts(program, kBase, functions), [](uint32_t a) { return a; }));
+
+    const std::map<uint32_t, uint32_t> gaps{{0x8C011000u, 64},  {0x8C02C000u, 96}, {0x8C03C100u, 32}, {0x8C04B000u, 160},
+                                            {0x8C090000u, 1024}, {0x8C0DE000u, 32}, {0x8C0F0000u, 64}};
+    const uint32_t swapped[] = {usa_places().race.birds_draw, usa_places().race.car_update, 0x8C092B26u};
+    const msr::tests::MovedProgram moved = msr::tests::move_program(program, kBase, functions, gaps, swapped);
+    CHECK(moved.places.size() == gaps.size() && moved.bytes != program);
+    CHECK(is_known(msr::find_unchecked_parts(moved.bytes, kBase, moved.functions), [&](uint32_t a) { return moved.moved(a); }));
+    if (const char* to = std::getenv("QILIN_MSR_MOVED"); to && *to) {
+        std::FILE* f = std::fopen(to, "wb");
+        CHECK(f && std::fwrite(moved.bytes.data(), 1, moved.bytes.size(), f) == moved.bytes.size());
+        if (f) std::fclose(f);
+    }
+
+    // One function changed (its first instruction's register, an argument's): what goes by it is left
+    // out, and nothing else.
+    const auto changed = [&](uint32_t function) {
+        std::vector<uint8_t> bytes = program;
+        for (const uint32_t pc : msr::signature(program, kBase, function, functions).insns) {
+            uint8_t* const at = bytes.data() + (pc - kBase);
+            if ((at[1] & 0xF0) != 0xE0) continue;  // a mov #imm,Rn: another number
+            at[0] ^= 1;
+            break;
+        }
+        CHECK(bytes != program);
+        return msr::find_unchecked_parts(bytes, kBase, functions);
+    };
+    const auto& race = usa_places().race;
+    msr::UncheckedParts parts = changed(race.birds);  // the birds' own step: known by its name, moved a step at a time
+    CHECK(parts.missing.size() == 1 && parts.places.race.birds == race.birds && !parts.places.race.flock_list && !parts.places.race.birds_draw);
+    CHECK(parts.places.race.task_runner && parts.places.race.train_list == race.train_list && parts.wrapped.size() == game.wrapped.size() - 1);
+    parts = changed(race.car_update);  // the cars' physics: no other frame rate, all else as it was
+    CHECK(parts.missing.size() == 1 && parts.places.race == msr::RacePlaces{} && parts.frame_steps.empty() && parts.places.view == usa_places().view);
+    CHECK(parts.places.scene == usa_places().scene && parts.places.loading == usa_places().loading && parts.places.camera_draw);
+    CHECK(!std::ranges::contains(parts.replaced, usa_places().frame_rate.every_blank));
+    parts = changed(0x8C092F1Cu);  // what sets the view up: no wide picture
+    CHECK(parts.missing.size() == 1 && !parts.places.view && !parts.places.copy_projection);
+    parts = changed(usa_places().loading.next_sector);
+    CHECK(parts.missing.size() == 1 && !parts.places.loading.next_sector && parts.places.loading.unpack_byte);
+
+    // Not the game: the program backwards, and its halves the wrong way round.
+    std::vector<uint8_t> backwards(program.rbegin(), program.rend());
+    parts = msr::find_unchecked_parts(backwards, kBase, functions);
+    CHECK(parts.functions_matched == 0 && parts.wrapped.empty() && parts.replaced.empty());
+    std::fprintf(stderr, "unchecked parts: every place of the real MSR.BIN found, moved and not\n");
 }
 
 // Time Zone Select's zone: the computer's offset to the nearest hour, within the list's.
@@ -984,6 +1169,31 @@ void test_widescreen() {
     msr::widen_view(c);
     for (int i = 0; i < 4; ++i) dreamcast::game::widening();
     CHECK(dreamcast::game::widening() == 1.0f);
+    // The HUD's parts of a wide picture: the whole screen with one view (or a second inside it); each
+    // player's half with the screen split, either way; a picture later with one view, the whole again.
+    dreamcast::ta::Scene scene;
+    const auto view_at = [&](float cx, float cy) {
+        rt::st32(usa.view + 0x10u, rt::b32(cx)), rt::st32(usa.view + 0x14u, rt::b32(cy));
+        msr::widen_view(c);
+    };
+    const auto next_picture = [&](uint32_t base) { dreamcast::set_pvr_register(0x005F8128u, base), dreamcast::set_pvr_register(0x005F8020u, base); };
+    using Rect = dreamcast::hud::Rect;
+    const auto parts = [&] {
+        dreamcast::game::widening();
+        const auto v = dreamcast::game::hud_viewports(scene);
+        return std::vector<Rect>(v.player.begin(), v.player.begin() + v.count);
+    };
+    const std::vector<Rect> whole{{0, 0, 640, 480}};
+    next_picture(0x100000u), view_at(320, 240);
+    CHECK(parts() == whole);
+    next_picture(0x200000u), view_at(320, 120), view_at(320, 360);
+    CHECK((parts() == std::vector<Rect>{{0, 0, 640, 240}, {0, 240, 640, 240}}));
+    next_picture(0x100000u), view_at(160, 240), view_at(480, 240);
+    CHECK((parts() == std::vector<Rect>{{0, 0, 320, 480}, {320, 0, 320, 480}}));
+    next_picture(0x200000u), view_at(320, 240), view_at(320, 60);
+    CHECK(parts() == whole);
+    next_picture(0x100000u), view_at(320, 240);
+    CHECK(parts() == whole);
     msr::restart_widescreen();
     msr::use_game_places(nullptr);
     rt::g_mem = saved;
@@ -1050,6 +1260,8 @@ void test_game() {
     test_adx();
     test_console();
     test_unchecked_places();
+    test_signatures();
+    test_unchecked_parts();
     test_time_zone();
 #ifdef QILIN_TEST_FRAME_RATE
     test_port_tables();  // after test_console and install_frame_rate: every native installed
