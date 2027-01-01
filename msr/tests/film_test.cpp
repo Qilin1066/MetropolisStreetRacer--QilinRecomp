@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "game.hpp"
+#include "../src/kept_clock.hpp"
 
 namespace dreamcast {
 struct MenuLayoutTest {  // (the menu's friend)
@@ -53,6 +54,9 @@ bool Display::key_down(int) const { return false; }
 int Display::key_code(const char*) const { return 0; }
 Display::PadState Display::pad_state(unsigned) const { return {}; }
 void Display::leave_pads() {}
+bool Display::motion(float (&)[3]) { return false; }
+void Display::stop_motion() {}
+std::vector<Display::Controller> Display::controllers() const { return {}; }
 void Display::set_stick_deadzone(unsigned) {}
 bool Display::focused() const { return g_away == 0; }
 bool Display::in_background() const { return false; }
@@ -97,6 +101,7 @@ void Menu::open_for(const std::string&) {}
 void Menu::ask_about_disc() {}
 void Menu::close() {}
 void Menu::frame_shown() {}
+void Menu::screenshot() {}
 void Menu::finish_pending_capture() {}
 bool Menu::take_controls_changed() { return false; }
 bool Menu::take_reload_textures() { return false; }
@@ -162,6 +167,24 @@ int main() {
         video::show(4, 4, picture.data());
         check((video::controls(0).buttons & maple::kStart) != 0, "... and stays pressed over the next picture");
     }
+    // The film's last picture stands while its last notes play: a touch brings the controls up then, too (#16).
+    {
+        video::g_menu.reset();
+        video::g_menu = std::make_unique<Menu>(*video::g_display, video::g_settings, std::filesystem::path{});
+        TouchControls& touch = MenuLayoutTest::touch(*video::g_menu);
+        g_ticks = g_again = 0;
+        video::hold();
+        check(g_ticks == 1 && touch.show() == Show::None, "the menu has its turn while the last picture stands");
+        touch.down(3, 640, 400, SDL_GetTicks());
+        touch.up(3, true, SDL_GetTicks());
+        video::hold();
+        check(touch.show() == Show::All, "a touch brings the controls up at the film's end");
+    }
+    // The clock the player set, kept in a file from start to start.
+    check(msr::clock_offset(msr::clock_text(-86400)) == -86400 && msr::clock_offset(msr::clock_text(45)) == 0, "the clock reads back as kept");
+    check(msr::kept_zone("-5\n") == -5 && msr::kept_zone("12\r\n") == 12 && !msr::kept_zone("13\n") && !msr::kept_zone("") && !msr::kept_zone("1x"), "the time zone reads back as kept");
+    check(msr::clock_offset("") == 0 && msr::clock_offset("offset = 12x\n") == 0 && msr::clock_offset("offset = 99999999999\n") == 0 &&
+          msr::clock_offset("offset = 7200\r\n") == 7200, "a damaged clock file is the computer's time");
     // Another window in front ("Pause when another window has the focus"): the film waits as the game does, its last
     // picture kept on the screen, though nothing is drawn yet; not before its first picture.
     video::g_settings.pause_unfocused = true;

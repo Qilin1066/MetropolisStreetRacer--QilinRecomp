@@ -21,11 +21,13 @@
 #include "path.hpp"
 #include "qilin/host/crash_report.hpp"
 #include "qilin/host/crash_stack.hpp"
+#include "qilin/host/file_store.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/short_memory.hpp"
 #include "qilin/host/thread_priority.hpp"
 #include "qilin/host/writes_under_way.hpp"
 #include "pvr.hpp"
+#include "run_end.hpp"
 #include "save_history.hpp"
 #include "sound.hpp"
 #include "system.hpp"
@@ -241,6 +243,10 @@ void open_log() {
 #if !defined(QILIN_IOS)
     const std::filesystem::path dir = qilin::host::user_folder(), log = dir / QILIN_APP ".log";
     std::error_code ec;
+#if !defined(__ANDROID__)  // (there the system ends every app left alone for long)
+    std::string last_run;
+    const bool unexplained = qilin::host::read_file(log, last_run, nullptr, size_t{64} << 20) && ended_unexplained(last_run);
+#endif
     std::filesystem::rename(log, dir / QILIN_APP ".old.log", ec);
     // (By its UTF-8 name, wide on Windows: a user's folder may be outside the code page.)
     std::FILE* f = qilin::open_utf8(qilin::utf8_path(log), "w");
@@ -254,6 +260,11 @@ void open_log() {
     g_log_fd = fileno(f);
 #endif
     rt::set_log_file(f);  // open until the process ends
+#if !defined(__ANDROID__)
+    if (unexplained)
+        rt::log("the last run ended without a word: no crash, the system or someone ended it (no memory left, the power, a task manager), "
+                "or it is still running. Its log is " QILIN_APP ".old.log");
+#endif
 #endif
 }
 

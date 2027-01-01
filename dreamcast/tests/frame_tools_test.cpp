@@ -112,5 +112,8 @@ int main() {
           in_place == rgb, "RGB can be compacted from an interior span of the destination");
     check(!ppm_pixels(rgba, 0, 0, rgb) && !ppm_pixels(rgba, 2, 2, rgb) &&
           !ppm_pixels(std::span(rgba).first(7), 1, 2, rgb), "reject invalid screenshot dimensions and partial pixels");
+    check(screen_scale(1920, 1080) == 3 && screen_scale(1280, 960) == 2 && screen_scale(3840, 2160) == 5 && screen_scale(0, 0) == 2,
+          "the automatic resolution fills the screen's height");
+    check(screen_scale(1080, 1920) == 2 && screen_scale(1080, 2400) == 2 && screen_scale(7680, 4320) == 8, "and a screen on its side's width");
     return failures ? 1 : 0;
 }

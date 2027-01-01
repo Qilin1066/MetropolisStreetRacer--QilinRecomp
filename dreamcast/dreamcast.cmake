@@ -51,6 +51,16 @@ function(qilin_dreamcast_tests game title)
     target_include_directories(dreamcast_held_back_test PRIVATE dreamcast/src)
     target_link_libraries(dreamcast_held_back_test PRIVATE qilin_warnings)
     add_test(NAME dreamcast_held_back_test COMMAND dreamcast_held_back_test)
+    # Saves from elsewhere put onto the memory card (card_import.hpp).
+    add_executable(dreamcast_card_import_test dreamcast/tests/card_import_test.cpp)
+    target_include_directories(dreamcast_card_import_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_card_import_test PRIVATE qilin_warnings)
+    add_test(NAME dreamcast_card_import_test COMMAND dreamcast_card_import_test)
+    # Stutter by its cause, for the log (late_pictures.hpp).
+    add_executable(dreamcast_late_pictures_test dreamcast/tests/late_pictures_test.cpp)
+    target_include_directories(dreamcast_late_pictures_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_late_pictures_test PRIVATE qilin_warnings)
+    add_test(NAME dreamcast_late_pictures_test COMMAND dreamcast_late_pictures_test)
 
     # HUD placement on wide screens (hud.cpp): no Vulkan, no game.
     add_executable(dreamcast_hud_test dreamcast/tests/hud_test.cpp dreamcast/src/hud.cpp)

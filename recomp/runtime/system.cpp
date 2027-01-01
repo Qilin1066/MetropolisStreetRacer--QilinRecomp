@@ -227,6 +227,8 @@ void fatal(const char* format, ...) {
 void end(int code) {
     // (Once: a second end, from the hook or another thread's stop, doesn't run it again.)
     if (void (*before_end)() = g_before_end.exchange(nullptr)) before_end();
+    // (The next start looks for it in the log: a run without it was ended from outside. Only there.)
+    if (std::FILE* f = log_file()) std::fputs("the program ends here\n", f);
     std::fflush(nullptr);
     std::_Exit(code);
 }

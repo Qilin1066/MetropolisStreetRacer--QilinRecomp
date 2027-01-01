@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "menu_touch.hpp"
+#include "tilt_steering.hpp"
 
 namespace {
 
@@ -362,8 +363,34 @@ void menu_touch() {
 
 }  // namespace
 
+// A device turned like a wheel (tilt_steering.hpp): held any way round, clockwise is right.
+void check_tilt() {
+    constexpr float kG = 9.81f;
+    for (const int held : {0, 90, 180, -90}) {
+        const auto after = [&](float clockwise, float lean) {
+            TiltSteering wheel;
+            const float across = kG * std::cos(lean), up = (float(held) + clockwise) / 57.29578f;
+            float at = 0;
+            (void)wheel.steer(kG * std::cos(float(held) / 57.29578f), kG * std::sin(float(held) / 57.29578f), 0, 35);
+            for (int i = 0; i < 60; ++i) at = wheel.steer(across * std::cos(up), across * std::sin(up), kG * std::sin(lean), 35);
+            return at;
+        };
+        CHECK(std::abs(after(1, 0.8f)) < 0.01f);  // nearly straight is straight on
+        CHECK(after(40, 0.8f) > 0.98f && after(-40, 0.8f) < -0.98f);  // full lock to the right and to the left
+        CHECK(after(18, 0) > 0.4f && after(18, 0) < 0.6f);  // half the turn, half the lock
+        CHECK(after(50, 1.5f) == 0.0f || std::abs(after(50, 1.5f)) < 0.01f);  // lying flat steers nowhere
+    }
+    TiltSteering wheel;
+    constexpr uint64_t kSecond = 1'000'000'000u;
+    CHECK(!wheel.driving(kSecond, false, false) && wheel.driving(2 * kSecond, true, false) && wheel.driving(6 * kSecond, false, false));  // the turn steers from the first touch of a pedal on
+    CHECK(!wheel.driving(8 * kSecond, false, false));  // and not five seconds after the last
+    (void)wheel.driving(9 * kSecond, true, false);
+    CHECK(!wheel.driving(10 * kSecond, false, true));  // nor in the pause menu
+}
+
 int main() {
     layouts();
+    check_tilt();
     places();
     fingers();
     menu_touch();

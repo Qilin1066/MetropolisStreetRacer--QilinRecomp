@@ -1,6 +1,7 @@
 // The port's screen (video.hpp).
 #include "video.hpp"
 #include "aspect.hpp"
+#include "battery_notice.hpp"
 
 #include <algorithm>
 #include <array>
@@ -29,9 +30,11 @@
 #include <SDL3/SDL.h>
 
 #include "clock.hpp"
+#include "computer_battery.hpp"
 #include "disc_hand.hpp"
 #include "frame_tools.hpp"
 #include "held_back.hpp"
+#include "late_pictures.hpp"
 #include "qilin/host/file_store.hpp"
 #include "qilin/host/game_mode.hpp"
 #include "game.hpp"
@@ -58,6 +61,7 @@
 #include "sound.hpp"
 #include "settings.hpp"
 #include "system.hpp"
+#include "tilt_steering.hpp"
 #include "ta.hpp"
 
 namespace dreamcast::video {
@@ -118,6 +122,9 @@ bool present_due() {
 }
 // Pressed on a controller or the keyboard (kCtlMute), wherever the game reads them; taken by show_blank.
 std::atomic<bool> g_mute_pressed{false};
+std::atomic<uint64_t> g_disc_ns{0};  // the game's time spent waiting for reads of the disc image
+bool g_stood_still = false;  // paused since the last picture (the menu, another window, the drive): its time isn't stutter
+std::atomic<bool> g_screenshot_pressed{false};  // (likewise, kCtlScreenshot)
 
 // The phone or tablet is hot, or told to save its battery ([display] ease_off): asked every few seconds.
 #if defined(__ANDROID__) || defined(QILIN_IOS)
@@ -135,7 +142,15 @@ bool ease_off_now() {
     return hot || saving;
 }
 #else
-constexpr bool ease_off_now() { return false; }
+// A computer: on its battery (a laptop, a Steam Deck).
+bool ease_off_now() {
+    static bool battery = false;
+    if (const bool b = computer_battery().in_use; b != battery) {
+        rt::log("the computer %s", b ? "runs on its battery: fewer pictures and no extras meanwhile (ease_off)" : "no longer runs on its battery");
+        battery = b;
+    }
+    return battery;
+}
 #endif
 
 // The widening the screen asks for (screen_widening), kept by the window's
@@ -226,6 +241,15 @@ void log_computer() {
 // "It froze" is all a player can say: ten seconds without a new picture, the game not paused, are
 // said in the log, with what still goes on; and when it draws again.
 std::atomic<uint64_t> g_drawn_count{0}, g_blank_count{0};
+// What the game's thread is waiting in just now, outside its own code.
+std::atomic<const char*> g_doing{nullptr};
+struct Doing {
+    const char* before;
+    explicit Doing(const char* what) : before(g_doing.exchange(what, std::memory_order_relaxed)) {}
+    ~Doing() { g_doing.store(before, std::memory_order_relaxed); }
+    Doing(const Doing&) = delete;
+    Doing& operator=(const Doing&) = delete;
+};
 void watch_pictures() {
     try {
         std::thread([] {
@@ -247,9 +271,10 @@ void watch_pictures() {
                 if (said || now - since < std::chrono::seconds(10)) continue;
                 said = true;
                 const uint64_t since_then = g_blank_count.load(std::memory_order_relaxed) - blanks;
+                const char* const doing = g_doing.load(std::memory_order_relaxed);
                 rt::log("the game has drawn no new picture for 10 seconds (after picture %llu; %llu vertical blanks since: %s)",
                         static_cast<unsigned long long>(drawn), static_cast<unsigned long long>(since_then),
-                        since_then ? "it runs, and waits for something" : "it is stuck in its own code, or the window is held");
+                        since_then ? "it runs, and waits for something" : doing ? doing : "it is stuck in its own code, or the window is held");
             }
         }).detach();
     } catch (const std::system_error&) {
@@ -313,6 +338,7 @@ void park_in_background(bool time_stopped) {
     if (!g_display->in_background()) return;
     if (!time_stopped) pause_guest_time(true);
     sound::set_paused(true);
+    g_stood_still = true;
     while (g_display->in_background()) {
         if (!poll_window()) quit();
         SDL_Delay(50);  // the system suspends the app meanwhile: this only runs on the way in and out
@@ -392,6 +418,7 @@ void park_unfocused() {
     }
     if (g_menu) g_menu->pause_note("");
     rt::log("the game goes on");
+    g_stood_still = true;
     qilin::host::rest_screen(false);
     sound::set_paused(false);
     pause_guest_time(false);
@@ -559,6 +586,7 @@ bool report_incomplete_captures(const frame_tools::Captures& captures, const cha
                     static_cast<unsigned long long>(g_pictures), static_cast<unsigned long long>(g_picture_limit));
         captures_ok = !g_screen_shot_failed && !shots_missing && !dumps_missing && !picture_limit_missed;
     }
+    rt::log("the program ends here");
     std::fflush(nullptr);
     qilin::host::quit_done();  // (signing out of Windows waits for this)
     std::_Exit(saved && captures_ok ? EXIT_SUCCESS : EXIT_FAILURE);  // guest threads are parked on host threads
@@ -800,11 +828,13 @@ void start() {
     g_thread = std::this_thread::get_id();
     g_scale = g_settings.scale;
     if (g_scale == 0) {  // auto: the smallest whole multiple whose 480 picture lines fill the screen's height
-        int h = 0;
+        double across = 0, down = 0;
         if (auto* w = static_cast<SDL_Window*>(g_display->sdl_window()))
-            if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w)))
-                h = int(float(m->h) * (m->pixel_density > 0 ? m->pixel_density : 1.0f));
-        g_scale = h > 0 ? static_cast<uint32_t>(std::clamp((h + 479) / 480, 1, 8)) : 2u;
+            if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w))) {
+                const double density = m->pixel_density > 0 ? double(m->pixel_density) : 1.0;
+                across = m->w * density, down = m->h * density;
+            }
+        g_scale = frame_tools::screen_scale(across, down);
     }
     if (const char* text = std::getenv("QILIN_SCALE")) {
         const auto scale = frame_tools::render_scale(text);
@@ -944,6 +974,7 @@ void render() {
     }
     lose_device_if_asked();
     // (A device lost in it: the scene is still in the game's memory, and is drawn whole on the next one.)
+    const Doing doing("it waits for the graphics driver to draw");
     while (!drawn([&] {
         g_renderer->set_scale(g_settings.enhanced_display ? 1 : g_scale);
         g_renderer->draw(src);
@@ -1002,6 +1033,7 @@ void run_menu() {
         (void)drawn(show_last_picture);
         if (!g_settings.vsync) SDL_Delay(8);  // without vsync the menu needn't spin
     }
+    g_stood_still = true;
     qilin::host::rest_screen(false);
     g_display->set_stick_deadzone(g_settings.stick_deadzone);
     g_display->wait_for_gameplay_release();
@@ -1030,6 +1062,7 @@ void notify(const std::string& message) {
 template <class Over>
 static void wait_for_drive(Over over) {
     pause_guest_time(true);
+    g_stood_still = true;
     sound::set_paused(true);
     while (!over()) {
         if (!poll_window()) quit();
@@ -1056,6 +1089,14 @@ static void wait_for_drive(Over over) {
 }
 
 bool read_disc(const std::function<bool()>& read, const std::function<void(const std::function<void()>&)>& on_window) {
+    struct Timed {
+        std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+        ~Timed() {
+            const auto took = std::chrono::steady_clock::now() - from;
+            g_disc_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(took).count()), std::memory_order_relaxed);
+        }
+    } const timed;
+    const Doing doing("it waits for the disc image's drive");
     if (!g_display || !g_display->sdl_window() || !g_menu || !g_menu->ok()) return read();
     // (Never taken down: the program may end with a read still unanswered.)
     static DiscHand& hand = *new DiscHand([] { (void)qilin::host::raise_this_thread(qilin::host::ThreadRole::game); });
@@ -1178,9 +1219,65 @@ static void watch_frame_rate(double presented_ms) {
     g_menu->set_frame_details(std::move(said));
 }
 
+// Stutter in the log, by its cause (late_pictures.hpp): once for each new picture shown.
+static void watch_late_pictures(double presented_ms) {
+    using clock = std::chrono::steady_clock;
+    static LatePictures late;
+    static clock::time_point last{}, next = clock::now() + std::chrono::seconds(30);
+    static renderer::Renderer::Stats before;
+    static uint64_t disc_before = 0;
+    const auto now = clock::now();
+    const renderer::Renderer::Stats& s = g_renderer->stats();
+    const uint64_t disc = g_disc_ns.load(std::memory_order_relaxed);
+    const bool first = last == clock::time_point{} || std::exchange(g_stood_still, false) || s.wait_ms < before.wait_ms;
+    if (first) late.paused();
+    else
+        late.picture(std::chrono::duration<double, std::milli>(now - last).count(),
+                     {.card = s.wait_ms - before.wait_ms, .screen = presented_ms, .shaders = s.shaders_ms - before.shaders_ms,
+                      .textures = s.textures_ms - before.textures_ms, .disc = double(disc - disc_before) / 1e6});
+    last = now, before = s, disc_before = disc;
+    if (now < next) return;
+    next = now + std::chrono::seconds(30);
+    if (const std::string line = late.line(); !line.empty()) rt::log("stutter: %s", line.c_str());
+}
+
+// A battery running low, the players' controllers' and the computer's (battery_notice.hpp).
+static void tell_low_battery() {
+    using clock = std::chrono::steady_clock;
+    static clock::time_point next = clock::now() + std::chrono::seconds(10);
+    const auto now = clock::now();
+    if (now < next || !g_menu || !g_display->sdl_window()) return;
+    next = now + std::chrono::seconds(20);
+    static std::array<BatteryNotice, 4> pads;
+    std::array<int, 4> left{-1, -1, -1, -1};
+    for (const auto& c : g_display->controllers()) {
+        if (c.player < 0 || c.player >= 4) continue;
+        const auto port = static_cast<size_t>(c.player);
+        left[port] = c.charging ? -1 : c.battery;
+        if (pads[port].low(left[port])) {
+            char text[256];
+            std::snprintf(text, sizeof text, "The battery of %s is at %d%%", (c.name + " (" + char('A' + c.player) + ")").c_str(), c.battery);
+            g_menu->notify(text);
+        }
+    }
+    for (size_t port = 0; port < pads.size(); ++port)
+        if (left[port] < 0) (void)pads[port].low(-1);
+#if !defined(__ANDROID__) && !defined(QILIN_IOS)  // (those show it over the game themselves)
+    static BatteryNotice own;
+    const int percent = computer_battery().percent;
+    if (own.low(percent)) {
+        char text[64];
+        std::snprintf(text, sizeof text, "The computer's battery is at %d%%", percent);
+        g_menu->notify(text);
+    }
+#endif
+}
+
 static void show_blank() {
     measure_screen();
+    tell_low_battery();
     switch_mute_if_pressed();
+    if (g_screenshot_pressed.exchange(false, std::memory_order_relaxed) && g_menu) g_menu->screenshot();
     // The settings the menu may have changed: each is nothing to do while unchanged.
     const bool ease = g_settings.ease_off && ease_off_now();
     static bool eased_before = false;
@@ -1230,11 +1327,14 @@ static void show_blank() {
             if (g_shot_screen) g_screen_shots.pictures.push_back(g_pictures);
         }
     }
+    const Doing doing("it waits for the graphics driver, or the desktop, to show a picture");
     // 4:3, widened as it was drawn: never stretched (a movie is never widened).
     if (!present_due()) {
     } else if (const auto from = std::chrono::steady_clock::now();
                g_display->present_image(p.image, p.view, p.width, p.height, 4.0f / 3.0f * p.widen, p.height / p.scale, true, p.revision)) {
-        watch_frame_rate(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
+        const double presented_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+        watch_frame_rate(presented_ms);
+        if (g_display->sdl_window()) watch_late_pictures(presented_ms);
         if (!g_screen_shots.pictures.empty()) {
             const auto pixels = g_display->read_back();
             for (const uint64_t picture : g_screen_shots.pictures)
@@ -1265,6 +1365,13 @@ void show(uint32_t width, uint32_t height, const uint8_t* rgba) {
     g_showed_own = true;
     g_drawn_count.fetch_add(1, std::memory_order_relaxed);
     qilin::host::start_done();
+}
+
+void hold() {
+    poll();
+    if (!g_display || !g_menu || !g_showed_own) return;
+    run_menu();
+    (void)drawn([] { g_display->present_again(); });
 }
 
 namespace {
@@ -1329,10 +1436,16 @@ maple::Controls pad_controls(unsigned port, bool accepts_input) {
     using namespace qilin::host;
     // (Back and Start as the game may see them: not while they may be the menu's shortcut.)
     const uint32_t buttons = g_menu ? g_menu->game_pad_buttons(p.controller_instance, p.buttons) : p.buttons;
-    const uint32_t held = buttons | (p.lt > 0.5f ? uint32_t{kPadLT} : 0u) | (p.rt > 0.5f ? uint32_t{kPadRT} : 0u);
+    const float source_pressure[] = {apply_trigger_deadzone(p.lt, g_settings.trigger_deadzone), apply_trigger_deadzone(p.rt, g_settings.trigger_deadzone)};
+    const uint32_t held = buttons | (source_pressure[0] > 0.5f ? uint32_t{kPadLT} : 0u) | (source_pressure[1] > 0.5f ? uint32_t{kPadRT} : 0u) |
+                          right_stick_buttons(int(p.rx * 32767), int(p.ry * 32767), 0);
     bool on[kControlCount] = {};
-    static std::array<std::atomic<bool>, 4> mute_held{};
-    const float source_pressure[] = {p.lt, p.rt};
+    static std::array<std::atomic<bool>, 4> mute_held{}, screenshot_held{};
+    // The right stick's way as a trigger's travel. (A good tenth of it is the middle, where a stick never rests quite still.)
+    const auto right_stick = [&p](uint32_t way) {
+        const float far = way == kPadRUp ? -p.ry : way == kPadRDown ? p.ry : way == kPadRLeft ? -p.rx : p.rx;
+        return apply_trigger_deadzone(far, 12);
+    };
     float pressure[2] = {};
     bool mapped[2] = {};
     for (unsigned k = 0; k < kControlCount; ++k) {
@@ -1344,6 +1457,9 @@ maple::Controls pad_controls(unsigned port, bool accepts_input) {
                     const unsigned source = in.pad == kPadRT ? 1u : 0u;
                     const unsigned target = k == kCtlR ? 1u : 0u;
                     pressure[target] = std::max(pressure[target], source_pressure[source]);
+                } else if ((k == kCtlL || k == kCtlR) && (in.pad & (kPadRUp | kPadRDown | kPadRLeft | kPadRRight))) {
+                    const unsigned target = k == kCtlR ? 1u : 0u;
+                    pressure[target] = std::max(pressure[target], right_stick(in.pad));
                 } else {
                     on[k] |= (held & in.pad) != 0;
                 }
@@ -1354,6 +1470,8 @@ maple::Controls pad_controls(unsigned port, bool accepts_input) {
         }
     }
     if (!mute_held[port & 3u].exchange(on[kCtlMute], std::memory_order_relaxed) && on[kCtlMute]) g_mute_pressed.store(true, std::memory_order_relaxed);
+    if (!screenshot_held[port & 3u].exchange(on[kCtlScreenshot], std::memory_order_relaxed) && on[kCtlScreenshot])
+        g_screenshot_pressed.store(true, std::memory_order_relaxed);
     static constexpr struct {
         Control control;
         uint16_t dc;
@@ -1369,9 +1487,23 @@ maple::Controls pad_controls(unsigned port, bool accepts_input) {
     c.lt = on[kCtlL] ? 255 : byte(pressure[0]), c.rt = on[kCtlR] ? 255 : byte(pressure[1]);
     float lx = p.lx, ly = p.ly;
     apply_stick_deadzone(lx, ly, g_settings.stick_deadzone);
+    lx = apply_steering_curve(lx, g_settings.steering_curve);
     c.x = static_cast<uint8_t>(std::lround(std::clamp(lx, -1.0f, 1.0f) * 127.5f + 127.5f));
     c.y = static_cast<uint8_t>(std::lround(std::clamp(ly, -1.0f, 1.0f) * 127.5f + 127.5f));
-    if (on[kCtlStickLeft] != on[kCtlStickRight]) c.x = on[kCtlStickLeft] ? 0 : 255;
+    if (g_settings.gradual_steering) {
+        struct Steered {
+            float at = 0;
+            uint64_t ns = 0;
+        };
+        static std::array<Steered, 4> steered{};  // (the game's thread's: it reads the controllers)
+        Steered& s = steered[port & 3u];
+        const uint64_t now = guest_ns();
+        const int to = int(on[kCtlStickRight]) - int(on[kCtlStickLeft]);
+        // (Not read for a while, a film or a menu between: from the middle.)
+        s.at = now < s.ns || now - s.ns > 250'000'000u ? 0.0f : steer_gradually(s.at, to, double(now - s.ns) / 1e9);
+        s.ns = now;
+        if (to != 0 || s.at != 0) c.x = static_cast<uint8_t>(std::lround(s.at * 127.5f + 127.5f));
+    } else if (on[kCtlStickLeft] != on[kCtlStickRight]) c.x = on[kCtlStickLeft] ? 0 : 255;
     if (on[kCtlStickUp] != on[kCtlStickDown]) c.y = on[kCtlStickUp] ? 0 : 255;
     if (port == 0 && g_menu) {  // the controls drawn on the screen: the Dreamcast's own, whatever the bindings
         const TouchState touch = g_menu->touch_state();
@@ -1381,6 +1513,18 @@ maple::Controls pad_controls(unsigned port, bool accepts_input) {
             c.x = static_cast<uint8_t>(std::lround(touch.x * 127.5f + 127.5f));
             c.y = static_cast<uint8_t>(std::lround(touch.y * 127.5f + 127.5f));
         }
+        // The device turned like a wheel, where no stick is pushed and no controller is there.
+        static bool tilting = false;
+        static TiltSteering tilt;
+        float up[3];
+        if (g_settings.tilt_steering && g_settings.touch != TouchMode::off && !p.connected) {
+            tilting = true;
+            if (g_display->motion(up)) {
+                const float turned = tilt.steer(up[0], up[1], up[2], float(g_settings.tilt_lock));
+                if (tilt.driving(guest_ns(), c.lt > 20 || c.rt > 20, (c.buttons & maple::kStart) != 0) && std::abs(int{c.x} - 128) < 8)
+                    c.x = static_cast<uint8_t>(std::lround(turned * 127.5f + 127.5f));
+            }
+        } else if (std::exchange(tilting, false)) g_display->stop_motion();
     }
     return c;
 }

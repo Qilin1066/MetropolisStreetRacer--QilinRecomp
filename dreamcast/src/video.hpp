@@ -65,6 +65,9 @@ uint64_t pictures_shown();
 // Shows a picture the port made itself, `rgba` width x height,
 // after polling the window.
 void show(uint32_t width, uint32_t height, const uint8_t* rgba);
+// While that picture stands (a film waiting for its next one, or playing its last notes): the window answered, and the
+// settings menu and the controls on the screen looked after as with a new picture.
+void hold();
 
 // The window's events, from the thread that opened it (a call from any other
 // does nothing). Ends the program when the player closes the window.

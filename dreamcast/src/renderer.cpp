@@ -1198,7 +1198,9 @@ struct Renderer::Impl {
         ci.pDynamicState = &dy;
         ci.layout = layout;
         VkPipeline p;
+        const TimingClock::time_point making = TimingClock::now();
         check(vkCreateGraphicsPipelines(gpu.device, pipeline_cache, 1, &ci, nullptr, &p), "vkCreateGraphicsPipelines");
+        stats.shaders_ms += ms_between(making, TimingClock::now());
         pipelines.emplace(key, p);
         if (!cache_file.empty()) {  // (written when the game pauses, or ends)
             const std::lock_guard g(save_mutex);
@@ -1608,6 +1610,11 @@ struct Renderer::Impl {
             return t;
         }
         t.generation = generation, t.palette_hash = palette_hash;
+        struct Timed {
+            double& ms;
+            TimingClock::time_point from = TimingClock::now();
+            ~Timed() { ms += ms_between(from, TimingClock::now()); }
+        } const timed{stats.textures_ms};
         raw.resize(t.bytes);
         src.read(texture::address(tcw), raw.data(), t.bytes);
         const uint32_t levels = texture::levels(p);

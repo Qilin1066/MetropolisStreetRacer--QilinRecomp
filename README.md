@@ -12,7 +12,7 @@ A static recompilation of **Metropolis Street Racer** (Bizarre Creations / Sega,
 
 **Supported release:** Metropolis Street Racer (USA), the North American disc, product `MK-51012`, version 1.010 (the recompiler's known build, `msr/recomp/known_builds.cpp`).
 
-**RetroAchievements on Windows:** Press F1 and open the RetroAchievements tab to sign in. This enables Casual mode for the USA Rev A disc and shows progress and unlocks from the [existing Dreamcast set](https://retroachievements.org/game/343). Sign-in lasts for the current game session. Your password and session token stay out of the settings file. Playing without signing in keeps the game offline.
+**RetroAchievements on Windows:** Press F1 and open the RetroAchievements tab to sign in. This enables Casual mode for the USA Rev A disc and shows progress and unlocks from the [existing Dreamcast set](https://retroachievements.org/game/343). Sign-in lasts for the current game session, unless you tick "Stay signed in on this computer": the service's token (never your password) is then kept in `retroachievements.bin` in the data folder, encrypted for your Windows account, until you sign out. Neither goes into the settings file. Playing without signing in keeps the game offline.
 
 **Files:** a GD-ROM `.cue` with its `.bin` files beside it, a `.gdi` with its track files beside it, or a `.chd` on its own. CUE tracks can share a single BIN file. The download reads them where they are: nothing else is needed, and nothing is uploaded. Other kinds are refused: a `.cdi`, an `.iso`, or a `.zip`/`.7z` of the dump (unpack it first).
 
@@ -124,7 +124,8 @@ A controller, or the keyboard, is the pad on port A. Keys: Z X A S for A B X Y, 
 - **F1** or **Esc** (controller: Back + Start): settings. **F3**: frame times. **F12**: save a screenshot. **F9**: capture the next frames for a bug report (with the log and the settings, one `.tar` in `captures` in the data folder: send it). **F11** or **Alt+Enter**: full screen.
 - The menu sets resolution, the aspect ratio (wider than 4:3, races and the attract demo show more of the world, with the HUD's corner pieces at the screen's corners; the menus stay 4:3), the frame rate in races (`original` 30, a number up to 1000, the display's refresh or unlimited, with the cars' physics kept at the original's step), anisotropic filtering, MSAA, SMAA, FSR 1, texture packs, low latency, the sound device and the console's language and sound mode (this USA disc's text is English whatever the language).
 - `msr.ini`, the memory card, flash memory, F9's captures and the log (`msr.log`, and `msr.old.log` the run before) live in `%LOCALAPPDATA%\qilin\msr`, `~/Library/Application Support/qilin/msr` or `$XDG_DATA_HOME/qilin/msr` (default `~/.local/share/qilin/msr`); `MSR_SAVE_DIR` overrides, and `QILIN_SAVE_DIR` when `MSR_SAVE_DIR` isn't set.
-- The game's own Clock Settings and Time Zone Select screens come up at every start: its races follow the time of day. Both start at the computer's own time and time zone.
+- The game's own Clock Settings and Time Zone Select screens come up at every start: its races follow the time of day. Both start at the computer's own time and time zone; a time you set there is kept for the next starts (`clock.txt` and `time_zone.txt` in the data folder: delete them for the computer's time again).
+- Saves from elsewhere: put a `.vms` with its `.vmi`, or a `.dci`, into `import-saves` in the data folder. They go on the memory card at the next start.
 
 Test runs: `QILIN_HEADLESS=1`, `QILIN_SHOT=<folder>,<every>[,<from>-<to>]` (PPM screenshots), `QILIN_PRESS` (scripted presses) and `QILIN_DUMP` (RAM dumps); syntax and a script to the first race in `docs/runtime.md`.
 

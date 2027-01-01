@@ -201,6 +201,7 @@ public:
         uint32_t replaced = 0, dumped = 0;  // texture packs: decodes replaced, textures dumped (the run's)
         uint32_t pack_files = 0;            // replacements found in the load folder
         double wait_ms = 0;                 // spent waiting for the GPU to finish the render before (all the run's)
+        double shaders_ms = 0, textures_ms = 0;  // making pipelines, reading and decoding textures (the run's, as wait_ms)
     };
     const Stats& stats() const;
 

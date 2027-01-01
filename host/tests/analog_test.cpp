@@ -58,6 +58,8 @@ int main() {
     const auto inf = stick(1.0f, std::numeric_limits<float>::infinity(), 20);
     check(nan == std::pair<float, float>(0.0f, 0.0f) && inf == std::pair<float, float>(0.0f, 0.0f),
           "nonfinite controller samples return to centre");
+    check(right_stick_buttons(0, -18000, 0) == kPadRUp && right_stick_buttons(18000, 18000, 0) == (kPadRRight | kPadRDown) &&
+          right_stick_buttons(-15500, 0, kPadRLeft) == kPadRLeft && right_stick_buttons(-15500, 0, 0) == 0, "the right stick's ways as buttons");
     const auto active = analog_pad_buttons(-18000, 18000, 18000, 0, true, 0);
     check(active == (kPadLeft | kPadDown | kPadLT), "menu input presses past half travel");
     check(analog_pad_buttons(-15500, 15500, 15500, 0, true, active) == active,

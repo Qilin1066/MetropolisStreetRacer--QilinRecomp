@@ -5,7 +5,9 @@
 // Metropolis Street Racer's screen and scale checks); keep the copies equal.
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -72,5 +74,13 @@ bool parse_captures(std::string_view text, Captures& out);
 bool parse_dumps(std::string_view text, Captures& out);
 // RGBA8 to a PPM's RGB rows; false for a size that doesn't match.
 bool ppm_pixels(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, std::vector<uint8_t>& rgb);
+
+// The internal resolution for a screen of this size, the smallest whole multiple of 640x480 that fills it. A screen on
+// its side (a turned monitor, a phone held upright) shows a picture as wide as it is, not as high.
+inline uint32_t screen_scale(double width, double height) {
+    if (!(width > 0) || !(height > 0)) return 2;
+    const double lines = std::min(height, width * 0.75);
+    return static_cast<uint32_t>(std::clamp(std::ceil(lines / 480 - 0.01), 1.0, 8.0));
+}
 
 }  // namespace dreamcast::frame_tools

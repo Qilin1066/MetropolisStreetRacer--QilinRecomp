@@ -139,7 +139,9 @@ void play_intro(std::vector<uint8_t> sfd) {
         // of up to 5 s (a picture far ahead) left the intro unskippable and the window frozen.
         while (clock::now() < due) {
             std::this_thread::sleep_until(std::min(due, clock::now() + std::chrono::milliseconds(20)));
-            dreamcast::video::poll();
+            // (A long one: the menu and the controls on the screen answer too, which a new picture sees to otherwise.)
+            if (due - clock::now() > std::chrono::milliseconds(50)) dreamcast::video::hold();
+            else dreamcast::video::poll();
             if (skip_pressed(held)) {
                 skipped = true;
                 break;
@@ -167,7 +169,7 @@ void play_intro(std::vector<uint8_t> sfd) {
                      return decoded;
                  },
                  [&] {
-                     dreamcast::video::poll();
+                     dreamcast::video::hold();  // (a touch brings the controls up, and skips, here too: #16)
                      if (skip_pressed(held)) return false;
                      if (const std::string note = out->keep_playing(); !note.empty()) rt::log("%s", note.c_str());
                      std::this_thread::sleep_for(std::chrono::milliseconds(10));

@@ -635,6 +635,8 @@ struct Display::Impl {
     float gyro[3] = {};      // rad/s
     bool gyro_ready = false;
     PhoneRumble phone_motor{say};
+    SDL_Sensor* sensor = nullptr;  // the device's own (motion)
+    bool motion_tried = false, motion_on = false;
     bool gameplay_release_pending = false;
     Uint64 release_since = 0;  // when the wait began that is going on (0: not yet)
     bool moved = false;
@@ -1383,6 +1385,7 @@ Display::~Display() {
         SDL_DestroyWindow(d.window);
         // Only what this display started: SDL_Quit would also end the sound
         // output's audio subsystem, which it owns and quits itself.
+        stop_motion();
         SDL_QuitSubSystem(d.pads_left ? SDL_INIT_VIDEO : SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
     }
 }
@@ -1726,7 +1729,8 @@ bool Display::poll() {
         r.ry = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY));
         r.lt = std::max(0.0f, unit(lt)), r.rt = std::max(0.0f, unit(rt));
         r.buttons = held;
-        pad.analog_held = analog_pad_buttons(x, y, lt, rt, d.options.stick_as_dpad, pad.analog_held);
+        pad.analog_held = analog_pad_buttons(x, y, lt, rt, d.options.stick_as_dpad, pad.analog_held) |
+                          right_stick_buttons(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX), SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY), pad.analog_held);
         constexpr uint32_t kDpad = kPadUp | kPadDown | kPadLeft | kPadRight;
         stick_dpad |= pad.analog_held & kDpad, real_dpad |= r.buttons & kDpad;
         held |= pad.analog_held;
@@ -2398,6 +2402,31 @@ void Display::phone_rumble(float strength) {
     if (!d.window || !focused() || !std::isfinite(strength)) strength = 0.0f;
     const auto level = Uint16(std::lround(std::clamp(strength, 0.0f, 1.0f) * 65535.0f));
     d.phone_motor.update(SDL_GetTicks(), level, level);
+}
+
+bool Display::motion(float (&xyz)[3]) {
+    Impl& d = *impl_;
+    if (!d.motion_tried) {
+        d.motion_tried = true;
+        if (SDL_InitSubSystem(SDL_INIT_SENSOR)) {
+            d.motion_on = true;
+            int count = 0;
+            SDL_SensorID* const all = SDL_GetSensors(&count);
+            for (int i = 0; all && i < count && !d.sensor; ++i)
+                if (SDL_GetSensorTypeForID(all[i]) == SDL_SENSOR_ACCEL) d.sensor = SDL_OpenSensor(all[i]);
+            SDL_free(all);
+        }
+        say(d.sensor ? "steering by turning the device: %s" : "steering by turning the device: it has no sensor for that (%s)",
+            d.sensor ? SDL_GetSensorName(d.sensor) : SDL_GetError());
+    }
+    return d.sensor && focused() && SDL_GetSensorData(d.sensor, xyz, 3);
+}
+
+void Display::stop_motion() {
+    Impl& d = *impl_;
+    if (d.sensor) SDL_CloseSensor(std::exchange(d.sensor, nullptr));
+    if (std::exchange(d.motion_on, false)) SDL_QuitSubSystem(SDL_INIT_SENSOR);
+    d.motion_tried = false;
 }
 
 void Display::phone_tap() {

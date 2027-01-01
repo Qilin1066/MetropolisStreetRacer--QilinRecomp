@@ -204,6 +204,11 @@ public:
     // that came down on a control.
     void phone_rumble(float strength);
     void phone_tap();
+    // What the device's own motion sensor measures (metres a second squared, its right edge, its top edge, out of the
+    // screen; held still, which way is up). False where it has none. The sensor is on from the first call to
+    // stop_motion.
+    bool motion(float (&xyz)[3]);
+    void stop_motion();
     void rumble(int player, float strength) { rumble(static_cast<unsigned>(player), strength); }  // (rumble(0, 0.5f))
     // Show a frame of RGBA8 pixels, at `aspect` (displayed width / height);
     // `lines`: the console picture's height in its own pixels (whole

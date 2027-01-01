@@ -11,6 +11,24 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- The date and time you set in the game are kept: the next start goes on from them. So is the time zone you choose. Both went back to the computer's at every start, and with them the time of day in the three cities.
+- The log says why a picture came late: the graphics card, the screen, a shader being made, new textures, the disc, or the game's own work and other programs. Send `msr.log` with a report of stutter.
+- The log says that the run before was ended from outside (no memory left, for example), and what the game waited for when it froze: the graphics driver, the screen or the disc's drive.
+- The log says why the sound was late, too: woken late by the system, waiting for the game, or its own work.
+- Touch controls and the menu also answer while an intro film's last picture stands and its last notes play (#16).
+- Controllers: a "Trigger dead zone", "Finer steering about the middle", and the right stick's four directions can be given to any control. On the triggers the right stick presses as far as you push it: accelerate and brake with one stick.
+- Keyboard: "Keys and buttons steer gradually" eases the wheel over instead of throwing it to full lock. Off unless you tick it.
+- Phones and tablets: "Steer by turning the device like a wheel", with the turn for full lock. Off unless you tick it.
+- A controller's battery that runs low is said in the game, at 10% and at 5%, and a laptop's or handheld's too: full screen hides the system's own notice.
+- Laptops and handheld PCs: "Ease off while the computer runs on its battery" on the Display page, for the game's own frame rate and no extras until it is plugged in again. Off unless you tick it.
+- On a monitor turned on its side the automatic resolution goes by the picture's width: up to four times less work for the graphics card, and the picture as sharp.
+- "Take a screenshot" can be given to a key or a button.
+- The sound is rounded to the nearest step instead of cut off: quiet sounds keep more of their shape.
+- Saves from elsewhere can be used: put a `.vms` with its `.vmi`, or a `.dci`, into a folder `import-saves` in the data folder, and they go on the memory card at the next start. A save of the same name is replaced; the card as it was stays under "Previous saves".
+- Previous saves: besides the five latest copies, the last one of each of the seven days before is kept.
+- RetroAchievements (Windows): "Stay signed in on this computer", if you tick it. Off otherwise.
+- RetroAchievements: the page shows how many achievements and points you have, each one's points, and how far you are with those that count. The game says so as a challenge begins and as a count goes up.
+- RetroAchievements: a wrong password and a missing connection are told apart, and "Try again" loads the set when that failed.
 - This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
 - The launcher says where the compiled files go as you choose your disc, and lets you pick another folder there.
 - Linux and Steam Deck: the downloads read Nintendo's Switch 2 controllers by USB cable (they need the system's libusb, and leave to open the controller, which the `steam-devices` rules give).

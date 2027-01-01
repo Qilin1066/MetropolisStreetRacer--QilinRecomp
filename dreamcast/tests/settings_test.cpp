@@ -73,7 +73,9 @@ bool same(const tc::Settings& a, const tc::Settings& b) {
         a.menu_language != b.menu_language || a.brightness != b.brightness || a.contrast != b.contrast || a.gamma != b.gamma ||
         a.saturation != b.saturation || a.colour_aid != b.colour_aid || a.colour_aid_strength != b.colour_aid_strength || a.ease_off != b.ease_off ||
         a.touch_places != b.touch_places || a.touch_feel != b.touch_feel || a.phone_rumble != b.phone_rumble || a.muted != b.muted ||
-        a.sound_mono != b.sound_mono || a.sound_balance != b.sound_balance || a.night_mode != b.night_mode)
+        a.sound_mono != b.sound_mono || a.sound_balance != b.sound_balance || a.night_mode != b.night_mode ||
+        a.trigger_deadzone != b.trigger_deadzone || a.steering_curve != b.steering_curve || a.gradual_steering != b.gradual_steering ||
+        a.tilt_steering != b.tilt_steering || a.tilt_lock != b.tilt_lock)
         return false;
     for (unsigned c = 0; c < tc::kControlCount; ++c)
         if (a.controls[c] != b.controls[c]) return false;
@@ -282,6 +284,24 @@ int main() {
         y = 0.5f;
         tc::apply_stick_deadzone(x, y, 20);
         check(x == 0.0f && y == 0.0f, "an infinite stick position cannot propagate to the game");
+    }
+    {   // The triggers' dead zone, the steering's curve, keys that steer gradually, and the right stick and a screenshot bound.
+        tc::Settings s = d, back;
+        std::string e;
+        check(d.trigger_deadzone == 0 && d.steering_curve == 0 && !d.gradual_steering && !d.tilt_steering && d.controls[tc::kCtlScreenshot].empty(), "the game's own steering until the player chooses");
+        s.trigger_deadzone = 15, s.steering_curve = 60, s.gradual_steering = true, s.tilt_steering = true, s.tilt_lock = 50;
+        s.controls[tc::kCtlR] = {{Binding::kPad, host::kPadRUp, {}}}, s.controls[tc::kCtlL] = {{Binding::kPad, host::kPadRDown, {}}};
+        s.controls[tc::kCtlScreenshot] = {{Binding::kPad, host::kPadMisc, {}}, {Binding::kPad, host::kPadRLeft, {}}, {Binding::kPad, host::kPadRRight, {}}};
+        check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "the steering's settings and the right stick read back as written");
+        check(tc::apply_trigger_deadzone(0.1f, 15) == 0 && tc::apply_trigger_deadzone(1, 15) == 1 && tc::apply_trigger_deadzone(0.1f, 0) == 0.1f &&
+              std::abs(tc::apply_trigger_deadzone(0.575f, 15) - 0.5f) < 0.001f, "a trigger's dead zone");
+        check(tc::apply_steering_curve(0.5f, 0) == 0.5f && tc::apply_steering_curve(-1, 100) == -1 && std::abs(tc::apply_steering_curve(-0.5f, 100) + 0.125f) < 0.001f,
+              "the steering's curve keeps the ends and eases the middle");
+        float at = tc::steer_gradually(0, 1, 0.1);
+        check(at > 0.25f && at < 0.35f && tc::steer_gradually(at, 1, 1) == 1, "keys take a moment to full lock");
+        check(tc::steer_gradually(1, 0, 0.05) > 0.5f && tc::steer_gradually(1, 0, 0.2) == 0, "and less to come back");
+        at = tc::steer_gradually(1, -1, 0.25);
+        check(at < 0 && at > -0.5f && tc::steer_gradually(-0.4f, -1, 0) == -0.4f, "the other way goes through the middle");
     }
     for (const tc::TouchMode mode : {tc::TouchMode::always, tc::TouchMode::off, tc::TouchMode::automatic}) {
         tc::Settings s = d, back;

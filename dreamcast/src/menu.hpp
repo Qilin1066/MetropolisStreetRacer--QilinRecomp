@@ -125,6 +125,8 @@ public:
     }
     void frame_shown();
 
+    // The picture as last shown, kept as a PNG (F12, or the control of that name).
+    void screenshot();
     void finish_pending_capture();
     // Closes the menu, saving its settings when it was open (also when the window closes under it).
     void close();
@@ -169,7 +171,6 @@ private:
     static constexpr uint64_t kMouseFinger = ~uint64_t(0);
     bool move_touch(Drag drag, uint64_t id, float x, float y);  // while the controls are being moved
     bool key_bound(const char* name) const;
-    void screenshot();             // F12
     std::string report_details() const;
     void open_data_folder();
 

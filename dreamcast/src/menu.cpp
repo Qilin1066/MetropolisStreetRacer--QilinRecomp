@@ -1,6 +1,7 @@
 #include "path.hpp"
 // The settings menu (menu.hpp), from Punch-Out's, kept in step. Runtime code: no std::format.
 #include "menu.hpp"
+#include "computer_battery.hpp"
 
 #include <utility>
 #include <array>
@@ -767,6 +768,14 @@ void Menu::touch_settings() {
     if (touch_device_ && s_.touch != TouchMode::always)
         ImGui::TextDisabled(s_.touch == TouchMode::off ? "(touch the screen for the settings button alone)"
                                                        : "(gone while a controller is connected)");
+    if (touch_device_ && s_.touch != TouchMode::off) {
+        ImGui::Checkbox("Steer by turning the device like a wheel", &s_.tilt_steering);
+        if (s_.tilt_steering) {
+            int lock = int(s_.tilt_lock);
+            if (ImGui::SliderInt("Turn for full lock", &lock, 15, 60, "%d°", ImGuiSliderFlags_AlwaysClamp)) s_.tilt_lock = unsigned(lock);
+            ImGui::TextDisabled("(while you accelerate or brake; your thumb on the stick goes first)");
+        }
+    }
     if (s_.touch == TouchMode::off || (!touch_device_ && s_.touch != TouchMode::always)) return;
     ImGui::TextWrapped("The higher your thumb is on L or R, the further it is pressed. Slide from one onto A, B, X or Y to hold both.");
     bool trying = false;
@@ -1349,13 +1358,14 @@ void Menu::test_controllers() {
         };
         float x = c.lx, y = c.ly;
         apply_stick_deadzone(x, y, s_.stick_deadzone);
+        x = apply_steering_curve(x, s_.steering_curve);
         stick(0, x, y), stick(2 * r + gap, c.rx, c.ry);
         const auto trigger = [&](float left, float far) {
             const float w = r * 0.4f, h = 2 * r;
             to->AddRectFilled(ImVec2(at.x + left, at.y + h * (1 - std::clamp(far, 0.0f, 1.0f))), ImVec2(at.x + left + w, at.y + h), dot);
             to->AddRect(ImVec2(at.x + left, at.y), ImVec2(at.x + left + w, at.y + h), edge);
         };
-        trigger(4 * r + 2 * gap, c.lt), trigger(4.4f * r + 3 * gap, c.rt);
+        trigger(4 * r + 2 * gap, apply_trigger_deadzone(c.lt, s_.trigger_deadzone)), trigger(4.4f * r + 3 * gap, apply_trigger_deadzone(c.rt, s_.trigger_deadzone));
         ImGui::Dummy(ImVec2(4.8f * r + 3 * gap, 2 * r));
         ImGui::PopID();
     }
@@ -1394,6 +1404,11 @@ void Menu::controls_page() {
     if (ImGui::SliderInt("Stick dead zone", &deadzone, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.stick_deadzone = unsigned(deadzone);
     ImGui::SameLine();
     ImGui::TextDisabled("(0: the game's own; more for a stick that drifts)");
+    int trigger = int(s_.trigger_deadzone);
+    if (ImGui::SliderInt("Trigger dead zone", &trigger, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.trigger_deadzone = unsigned(trigger);
+    int curve = int(s_.steering_curve);
+    if (ImGui::SliderInt("Finer steering about the middle", &curve, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.steering_curve = unsigned(curve);
+    ImGui::Checkbox("Keys and buttons steer gradually", &s_.gradual_steering);
     test_controllers();
 
     touch_settings();
@@ -1605,6 +1620,8 @@ void Menu::display_page() {
     ImGui::Checkbox("Ease off when the device is hot or saves its battery", &s_.ease_off);
     ImGui::Checkbox("Frame times", &s_.performance_overlay);
 #else
+    if (computer_battery().there || s_.ease_off)
+        ImGui::Checkbox("Ease off while the computer runs on its battery", &s_.ease_off);
     ImGui::Checkbox("Frame times (F3)", &s_.performance_overlay);
 #endif
 #if !defined(QILIN_MENU_HANDHELD)  // a phone or tablet: the display's own refresh, no modes to choose
@@ -1714,7 +1731,7 @@ void Menu::display_page() {
 void Menu::game_page() {
     ImGui::SeparatorText("Save recovery");
     ImGui::TextWrapped("The five latest previous copies of the memory card and of the console's flash memory are kept, each from "
-                       "before a save. Restore restarts the game; the present save is kept as a copy first.");
+                       "before a save, and the last one of each of the seven days before. Restore restarts the game; the present save is kept as a copy first.");
     if (ImGui::TreeNode("Previous saves")) {
         // (The button drawn every frame, the first included: it isn't cut short by the first load.)
         if (ImGui::Button("Refresh previous saves") || !history_loaded_) ask_saves(true), history_loaded_ = true;
@@ -1737,6 +1754,7 @@ void Menu::game_page() {
         }
         ImGui::TreePop();
     }
+    ImGui::TextWrapped("Saves from elsewhere: put a .vms with its .vmi, or a .dci, into the folder import-saves in the data folder. They go on the memory card when the game starts.");
     if (restore_pending_) {
         ImGui::TextUnformatted("A save restore is queued for the next start.");
         if (ImGui::Button("Cancel queued restore") && cancel_save_restore(folder_, restore_note_))
