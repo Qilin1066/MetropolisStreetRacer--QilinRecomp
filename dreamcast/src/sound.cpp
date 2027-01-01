@@ -194,7 +194,12 @@ FilterEnvelope filter_envelope(uint32_t channel_base, uint32_t w5, uint32_t pitc
     FilterEnvelope f;
     const uint32_t w10 = reg(channel_base + 0x28);
     f.on = (w10 & 0x20u) == 0;
-    f.q = static_cast<float>(std::pow(10.0, (0.75 * double(w10 & 31u) - 3.0) / 20.0));
+    static const auto resonance = [] {
+        std::array<float, 32> table{};
+        for (size_t i = 0; i < table.size(); ++i) table[i] = static_cast<float>(std::pow(10.0, (0.75 * double(i) - 3.0) / 20.0));
+        return table;
+    }();
+    f.q = resonance[w10 & 31u];
     for (unsigned k = 0; k < 5; ++k) f.level[k] = (reg(channel_base + 0x2C + 4 * k) & 0x1FFFu) << kEnvShift;
     const int scale = key_scale(w5, pitch);
     // A decay rate's step on the 10-bit attenuation, times 8 for the 13-bit value.
@@ -271,6 +276,10 @@ struct Channel {
     Stage filter_stage = kAttack;
     uint32_t cutoff = 0;
     float ic1 = 0, ic2 = 0;
+    // Its coefficients for the value and resonance last used: most sounds leave theirs where it is.
+    LowPass lp;
+    uint32_t lp_value = UINT32_MAX;
+    float lp_q = 0;
 };
 Channel g_ch[64];
 
@@ -818,12 +827,14 @@ DcBlock g_dc_left, g_dc_right;
 // The mix's last step (18 Wheeler's): a soft knee that approaches the 16-bit
 // ceiling without flattening loud samples, one gain for both channels so the
 // stereo balance holds. Below 3/4 of full scale nothing changes.
+uint64_t g_limited = 0;  // samples it held down since the mixer's last line in the log
 void limit_output(float& left, float& right) {
     constexpr float ceiling = 32767.0f;
     constexpr float knee = 24576.0f;
     constexpr float headroom = ceiling - knee;
     const float peak = std::max(std::abs(left), std::abs(right));
     if (peak <= knee) return;
+    ++g_limited;
     const float excess = peak - knee;
     const float gain = (knee + headroom * (excess / (excess + headroom))) / peak;
     left *= gain;
@@ -943,7 +954,9 @@ void render(size_t samples, uint64_t skipped) {
                 // The filter at its envelope's value for these samples (the value moves on after them).
                 LowPass lp;
                 if (voice.filter.on) {
-                    lp = low_pass(c.cutoff, voice.filter.q);
+                    if (c.cutoff != c.lp_value || voice.filter.q != c.lp_q)
+                        c.lp = low_pass(c.cutoff, voice.filter.q), c.lp_value = c.cutoff, c.lp_q = voice.filter.q;
+                    lp = c.lp;
                     advance_filter(c, voice.filter, n);
                 }
                 // The LFO, for these samples: the pitch bent and the level lowered by where it is.
@@ -993,8 +1006,9 @@ void render(size_t samples, uint64_t skipped) {
             float left = mix[i].left * master, right = mix[i].right * master;
             if (g_block_dc) left = g_dc_left.run(left), right = g_dc_right.run(right);
             limit_output(left, right);
-            out[2 * i] = static_cast<int16_t>(left);
-            out[2 * i + 1] = static_cast<int16_t>(right);
+            // (To the nearest: cut towards zero, quiet sound had four times the rounding noise.)
+            out[2 * i] = static_cast<int16_t>(left + std::copysign(0.5f, left));
+            out[2 * i + 1] = static_cast<int16_t>(right + std::copysign(0.5f, right));
         }
         first += frames;
     }
@@ -1225,8 +1239,24 @@ void finish_capture() {
 namespace {
 // One round of the mixer: the chip up to the present (less the hold), the driver's work, and what
 // is heard moved to `block`.
+// Where a round's time went, for the log.
+struct Rounds {
+    unsigned late = 0, held = 0, slow = 0;
+    double worst_late_ms = 0, worst_held_ms = 0, worst_slow_ms = 0;
+    static void note(double ms, unsigned& count, double& worst) {
+        if (ms < 10) return;  // (less, the queue covers)
+        ++count, worst = std::max(worst, ms);
+    }
+} g_rounds;  // the mixer thread's alone
+double ms_since(std::chrono::steady_clock::time_point from) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+}
+
 void mix_present(std::vector<int16_t>& block) {
+    const auto asked = std::chrono::steady_clock::now();
     auto held = lock();
+    Rounds::note(ms_since(asked), g_rounds.held, g_rounds.worst_held_ms);
+    const auto begun = std::chrono::steady_clock::now();
     // The driver's work (the tick) can stop, as on the game's
     // thread (a message ring out of place): reported here, where
     // nothing above would catch it.
@@ -1243,6 +1273,7 @@ void mix_present(std::vector<int16_t>& block) {
         rt::end(3);
     }
     take_samples(block);
+    Rounds::note(ms_since(begun), g_rounds.slow, g_rounds.worst_slow_ms);
 }
 
 Heard g_heard;
@@ -1295,7 +1326,7 @@ void start() {
         const char* stats_env = std::getenv("QILIN_SOUND_STATS");
         const bool stats_always = stats_env && *stats_env && *stats_env != '0';
         auto next_stats = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        uint64_t discarded = 0;
+        uint64_t discarded = 0, limited = 0;
         constexpr auto kPeriod = std::chrono::milliseconds(5);
         auto wake = std::chrono::steady_clock::now();
         for (;;) {
@@ -1303,6 +1334,7 @@ void start() {
             // Far behind (the machine asleep, the process stopped): on from now, not a burst of catching up.
             if (const auto now = std::chrono::steady_clock::now(); now - wake > 10 * kPeriod) wake = now;
             qilin::host::sleep_precisely_until(wake);
+            Rounds::note(ms_since(wake), g_rounds.late, g_rounds.worst_late_ms);
             // Keep ownership of the capture until this block is written, so
             // shutdown cannot close the stream between mixing and writing.
             std::unique_lock capture_lock(g_wav_mutex, std::defer_lock);
@@ -1311,6 +1343,7 @@ void start() {
             {
                 const auto held = lock();
                 discarded += std::exchange(g_discarded, uint64_t{0});
+                limited += std::exchange(g_limited, uint64_t{0});
             }
             if (capture) {
                 write_wav(block);
@@ -1323,6 +1356,7 @@ void start() {
             // was cut for being too far ahead), or always with QILIN_SOUND_STATS.
             if (const auto now = std::chrono::steady_clock::now(); now >= next_stats) {
                 next_stats = now + std::chrono::seconds(10);
+                bool troubled = stats_always || discarded;
                 if (discarded) {
                     rt::log("sound: discarded %.1f ms of stale mixer audio", double(discarded) * 1000.0 / kRate);
                     discarded = 0;
@@ -1334,7 +1368,16 @@ void start() {
                                 "%u cuts (%.1f ms) for being ahead, %u open failures, %u recoveries, %.1f ms lost during outages",
                                 s.pushes, s.average_ms, s.max_ms, s.ratio, s.empty, s.callbacks, s.dropped, s.dropped_ms,
                                 s.open_failures, s.recoveries, s.outage_ms);
+                    troubled |= s.empty || s.dropped;
                 }
+                // Whose doing it was: the computer's (this thread woken late), the game's (holding the chip), the chip's own
+                // work; none of them, and the device took its sound unevenly.
+                const Rounds r = std::exchange(g_rounds, Rounds{});
+                if (troubled)
+                    rt::log("sound: the mixer woke late %u times (worst %.1f ms), waited for the game %u times (worst %.1f ms), took long "
+                            "itself %u times (worst %.1f ms); %.1f ms were held below the ceiling",
+                            r.late, r.worst_late_ms, r.held, r.worst_held_ms, r.slow, r.worst_slow_ms, double(limited) * 1000.0 / kRate);
+                limited = 0;
             }
             if (block.empty()) continue;
             if (g_device) g_device->push(block.data(), block.size() / 2, kRate);

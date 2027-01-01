@@ -686,6 +686,22 @@ int main() {
     }
     stop(4);
 
+    // ---- the output is rounded to the nearest: cut towards zero, quiet sound had four times the rounding noise.
+    {
+        unsigned tried = 0, near = 0;
+        for (uint32_t tl = 1; tl < 120; tl += 3) {
+            const double exact = 8000 * std::pow(10.0, -0.375 * tl / 20), part = exact - std::floor(exact);
+            if (std::abs(part - 0.5) < 0.02) continue;  // (a float's own rounding decides)
+            Voice v = steady(0x1F, 15u << 10 | 0x1F);
+            v.tl = tl;
+            set_up(4, v);
+            key(4, true);
+            ++tried, near += play(64)[2 * 60] == std::lround(exact);
+            stop(4);
+        }
+        passed &= expect(tried > 30 && near == tried, "the output is rounded to the nearest");
+    }
+
     // ---- the filter (LPOFF clear), on the steady sample and on a square of +-8000 four samples a cycle (11 kHz).
     constexpr uint32_t kAlternating = 0x9000;
     for (unsigned k = 0; k < 16; ++k) {
