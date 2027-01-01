@@ -148,7 +148,7 @@ struct Settings {
     bool sound_mono = false;         // both sides the same, mixed (one ear, one loudspeaker)
     int sound_balance = 0;           // -100 (left alone) to 100 (right alone)
     bool night_mode = false;         // quiet things louder, loud ones held down
-    std::string sound_device;        // the playback device by name (empty: the system's default), from the next start
+    std::string sound_device;        // the playback device by name (empty: the system's default)
     std::vector<Binding> controls[kControlCount];
     // [console]: what the game reads as the Dreamcast's own settings
     unsigned language = 1;  // 1 English, 2 German, 3 French, 4 Spanish (the disc's)
@@ -181,7 +181,7 @@ void set_original_display(Settings& s, bool original);
 // The picture's settings as a new file has them; the window, the display and the graphics device stay.
 void default_picture(Settings& s);
 // The picture's quality in one step: what a weak, a usual and a strong graphics card manage. The window, the
-// aspect ratio, the look and the colours stay. The internal resolution counts from the next start.
+// aspect ratio, the look and the colours stay.
 enum class PicturePreset : uint8_t { light, balanced, best };
 void set_picture_preset(Settings& s, PicturePreset preset);
 // A press shows as soon as the computer can: no vsync, at most one picture waiting.

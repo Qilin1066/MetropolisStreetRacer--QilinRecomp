@@ -1217,7 +1217,11 @@ void set_shape(bool mono, int balance, bool night) {
 }
 
 std::string g_device_name;  // set_device's
-void set_device(std::string name) { g_device_name = std::move(name); }
+void set_device(std::string name) {
+    if (name == g_device_name) return;
+    g_device_name = std::move(name);
+    if (g_device) g_device->set_device(g_device_name);
+}
 
 void finish_capture() {
     const std::lock_guard guard(g_wav_mutex);

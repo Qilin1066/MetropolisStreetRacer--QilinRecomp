@@ -636,6 +636,25 @@ void make_renderer() {
     set_texture_packs();
 }
 
+// The multiple that fills the screen the window is on.
+uint32_t screens_scale() {
+    double across = 0, down = 0;
+    if (auto* w = static_cast<SDL_Window*>(g_display->sdl_window()))
+        if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w))) {
+            const double density = m->pixel_density > 0 ? double(m->pixel_density) : 1.0;
+            across = m->w * density, down = m->h * density;
+        }
+    return frame_tools::screen_scale(across, down);
+}
+
+// The internal resolution from the next picture on: QILIN_SCALE's, the settings', or the screen's.
+std::optional<unsigned> g_scale_asked;
+void choose_scale() {
+    const uint32_t screens = screens_scale();
+    g_scale = g_scale_asked ? *g_scale_asked : g_settings.scale ? g_settings.scale : screens;
+    if (g_menu) g_menu->set_screens_scale(screens);
+}
+
 void make_menu() {
     // Run from inside SDL's event pump, which no exception may cross.
     g_display->set_live_resize([] {
@@ -654,7 +673,7 @@ void make_menu() {
 #if defined(QILIN_ASPECT_NOTE)  // (CMake: a game that widens its world, game::widen_to)
     g_menu->offer_aspect(QILIN_ASPECT_NOTE);
 #endif
-    g_menu->set_running_scale(g_scale);
+    g_menu->set_screens_scale(screens_scale());
     g_menu->set_frame_source([](std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
         if (!g_renderer || !g_last_presented) return false;
         const auto picture = g_renderer->picture(*g_last_presented);
@@ -826,21 +845,11 @@ void start() {
     const char* screen_too = std::getenv("QILIN_SHOT_SCREEN");
     g_shot_screen = o.headless && !g_shots.folder.empty() && screen_too && *screen_too && *screen_too != '0';
     g_thread = std::this_thread::get_id();
-    g_scale = g_settings.scale;
-    if (g_scale == 0) {  // auto: the smallest whole multiple whose 480 picture lines fill the screen's height
-        double across = 0, down = 0;
-        if (auto* w = static_cast<SDL_Window*>(g_display->sdl_window()))
-            if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w))) {
-                const double density = m->pixel_density > 0 ? double(m->pixel_density) : 1.0;
-                across = m->w * density, down = m->h * density;
-            }
-        g_scale = frame_tools::screen_scale(across, down);
-    }
     if (const char* text = std::getenv("QILIN_SCALE")) {
-        const auto scale = frame_tools::render_scale(text);
-        if (!scale) rt::fatal("QILIN_SCALE must be 1 to 8");
-        g_scale = *scale;
+        g_scale_asked = frame_tools::render_scale(text);
+        if (!g_scale_asked) rt::fatal("QILIN_SCALE must be 1 to 8");
     }
+    choose_scale();
     make_renderer();
     if (!o.headless) {
         make_menu();
@@ -1285,10 +1294,19 @@ static void show_blank() {
         g_display->set_picture(picture_of(ease ? eased(g_settings) : g_settings));
         eased_before = ease;
     }
+    // (The screen is asked again every second: the window may have gone to another.)
+    using scale_clock = std::chrono::steady_clock;
+    static scale_clock::time_point scale_due{};
+    static unsigned scale_before = g_settings.scale;
+    if (const auto now = scale_clock::now(); now >= scale_due || g_settings.scale != scale_before) {
+        scale_due = now + std::chrono::seconds(1), scale_before = g_settings.scale;
+        choose_scale();
+    }
     g_renderer->set_anisotropy(g_settings.anisotropy);
     g_renderer->set_msaa(ease ? 1 : g_settings.msaa);
     set_texture_packs();
     if (g_menu && g_menu->take_reload_textures()) g_renderer->reload_texture_packs();
+    sound::set_device(g_settings.sound_device);
     sound::set_volume(g_settings.volume, silent());
     sound::set_shape(g_settings.sound_mono, g_settings.sound_balance, g_settings.night_mode);
     const unsigned chosen = ease ? kFrameRateOriginal : g_settings.frame_rate;

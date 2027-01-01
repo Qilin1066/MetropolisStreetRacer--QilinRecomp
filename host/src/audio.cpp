@@ -603,6 +603,17 @@ void AudioOut::set_volume(unsigned percent, bool muted) {
     if (device_lock) apply_gain();
 }
 
+void AudioOut::set_device(const std::string& name) {
+    const std::lock_guard device_lock(device_mutex_);
+    if (name == device_) return;
+    device_ = name;
+    device_missing_ = fallback_ = false;
+    preferred_backoff_ = std::chrono::seconds(1);
+    retry_at_ = {};
+    close();
+    (void)try_open();
+}
+
 void AudioOut::set_paused(bool paused) {
     const std::lock_guard device_lock(device_mutex_);
     if (paused == paused_) return;

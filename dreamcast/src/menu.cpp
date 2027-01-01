@@ -1,6 +1,7 @@
 #include "path.hpp"
 // The settings menu (menu.hpp), from Punch-Out's, kept in step. Runtime code: no std::format.
 #include "menu.hpp"
+#include "card_import.hpp"
 #include "computer_battery.hpp"
 
 #include <utility>
@@ -28,6 +29,7 @@
 #include <system_error>
 #include <vector>
 
+#include "qilin/host/file_store.hpp"
 #include "qilin/host/audio.hpp"
 #include "qilin/host/game_mode.hpp"
 #include "qilin/host/capture.hpp"
@@ -1026,6 +1028,46 @@ bool Menu::key_bound(const char* name) const {
 // the data folder's screenshots/, named for the moment ("Toy Commander 2026-12-22 18-04-05.png", with
 // " (2)" and on for more in one second). Made and written on the file writer's thread; where it went
 // is said where the hint goes. (From Punch-Out's.)
+// The time of day for a file's name.
+static std::string file_stamp() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(_WIN32)
+    const bool converted = localtime_s(&local, &now) == 0;
+#else
+    const bool converted = localtime_r(&now, &local) != nullptr;
+#endif
+    char stamp[32] = "unknown time";
+    if (converted) std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H-%M-%S", &local);
+    return stamp;
+}
+
+// Each save on the memory card as a .dci, for a real Visual Memory or another program: from the card's file, as the
+// game last wrote it, into a folder of its own each time.
+void Menu::copy_saves_out() {
+    qilin::host::file_writer().post([folder = folder_, out = folder_ / "export-saves" / file_stamp(), mailbox = written_] {
+        std::string bytes, said;
+        unsigned count = 0;
+        bool failed = false;
+        if (qilin::host::read_file(folder / "memory_card_a1.bin", bytes, nullptr, card::kCard)) {
+            const std::vector<uint8_t> image(bytes.begin(), bytes.end());
+            std::error_code ec;
+            for (const card::Save& save : card::saves(image)) {
+                if (!count && !failed) std::filesystem::create_directories(out, ec);
+                const std::vector<uint8_t> dci = card::to_dci(save);
+                const std::string name = card::file_name(save, count + (failed ? 1u : 0u));
+                if (qilin::host::atomic_write(out / name, std::string(dci.begin(), dci.end()))) ++count;
+                else failed = true;
+            }
+        }
+        if (failed) said = "The saves couldn't be copied to " + qilin::utf8_path(out);
+        else if (count) said = "Saves copied to " + qilin::utf8_path(out);
+        else said = "There is no save on the memory card yet.";
+        const std::lock_guard hold(mailbox->m);
+        mailbox->capture_banner = said;
+    });
+}
+
 void Menu::screenshot() {
     std::vector<uint8_t> rgba;
     uint32_t w = 0, h = 0;
@@ -1037,18 +1079,9 @@ void Menu::screenshot() {
     if (rgba.size() < opaque.size() * 4) return;
     std::memcpy(opaque.data(), rgba.data(), opaque.size() * 4);
     for (uint32_t& pixel : opaque) reinterpret_cast<uint8_t*>(&pixel)[3] = 255;
-    const std::time_t now = std::time(nullptr);
-    std::tm local{};
-#if defined(_WIN32)
-    const bool converted = localtime_s(&local, &now) == 0;
-#else
-    const bool converted = localtime_r(&now, &local) != nullptr;
-#endif
-    char stamp[32] = "unknown time";
-    if (converted) std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H-%M-%S", &local);
     std::string title = QILIN_APP_TITLE;  // (without what a file's name can't have)
     std::erase_if(title, [](char c) { return std::string_view("\\/:*?\"<>|").find(c) != std::string_view::npos; });
-    qilin::host::file_writer().post([dir = folder_ / "screenshots", base = title + " " + stamp, w, h, pixels = std::move(opaque), mailbox = written_] {
+    qilin::host::file_writer().post([dir = folder_ / "screenshots", base = title + " " + file_stamp(), w, h, pixels = std::move(opaque), mailbox = written_] {
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         std::string said = "The screenshot couldn't be written: too many in one second.", error;
@@ -1073,7 +1106,7 @@ std::string Menu::report_details() const {
     std::string layers;
     for (const std::string& layer : display_.gpu().layers) layers += (layers.empty() ? "" : ", ") + layer;
     info += "Vulkan layers of other programs: " + (layers.empty() ? std::string("none") : layers) + "\n";
-    info += "internal resolution: " + std::to_string(running_scale_) + "x\n";
+    info += "internal resolution: " + std::to_string(s_.scale ? s_.scale : screens_scale_) + "x\n";
     info += "settings changed from the defaults: " + changed_settings(s_) + "\n";
     const host::FrameTimes::Summary ft = display_.frame_times().summary();
     char line[192];
@@ -1662,12 +1695,10 @@ void Menu::display_page() {
     ImGui::SeparatorText("Enhancements");
     int scale = int(s_.scale);
     char label[96];
-    if (scale == 0) std::snprintf(label, sizeof label, "Auto (the screen's height: %ux now)", running_scale_);
+    if (scale == 0) std::snprintf(label, sizeof label, "Auto (the screen's height: %ux now)", screens_scale_);
     else std::snprintf(label, sizeof label, "%dx (%dx%d)", scale, 640 * scale, 480 * scale);
     if (ImGui::SliderInt("Internal resolution", &scale, 0, 8, label, ImGuiSliderFlags_AlwaysClamp)) s_.scale = unsigned(scale);
     ImGui::TextDisabled("The GPU's work grows with the square: 8x is 64 times the pixels of 1x, 4x 16 times.");
-    if (s_.scale != 0 && s_.scale != running_scale_)
-        ImGui::TextDisabled("The game runs at %ux now: %ux from the next start.", running_scale_, s_.scale);
     const float limit = display_.gpu().max_anisotropy;
     ImGui::BeginDisabled(limit <= 1.0f);
     static constexpr unsigned kAniso[] = {1, 2, 4, 8, 16};
@@ -1755,6 +1786,7 @@ void Menu::game_page() {
         ImGui::TreePop();
     }
     ImGui::TextWrapped("Saves from elsewhere: put a .vms with its .vmi, or a .dci, into the folder import-saves in the data folder. They go on the memory card when the game starts.");
+    if (ImGui::Button("Copy the saves out of the memory card")) copy_saves_out();
     if (restore_pending_) {
         ImGui::TextUnformatted("A save restore is queued for the next start.");
         if (ImGui::Button("Cancel queued restore") && cancel_save_restore(folder_, restore_note_))
@@ -1801,7 +1833,7 @@ void Menu::game_page() {
 #if !defined(QILIN_IOS)
     // The playback device: the system's default (followed when it changes), or one by name.
     // (Not on iPadOS: the system chooses where sound goes.)
-    if (ImGui::BeginCombo("Sound device (from the next start)", s_.sound_device.empty() ? "The system's default" : s_.sound_device.c_str())) {
+    if (ImGui::BeginCombo("Sound device", s_.sound_device.empty() ? "The system's default" : s_.sound_device.c_str())) {
         // Asked each time the list opens: a headset plugged in since shows up.
         if (ImGui::IsWindowAppearing()) sound_devices_ = host::AudioOut::playback_devices();
         if (ImGui::Selectable("The system's default", s_.sound_device.empty())) s_.sound_device.clear();

@@ -63,6 +63,23 @@ int main() {
     for (unsigned b = 0; b < 200; ++b) free += word(&card[254 * kBlock + 2 * b]) == 0xFFFC;
     check(free == 160, "and the other's blocks are free again");
 
+    {
+        const auto more = from_vms(first, vmi("ANOTHER/ONE", 0));
+        auto two = card;
+        check(more && put(two, *more).empty(), "a second save");
+        const auto out = dreamcast::card::saves(two);
+        check(out.size() == 2, "both saves are found on the card");
+        bool same = true;
+        for (const auto& s : out) {
+            const auto again = from_dci(dreamcast::card::to_dci(s));
+            same = same && again && again->name() == s.name() && again->data == read(two, s.name());
+        }
+        check(same, "a save copied out reads back as it was");
+        check(more && dreamcast::card::file_name(*more, 1) == "2-ANOTHER_ONE.dci", "its file has a name any system takes");
+        const unsigned at = word(&two[253 * kBlock + 2]);
+        set_word(&two[254 * kBlock + 2 * at], 0xFFFC);
+        check(dreamcast::card::saves(two).size() == 1, "one with a broken chain is left out");
+    }
     const auto before = card;
     const auto big = from_vms(pattern(161, 1), vmi("BIG", 0));
     check(big && !put(card, *big).empty() && card == before, "one too large is refused, the card as it was");

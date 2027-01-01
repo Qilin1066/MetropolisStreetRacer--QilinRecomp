@@ -8,7 +8,7 @@
 // Controls are set by pressing them: Add on a control's row, then the key,
 // the pad's button or a click. The picture's settings show at once
 // (Look at the picture hides the menu until any key or button); the
-// internal resolution and the graphics device wait for the next start.
+// graphics device waits for the next start.
 //
 // F12 saves the picture as a PNG in the data folder's screenshots/ (unless F12 is a control).
 // F3 switches the frame times, top left. F9 captures the next frames shown
@@ -103,8 +103,8 @@ public:
     // Open, and nothing in it changing: it needn't be drawn again just now (it is a few times a second all the same).
     bool resting() const;
     TouchState touch_state() const { return open_ || opening_ ? TouchState{} : touch_.state(); }
-    // The internal resolution the game runs at (a change waits for the next start).
-    void set_running_scale(unsigned scale) { running_scale_ = scale; }
+    // The internal resolution that fills the screen the window is on.
+    void set_screens_scale(unsigned scale) { screens_scale_ = scale; }  // what "Auto" comes to
     // The game can be drawn at other frame rates (game::frame_rate_choice): the Display page
     // offers the frame rate.
     void offer_frame_rates(bool offer) { frame_rates_ = offer; }
@@ -126,6 +126,7 @@ public:
     void frame_shown();
 
     // The picture as last shown, kept as a PNG (F12, or the control of that name).
+    void copy_saves_out();
     void screenshot();
     void finish_pending_capture();
     // Closes the menu, saving its settings when it was open (also when the window closes under it).
@@ -247,7 +248,7 @@ private:
     bool restore_pending_ = false;
     std::string restore_note_;   // said under the previous saves (why a restore wasn't done)
     std::vector<std::string> sound_devices_;  // the playback devices, as the list last opened
-    unsigned running_scale_ = 1;
+    unsigned screens_scale_ = 1;
     bool frame_rates_ = false, draw_distance_ = false;
     bool aspect_ = false;
     std::string aspect_note_;

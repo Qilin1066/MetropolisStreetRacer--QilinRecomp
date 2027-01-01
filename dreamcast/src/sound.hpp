@@ -87,7 +87,7 @@ void set_tick(void (*tick)());
 // held: start() turns it on; until then, as in the tests, the mix's levels are exact.
 void block_dc(bool on);
 
-// The playback device by name (the settings; empty: the system's default), before start.
+// The playback device by name (the settings; empty: the system's default), before start or at any time after.
 void set_device(std::string name);
 // The mixer thread and the host's output; after attach.
 void start();

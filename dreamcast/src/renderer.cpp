@@ -623,7 +623,7 @@ struct Renderer::Impl {
     // so the sets are written again by this, not by comparing handles.
     uint64_t remade = 1, volume_set_written = 0, sort_set_written = 0;
     VkImageView sort_set_view = VK_NULL_HANDLE;  // the frame buffer the sort's set names (both stay alive: a switch rewrites it)
-    std::unordered_map<uint32_t, VkPipeline> pipelines;
+    std::unordered_map<uint64_t, VkPipeline> pipelines;  // by samples a pixel (high) and key: those of another count are kept for its return
     // The driver's pipeline cache, kept on disk (keep_pipelines): written by
     // `saver` when asked to (save_pipelines_soon: the menu open, the game
     // paused), never in the middle of play, whose disk and processor it would
@@ -1125,7 +1125,7 @@ struct Renderer::Impl {
     }
 
     VkPipeline pipeline(uint32_t key) {
-        if (const auto it = pipelines.find(key); it != pipelines.end()) return it->second;
+        if (const auto it = pipelines.find(uint64_t{samples} << 32 | key); it != pipelines.end()) return it->second;
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -1157,7 +1157,7 @@ struct Renderer::Impl {
         rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
         rs.lineWidth = 1.0f;
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples = static_cast<VkSampleCountFlagBits>(samples);  // the pipelines are made again when it changes
+        ms.rasterizationSamples = static_cast<VkSampleCountFlagBits>(samples);  // (in the map's key)
         VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         ds.depthTestEnable = VK_TRUE;  // write and compare are dynamic
         VkPipelineColorBlendAttachmentState att{};
@@ -1201,7 +1201,7 @@ struct Renderer::Impl {
         const TimingClock::time_point making = TimingClock::now();
         check(vkCreateGraphicsPipelines(gpu.device, pipeline_cache, 1, &ci, nullptr, &p), "vkCreateGraphicsPipelines");
         stats.shaders_ms += ms_between(making, TimingClock::now());
-        pipelines.emplace(key, p);
+        pipelines.emplace(uint64_t{samples} << 32 | key, p);
         if (!cache_file.empty()) {  // (written when the game pauses, or ends)
             const std::lock_guard g(save_mutex);
             save_wanted = true;
@@ -2840,16 +2840,14 @@ struct Renderer::Impl {
     }
 
     // Multisampling: `count` samples a pixel (1 none; 2, 4, 8), at most what
-    // the device has. The pipelines (their sample count is fixed in them),
-    // the depth buffer and the multisampled image are made again for it; the
-    // pictures already drawn stay.
+    // the device has. The depth buffer and the multisampled image are made
+    // again for it; the pictures already drawn and the other count's pipelines
+    // stay ("ease off" goes back and forth in the middle of a race).
     void set_msaa(unsigned count) {
         if (count != asked_samples) asked_samples = count, samples_most = UINT32_MAX;
         const uint32_t n = gpu.samples_up_to(std::min(count, samples_most));  // a count the device takes (not every one below its most)
         if (n == samples) return;
         wait();  // only this renderer's work uses them
-        for (auto& [k, p] : pipelines) vkDestroyPipeline(gpu.device, p, nullptr);
-        pipelines.clear();
         depth.destroy(gpu), multisampled.destroy(gpu);
         samples = n;
     }

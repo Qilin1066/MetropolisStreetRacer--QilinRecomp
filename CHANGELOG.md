@@ -20,8 +20,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Keyboard: "Keys and buttons steer gradually" eases the wheel over instead of throwing it to full lock. Off unless you tick it.
 - Phones and tablets: "Steer by turning the device like a wheel", with the turn for full lock. Off unless you tick it.
 - A controller's battery that runs low is said in the game, at 10% and at 5%, and a laptop's or handheld's too: full screen hides the system's own notice.
-- Laptops and handheld PCs: "Ease off while the computer runs on its battery" on the Display page, for the game's own frame rate and no extras until it is plugged in again. Off unless you tick it.
+- Laptops and handheld PCs: "Ease off while the computer runs on its battery" on the Display page, for the game's own frame rate and no extras until it is plugged in again. Off unless you tick it. Going back and forth no longer has every shader made again in the middle of a race, on phones and tablets too.
 - On a monitor turned on its side the automatic resolution goes by the picture's width: up to four times less work for the graphics card, and the picture as sharp.
+- The internal resolution and the sound device change at once, no longer at the next start. The automatic resolution follows the window to another monitor.
+- "Copy the saves out of the memory card" on the Game page writes each save as a `.dci` into `export-saves` in the data folder.
 - "Take a screenshot" can be given to a key or a button.
 - The sound is rounded to the nearest step instead of cut off: quiet sounds keep more of their shape.
 - Saves from elsewhere can be used: put a `.vms` with its `.vmi`, or a `.dci`, into a folder `import-saves` in the data folder, and they go on the memory card at the next start. A save of the same name is replaced; the card as it was stays under "Previous saves".

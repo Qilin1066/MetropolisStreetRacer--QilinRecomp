@@ -1178,6 +1178,9 @@ int renderer() {
                         for (size_t c = 0; c < 3; ++c) plain = plain && std::abs(int(glass[(y * width + x) * 4 + c]) - int(middle[c])) <= 1;
                 expect(plain, "upscaled quad: a see-through tile's cuts are not seen");
             }
+        const double made = r.stats().shaders_ms;
+        for (const unsigned samples : {1u, 4u}) r.set_msaa(samples), r.set_scale(3), r.draw(source);
+        expect(r.stats().shaders_ms == made, "a number of samples drawn with before makes no pipeline again");
         r.set_msaa(1);
         r.set_scale(1);
     }

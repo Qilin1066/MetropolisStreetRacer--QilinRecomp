@@ -425,6 +425,7 @@ void AudioOut::push(const int16_t*, size_t, unsigned) {}
 void AudioOut::set_volume(unsigned, bool) {}
 void AudioOut::set_shape(const AudioShape&) {}
 void AudioOut::set_paused(bool) {}
+void AudioOut::set_device(const std::string&) {}
 std::string AudioOut::keep_playing() { return {}; }
 AudioOut::Stats AudioOut::take_stats() { return {}; }
 bool set_audio_thread_priority(AudioThread) { return true; }

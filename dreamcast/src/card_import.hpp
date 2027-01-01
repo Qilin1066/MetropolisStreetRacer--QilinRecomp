@@ -107,4 +107,41 @@ inline std::string put(std::span<uint8_t> card, const Save& save) {
     return {};
 }
 
+// The games' saves on the card, each with its blocks in order; one whose chain of blocks is broken is left out.
+inline std::vector<Save> saves(std::span<const uint8_t> card) {
+    std::vector<Save> out;
+    if (card.size() != kCard) return out;
+    const uint8_t* const root = &card[255 * kBlock];
+    const unsigned fat = word(root + 0x46), directory = word(root + 0x4A), length = word(root + 0x4C);
+    if (fat >= 256 || directory >= 256 || length == 0 || length > directory + 1) return out;
+    for (size_t i = 0; i < size_t{length} * 16; ++i) {
+        const uint8_t* const e = &card[(directory - i / 16) * kBlock + i % 16 * 32];
+        const size_t blocks = word(e + 24);
+        if (e[0] != 0x33 || blocks == 0 || blocks > 241) continue;
+        Save s;
+        std::copy_n(e, 32, s.entry.begin());
+        unsigned b = word(e + 2);
+        for (; b < 256 && s.data.size() < blocks * kBlock; b = word(&card[fat * kBlock + 2 * b]))
+            s.data.insert(s.data.end(), &card[b * kBlock], &card[b * kBlock] + kBlock);
+        if (s.data.size() == blocks * kBlock && b == 0xFFFA) out.push_back(std::move(s));
+    }
+    return out;
+}
+
+// What from_dci reads.
+inline std::vector<uint8_t> to_dci(const Save& save) {
+    std::vector<uint8_t> out(save.entry.begin(), save.entry.end());
+    out.insert(out.end(), save.data.begin(), save.data.end());
+    for (size_t i = 32; i + 4 <= out.size(); i += 4) std::reverse(out.begin() + static_cast<ptrdiff_t>(i), out.begin() + static_cast<ptrdiff_t>(i) + 4);
+    return out;
+}
+
+// A name any file system takes, the save's place before it: two saves' names may differ only in what it can't have.
+inline std::string file_name(const Save& save, size_t place) {
+    std::string name = save.name();
+    for (char& ch : name)
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')) ch = '_';
+    return std::to_string(place + 1) + "-" + name + ".dci";
+}
+
 }  // namespace dreamcast::card

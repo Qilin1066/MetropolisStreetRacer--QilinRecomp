@@ -209,9 +209,9 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
         "settings changed from the defaults: ", "frame times: %.1f fps (%.2f ms), 1%% low %.1f, 0.1%% low %.1f, worst %.1f ms over %u frames\n",
         "file://", "captures", ".tar", "frames captured: ", " (capture ended when the game closed)\n", " (capture ended while settings paused the game)\n",
         " (the game stopped drawing before capture completed)\n", "frames shown so far: ", "log.txt", "/log.txt", ".log", "/frame_", "game log unavailable\n",
-        "/info.txt", "pages", "bindings", "%.1f fps  %.2f ms", "START", "x\n", ".ini", "/", "%%%02X", "Vsync",
+        "/info.txt", "pages", "bindings", "%.1f fps  %.2f ms", "START", "x\n", ".ini", "export-saves", "memory_card_a1.bin", "/", "%%%02X", "Vsync",
         // (put together with a name: the whole is in the table)
-        "The settings couldn't be saved to ", ": the changes last only until the game closes", " moved here from ", "Screenshot: ",
+        "The settings couldn't be saved to ", ": the changes last only until the game closes", " moved here from ", "Screenshot: ", "Saves copied to ", "The saves couldn't be copied to ",
         "The screenshot couldn't be written: ", "The folder couldn't be opened: ", ". It is ", "Captured for a report: ", "The capture couldn't be written to ",
         " - settings (the game is paused)", "Quit ", "? Progress since the game last saved is lost.", ", and the keyboard", "It couldn't be copied: ",
         " QilinRecomp %s: a static recompilation, the game's own code compiled for this computer.",

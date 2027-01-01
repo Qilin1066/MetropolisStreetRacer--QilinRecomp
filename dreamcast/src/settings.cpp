@@ -921,7 +921,7 @@ std::string settings_text(const Settings& s) {
         "sound_mono = " + b(s.sound_mono) + "\n"
         "sound_balance = " + std::to_string(s.sound_balance) + "\n"
         "night_mode = " + b(s.night_mode) + "\n"
-        "# The playback device, by name (empty: the system's default, followed when it changes), from the next start.\n"
+        "# The playback device, by name (empty: the system's default, followed when it changes).\n"
         "sound_device = " + q(s.sound_device) + "\n"
         "# The Dreamcast controllers: pad: bindings work on every port's gamepad; key: and mouse only on port A's.\n"
         "# A gamepad's left stick and triggers are analogue.\n"

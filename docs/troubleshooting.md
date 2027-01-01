@@ -35,7 +35,7 @@ If a setting keeps the game from starting, close it and rename `msr.ini` in the 
 
 ## Picture and speed
 
-- **Slow or uneven:** press F3. If the graphics card is at its limit, choose **Light** on the settings menu's Display page, or a lower internal resolution (it counts from the next start). If the processor is, a lower resolution won't help: close other programs.
+- **Slow or uneven:** press F3. If the graphics card is at its limit, choose **Light** on the settings menu's Display page, or a lower internal resolution. If the processor is, a lower resolution won't help: close other programs.
 - **Presses show late:** **Least delay** on the Display page turns vsync off. The picture may tear.
 - **The picture is wrong:** tick **Original** on the Display page. If the fault goes, one of the settings there causes it. With a texture pack, untick **Texture packs** too.
 - **Too dark, too pale, or colours hard to tell apart:** **Colours** on the Display page. **The game's own colours** puts them back.
@@ -43,7 +43,7 @@ If a setting keeps the game from starting, close it and rename `msr.ini` in the 
 
 ## Sound
 
-- **None at all:** see that **Mute** isn't ticked on the Game page and the volume isn't 0. If the sound goes to the wrong place, choose another **Sound device** there, from the next start.
+- **None at all:** see that **Mute** isn't ticked on the Game page and the volume isn't 0. If the sound goes to the wrong place, choose another **Sound device** there.
 - **Only on one side:** put **Balance** on the Game page back to 0, or tick **Both sides the same (mono)**.
 - **Too quiet beside loud moments:** **Night mode**.
 

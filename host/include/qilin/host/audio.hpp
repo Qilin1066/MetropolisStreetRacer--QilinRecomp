@@ -384,6 +384,8 @@ public:
     // The device stopped (true) or playing again: for an app sent to the
     // background (iPadOS). A device opened again meanwhile stays as asked.
     void set_paused(bool paused);
+    // Another device by name (empty: the system's default), at once. Nothing for the one asked for already.
+    void set_device(const std::string& name);
 
     double target_ms() const { const std::lock_guard lock(device_mutex_); return target_ms_; }
     // Of it, what a queue that kept running dry has added for now (audio_cushion.hpp), 0 to 40.
