@@ -41,8 +41,8 @@ double console_refresh();
 void widen_view(qilin::rt::Context& c);
 void extend_draw_distance(unsigned multiplier);
 void restart_widescreen();
-// The build's places for the interrupts' default handler and the widescreen (game.cpp): null for
-// an unchecked build (no widescreen; every handler the table has is called).
+// The build's places for the interrupts' default handler and the widescreen (game.cpp), 0
+// where an unchecked build's weren't found (no widescreen; every handler the table has is called).
 void use_game_places(const GamePlaces* places);
 
 }  // namespace msr

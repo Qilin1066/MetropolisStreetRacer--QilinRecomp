@@ -1038,7 +1038,7 @@ void test_unchecked_parts() {
     CHECK(parts.places.scene == usa_places().scene && parts.places.loading == usa_places().loading && parts.places.camera_draw);
     CHECK(!std::ranges::contains(parts.replaced, usa_places().frame_rate.every_blank));
     parts = changed(0x8C092F1Cu);  // what sets the view up: no wide picture
-    CHECK(parts.missing.size() == 1 && !parts.places.view && !parts.places.copy_projection);
+    CHECK(parts.missing.size() == 1 && !parts.places.view && !parts.places.copy_projection && parts.places.race == race);
     parts = changed(usa_places().loading.next_sector);
     CHECK(parts.missing.size() == 1 && !parts.places.loading.next_sector && parts.places.loading.unpack_byte);
 

@@ -387,7 +387,7 @@ UncheckedParts find_unchecked_parts(std::span<const uint8_t> program, uint32_t b
         if (const auto camera = find_task(program, base, "CAMERA", functions)) found.camera_draw = camera->draw;
     if (!all({found.view, found.camera_draw, found.copy_projection, found.multiply}) ||
         !std::ranges::all_of(kViewSetUp, [&](uint32_t f) { return same(f) != 0; })) {
-        found.view = found.camera_draw = found.copy_projection = found.multiply = 0;
+        found.view = found.copy_projection = found.multiply = 0;  // (the camera's drawing is the frame rates' too)
         missing("the widescreen picture and the draw distance");
     }
 

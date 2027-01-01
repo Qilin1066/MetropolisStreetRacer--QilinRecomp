@@ -69,6 +69,7 @@ struct Screen {
 
 struct MenuLayoutTest {
     int failures = 0, drawn = 0;
+    int questions_open = 0;  // the most that were open at once on the page last drawn
 
     void run(const Screen& screen, unsigned language) {
         Settings s = default_settings();
@@ -96,12 +97,14 @@ struct MenuLayoutTest {
 
         // A few frames (a window's size settles over two), then every window's.
         const auto page = [&](const char* name, const std::function<void()>& before, bool hint = false) {
+            questions_open = 0;
             for (int frame = 0; frame < 6; ++frame) {
                 io.DeltaTime = 1.0f / 60;
                 ::ImGui::NewFrame();
                 if (frame == 1 && before) before();
                 if (hint) menu.draw_hint();
                 else menu.draw_menu();
+                questions_open = std::max(questions_open, ::ImGui::GetCurrentContext()->OpenPopupStack.Size);
                 ::ImGui::Render();
                 if (auto* textures = ::ImGui::GetDrawData()->Textures)
                     for (ImTextureData* t : *textures)
@@ -175,8 +178,9 @@ struct MenuLayoutTest {
         for (const bool several : {true, false}) {
             menu.offer_languages(several ? 0x1Eu : 0x02u);
             page("Game, the disc's language", press_on(2, nullptr, "Language"));
-            if ((::ImGui::GetCurrentContext()->OpenPopupStack.Size == 1) != several) std::printf("FAIL the disc's languages: %s\n", several ? "no choice" : "one is offered as a choice"), ++failures;
-            if (several) ::ImGui::ClosePopupToLevel(0, false);
+            // (On a phone the row lies below the edge: its list opens, and closes again with nobody there to see it.)
+            if ((questions_open == 1) != several) std::printf("FAIL the disc's languages: %s\n", several ? "no choice" : "one is offered as a choice"), ++failures;
+            if (::ImGui::GetCurrentContext()->OpenPopupStack.Size) ::ImGui::ClosePopupToLevel(0, false);
         }
         page("Quit?", press("Quit the game"));
         if (::ImGui::GetCurrentContext()->OpenPopupStack.Size != 1) std::printf("FAIL the question didn't open\n"), ++failures;

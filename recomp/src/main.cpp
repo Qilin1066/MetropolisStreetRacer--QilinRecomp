@@ -543,7 +543,7 @@ int cmd_lift(const Args& a) {
     if (!build && a.unchecked) {
         build = &kUnchecked;
         std::println("{}: experimental build: SHA-256 {} is none of the builds this port knows, so it is lifted with the control "
-                     "flow the recompiler finds on its own, without any build's tables, entries or native parts. The game "
+                     "flow the recompiler finds on its own, and with those of the port's parts that it finds in it. The game "
                      "stops at the first indirect jump or call to code it didn't find: please report that message, with this "
                      "hash and the disc's.",
                      a.input, boot.sha256);
