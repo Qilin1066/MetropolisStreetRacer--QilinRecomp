@@ -49,7 +49,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr size_t kKeep = 5;
+constexpr size_t kKeep = 5;  // the latest
+constexpr size_t kDays = 7;  // and of the days before those, the last copy of each
 constexpr uintmax_t kSaveBytes = 0x20000u;
 constexpr const char* kHistory = "save-backups";
 constexpr const char* kRequest = "restore-save.txt";
@@ -461,8 +462,20 @@ bool retain_backups(const fs::path& folder, const fs::path& dir, std::string& er
     if (!read_restore_selection(folder, folder / kApplying, applying, relative, missing, ignored)) applying.clear();
     selected = selected.lexically_normal();
     applying = applying.lexically_normal();
+    // (Five copies alone are an evening of races: a save gone wrong the day before was past getting back.)
+    const auto day_of = [](const fs::path& copy) {
+        int64_t ticks = 0;
+        const std::string stamp = qilin::utf8_path(copy.stem());
+        std::from_chars(stamp.data(), stamp.data() + stamp.size(), ticks);
+        return ticks / 86'400'000'000;
+    };
+    std::vector<bool> last_of_day(copies.size());
+    size_t days = 0;
+    for (size_t i = copies.size() > kKeep ? copies.size() - kKeep : 0; i > 0 && days < kDays; --i)
+        if (day_of(copies[i - 1]) != day_of(copies[i])) last_of_day[i - 1] = true, ++days;
     for (size_t i = 0; i + kKeep < copies.size(); ++i) {
         const auto copy = copies[i].lexically_normal();
+        if (last_of_day[i]) continue;
         if (copy == selected || copy == applying || copy == preparing_restore) continue;
         fs::remove(copies[i], ec);
         if (ec && !first_error) first_error = ec;
@@ -762,6 +775,7 @@ void restart_program(std::string& error) {
     // opens it again (the request is written already).
     qilin::host::ios::tell(QILIN_APP_TITLE, "The save is restored when the game starts again. It closes now: open it again from the Home Screen.");
     std::fflush(nullptr);
+    qilin::rt::log("the program ends here");
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #elif defined(__ANDROID__)
     // Nor can an Android app start its process again: execvp of its arguments failed, and the restore
@@ -775,6 +789,7 @@ void restart_program(std::string& error) {
         }
     }
     std::fflush(nullptr);
+    qilin::rt::log("the program ends here");
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #elif defined(_WIN32)
     // The command line exactly as this process got it: arguments with spaces
@@ -811,6 +826,7 @@ void restart_program(std::string& error) {
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    qilin::rt::log("the program ends here");
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #else
     if (g_args.empty()) {

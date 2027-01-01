@@ -401,6 +401,25 @@ int main() {
               "clock rollback cannot prune the newest backup, even at the maximum timestamp");
     }
     {
+        const auto folder = dir / "days";
+        const auto history = folder / "save-backups" / "memory_card_a1.bin.history";
+        fs::create_directories(history);
+        write(folder / "memory_card_a1.bin", "today");
+        // Ten days with two copies each, then five of one day more.
+        const auto at = [&](int64_t day, int64_t hour) {
+            char name[32];
+            std::snprintf(name, sizeof name, "%020lld-000000.bak", static_cast<long long>((day * 24 + hour) * 3'600'000'000));
+            return history / name;
+        };
+        for (int day = 100; day < 110; ++day) write(at(day, 3), image("morning")), write(at(day, 20), image("evening"));
+        for (int hour = 1; hour <= 5; ++hour) write(at(110, hour), image("late"));
+        check(dreamcast::backup_save(folder, "memory_card_a1.bin", error), "a copy made beside older days' copies");
+        const auto kept = dreamcast::save_backups(folder);
+        bool evenings = kept.size() == 12;
+        for (int day = 103; day < 110; ++day) evenings = evenings && fs::exists(at(day, 20)) && !fs::exists(at(day, 3));
+        check(evenings && !fs::exists(at(102, 20)) && !fs::exists(at(110, 1)), "the five latest stay, and the last copy of each of the seven days before");
+    }
+    {
         const auto folder = dir / "incomplete";
         fs::create_directories(folder);
         std::ofstream(folder / "memory_card_a1.bin", std::ios::binary) << "incomplete";

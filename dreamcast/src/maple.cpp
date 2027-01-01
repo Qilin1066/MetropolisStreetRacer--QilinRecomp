@@ -27,6 +27,7 @@
 #include <mutex>
 #include <vector>
 
+#include "card_import.hpp"
 #include "clock.hpp"
 #include "guest.hpp"
 #include "pvr.hpp"
@@ -209,8 +210,72 @@ void format_card() {
     put16(fat + 2 * kRoot, 0xFFFAu);
 }
 
+// The saves the player put into import-saves in the data folder go onto the card, once; each file then lies in
+// "done" there. The card as it was is kept in the saves' history, as before any save.
+void import_saves() {
+    namespace fs = std::filesystem;
+    const fs::path folder = qilin::host::user_folder() / "import-saves";
+    std::error_code ec;
+    if (!fs::is_directory(folder, ec)) return;
+    const auto ending = [](const fs::path& file) {
+        std::string text = qilin::utf8_path(file.extension());
+        for (char& ch : text)
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        return text;
+    };
+    std::vector<fs::path> files;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) files.push_back(it->path());
+    std::sort(files.begin(), files.end());
+    const auto bytes_of = [](const fs::path& file) {
+        std::string text;
+        if (!qilin::host::read_file(file, text, nullptr, g_card.size())) text.clear();
+        return std::vector<uint8_t>(text.begin(), text.end());
+    };
+    std::vector<fs::path> taken;
+    unsigned count = 0;
+    for (const fs::path& file : files) {
+        const std::string kind = ending(file);
+        std::optional<card::Save> save;
+        std::vector<fs::path> both{file};
+        if (kind == ".dci") save = card::from_dci(bytes_of(file));
+        else if (kind == ".vms") {
+            const auto beside = std::find_if(files.begin(), files.end(), [&](const fs::path& f) { return ending(f) == ".vmi" && f.stem() == file.stem(); });
+            if (beside == files.end()) {
+                rt::log("saves: import-saves: %s has no .vmi of the same name beside it", qilin::utf8_path(file.filename()).c_str());
+                video::notify("A save in import-saves couldn't be put on the memory card: the log says why.");
+                continue;
+            }
+            save = card::from_vms(bytes_of(file), bytes_of(*beside));
+            both.push_back(*beside);
+        } else continue;
+        const std::string why = save ? card::put(g_card, *save) : "the file is damaged";
+        if (!why.empty()) {
+            rt::log("saves: import-saves: %s: %s", qilin::utf8_path(file.filename()).c_str(), why.c_str());
+            video::notify("A save in import-saves couldn't be put on the memory card: the log says why.");
+            continue;
+        }
+        rt::log("saves: %s put on the memory card from import-saves", save->name().c_str());
+        ++count;
+        taken.insert(taken.end(), both.begin(), both.end());
+    }
+    if (!count) return;
+    g_card_writer.post(g_card.data(), g_card.size());
+    video::notify("Saves put on the memory card: " + std::to_string(count));
+    fs::create_directories(folder / "done", ec);
+    for (const fs::path& file : taken) {
+        fs::rename(file, folder / "done" / file.filename(), ec);
+        if (ec) rt::log("saves: import-saves: %s couldn't be moved to \"done\": it is put on the card again at the next start", qilin::utf8_path(file.filename()).c_str());
+    }
+}
+
+void read_card();
 void load_card() {
     if (!g_card.empty()) return;
+    read_card();
+    import_saves();
+}
+
+void read_card() {
     g_card_file = qilin::host::user_folder() / "memory_card_a1.bin";
     g_card_writer.set_file(g_card_file);
     g_card.assign(kBlocks * kBlockBytes, 0);

@@ -88,6 +88,7 @@ maple::Controls controls(unsigned port) {
     state.controller_instance = state.connected ? controller_instance + port : 0;
     return state;
 }
+void notify(const std::string&) {}
 }  // namespace dreamcast::video
 
 int main() {
@@ -98,9 +99,19 @@ int main() {
         ~Cleanup() {
             std::error_code error;
             fs::remove(data_folder / "memory_card_a1.bin", error);
+            fs::remove_all(data_folder / "import-saves", error);
+            fs::remove_all(data_folder / "save-backups", error);
             fs::remove(data_folder, error);
         }
     } cleanup;
+    {   // A save from elsewhere (card_import.hpp), for the card's first use.
+        fs::create_directory(data_folder / "import-saves");
+        std::string dci(32 + 512, '\0');
+        dci[0] = 0x33;
+        dci.replace(4, 12, "IMPORTED____");
+        std::ofstream(data_folder / "import-saves" / "one.DCI", std::ios::binary) << dci;
+        std::ofstream(data_folder / "import-saves" / "alone.vms", std::ios::binary) << "no .vmi";
+    }
 
     rt::GuestMemory memory;
     if (!expect(memory.ok(), "guest RAM is available")) return 1;
@@ -411,5 +422,7 @@ int main() {
         dreamcast::maple::vblank();
         passed &= expect(interrupt == 12, "automatic mode triggers on successive vertical blanks");
     }
+    passed &= expect(fs::exists(data_folder / "import-saves" / "done" / "one.DCI") && !fs::exists(data_folder / "import-saves" / "one.DCI") &&
+                     fs::exists(data_folder / "import-saves" / "alone.vms"), "a save from elsewhere is put on the card once, and one without its .vmi stays");
     return passed ? 0 : 1;
 }

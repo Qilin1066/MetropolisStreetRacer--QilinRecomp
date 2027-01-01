@@ -1,6 +1,6 @@
 // The saves' history (from Punch-Out's, its v0.22.0): before a save file in
 // the data folder changes, a flushed copy of it is kept in save-backups/
-// beside it, the five latest of each. The settings menu lists them; one
+// beside it, the five latest of each and the last of the seven days before. The settings menu lists them; one
 // picked is restored at the next start (restore-save.txt names it), before
 // the game reads anything, the present save backed up first so a restore can
 // itself be undone. The files are the memory card (memory_card_a1.bin) and
