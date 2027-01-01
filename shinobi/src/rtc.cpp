@@ -24,6 +24,7 @@ constexpr int64_t kFrom1950 = 631152000;  // seconds from 1950-01-01 to 1970-01-
 
 int64_t g_offset = 0;       // the game's time minus the host's, once it sets it
 bool g_enabled = false;     // +8 bit 0: writes to the time are allowed
+void (*g_changed)(int64_t) = nullptr;  // keep_rtc's
 
 // An access the clock doesn't take: said in full (the stop's value is the address; the bus
 // names the instruction), as the on-chip registers' are.
@@ -100,6 +101,7 @@ void write(uint32_t a, uint32_t v, unsigned n) {
         const uint32_t set = a == kBase ? (v & 0xFFFFu) << 16 | (current & 0xFFFFu)
                                        : (current & 0xFFFF0000u) | (v & 0xFFFFu);
         g_offset += int64_t{set} - int64_t{current};
+        if (g_changed) g_changed(g_offset);
         return;
     }
     case 8: g_enabled = v & 1u; return;
@@ -108,6 +110,13 @@ void write(uint32_t a, uint32_t v, unsigned n) {
 }
 
 }  // namespace
+
+bool rtc_scripted() { return fixed_start().has_value(); }
+
+void keep_rtc(int64_t offset, void (*changed)(int64_t)) {
+    if (rtc_scripted()) return;
+    g_offset = offset, g_changed = changed;
+}
 
 void map_rtc() { rt::map({kBase, kBase + 12u, "real-time clock", read, write}); }
 

@@ -48,6 +48,22 @@ void test_rtc() {
     const uint32_t high = rt::bus_read(kRtc, 4), low = rt::bus_read(kRtc + 4, 4);
     CHECK(high <= 0xFFFFu && low <= 0xFFFFu);
     CHECK((high << 16 | low) > 2'000'000'000u);
+    // The clock an earlier start left goes on, and one the game sets is told, each half's write, to be kept.
+    {
+        static int64_t told = 0;
+        const auto read = [] { return int64_t{rt::bus_read(kRtc, 4) << 16 | rt::bus_read(kRtc + 4, 4)}; };
+        const int64_t before = read();
+        shinobi::keep_rtc(7200, [](int64_t now) { told = now; });
+        const int64_t kept = read();
+        CHECK(kept - before >= 7200 && kept - before <= 7202);
+        rt::bus_write(kRtc + 8, 1, 4);
+        const uint32_t set = static_cast<uint32_t>(before - 86400);
+        rt::bus_write(kRtc + 4, set & 0xFFFFu, 4);
+        rt::bus_write(kRtc, set >> 16, 4);
+        CHECK(told <= -86398 && told >= -86402);
+        CHECK(read() - int64_t{set} >= 0 && read() - int64_t{set} <= 2);
+        shinobi::keep_rtc(0, nullptr);
+    }
     // Writes need the enable bit.
     rt::bus_write(kRtc + 8, 1, 4);
     CHECK(rt::bus_read(kRtc + 8, 4) == 1);

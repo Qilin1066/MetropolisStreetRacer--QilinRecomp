@@ -52,7 +52,10 @@
 #include "ta.hpp"
 #include "video.hpp"
 #include "command_line.hpp"
+#include "kept_clock.hpp"
 #include "path.hpp"
+#include "qilin/host/file_store.hpp"
+#include "qilin/host/file_writer.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/vulkan.hpp"
 #include "sha256.hpp"
@@ -243,6 +246,37 @@ void progress() {
     std::fflush(stderr);
 }
 
+// The time zone the player chose in the game, for the next start (as the clock, below).
+void keep_the_time_zone() {
+    static const std::filesystem::path file = qilin::host::user_folder() / "time_zone.txt";
+    if (shinobi::rtc_scripted()) return;
+    std::string text;
+    std::optional<int> kept;
+    if (qilin::host::read_file(file, text, nullptr, 64)) kept = msr::kept_zone(text);
+    msr::keep_time_zone(kept, [](std::optional<int> zone) {
+        qilin::host::file_writer().post([zone] {
+            std::error_code ignored;
+            if (!zone) std::filesystem::remove(file, ignored);
+            else if (!qilin::host::atomic_write(file, std::to_string(*zone) + "\n")) rt::log("msr: the time zone couldn't be kept");
+        }, "the game's time zone");
+    });
+}
+
+// The clock as the player set it in the game at an earlier start (kept_clock.hpp).
+void keep_the_clock() {
+    static const std::filesystem::path file = qilin::host::user_folder() / "clock.txt";
+    if (shinobi::rtc_scripted()) return;
+    std::string text;
+    bool missing = false;
+    const int64_t offset = qilin::host::read_file(file, text, &missing, 4096) ? msr::clock_offset(text) : 0;
+    if (offset) rt::log("msr: the game's clock is %lld minutes from the computer's, as it was set in the game", static_cast<long long>(offset / 60));
+    shinobi::keep_rtc(offset, [](int64_t now) {
+        qilin::host::file_writer().post([now] {
+            if (!qilin::host::atomic_write(file, msr::clock_text(now))) rt::log("msr: the game's clock couldn't be kept: it is the computer's at the next start");
+        }, "the game's clock");
+    });
+}
+
 int run(int argc, char** argv) {
     // Windows: the arguments as UTF-8, from the UTF-16 command line (the disc's path may be any text).
     const qilin::CommandLine command_line(argc, argv);
@@ -360,6 +394,7 @@ int run(int argc, char** argv) {
     dreamcast::map_pvr();
     dreamcast::ta::map();
     dreamcast::map_sh4_peripherals();
+    keep_the_clock();
     shinobi::map_rtc();
     // The driver runs lifted, not through the AUDIO64 stand-in. The game loads it from the disc
     // (SOUND/MANATEE.DRV) itself: not checked at the reset's release, as a driver a boot program
@@ -412,6 +447,7 @@ int run(int argc, char** argv) {
         argument_block = places->argument_block;
         msr::install_console_settings(*places);
         msr::install_time_zone(*places);
+        keep_the_time_zone();
         msr::install_scene(*places);
         msr::install_loading(*places);
         // The refresh the program starts with, from its file (where it's loaded: kProgram).

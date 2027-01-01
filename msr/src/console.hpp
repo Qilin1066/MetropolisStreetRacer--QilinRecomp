@@ -8,6 +8,7 @@
 #pragma once
 
 #include <ctime>
+#include <optional>
 
 namespace msr {
 
@@ -23,6 +24,9 @@ void install_console_settings(const GamePlaces& places);
 // North American disc), as Clock Settings starts at the computer's time. Not with QILIN_CLOCK
 // (scripted runs keep the game's default, so their times of day don't follow the machine).
 void install_time_zone(const GamePlaces& places);
+// The zone the player chose there at an earlier start: offered in place of the computer's. `changed` is told of each
+// new choice, to be kept (nothing: the computer's own).
+void keep_time_zone(std::optional<int> kept, void (*changed)(std::optional<int> zone));
 // The game started again (the launcher's hand-back): the next Time Zone Select starts at the
 // computer's zone again.
 void restart_time_zone();

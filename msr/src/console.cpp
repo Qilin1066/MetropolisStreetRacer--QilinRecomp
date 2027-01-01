@@ -97,6 +97,8 @@ int time_zone_hours(const std::tm& local, const std::tm& utc) {
 namespace {
 
 uint32_t g_time_zone = 0;      // the build's (install_time_zone)
+std::optional<int> g_kept_zone;  // the player's own choice (keep_time_zone)
+void (*g_zone_changed)(std::optional<int>) = nullptr;
 bool g_zone_offered = false;   // this start of the game has opened Time Zone Select at the computer's zone
 
 std::optional<int> computer_zone() {
@@ -115,16 +117,27 @@ void time_zone_select(rt::Context& c, rt::Body body) {
         g_zone_offered = true;
         const char* fixed_clock = std::getenv("QILIN_CLOCK");
         if (!(fixed_clock && *fixed_clock) && !dreamcast::exact_time()) {
-            if (const auto zone = computer_zone()) {
+            if (const auto zone = g_kept_zone ? g_kept_zone : computer_zone()) {
                 rt::st32(g_time_zone, static_cast<uint32_t>(*zone));
-                rt::log("msr: Time Zone Select starts at the computer's zone, GMT %+d", *zone);
+                rt::log("msr: Time Zone Select starts at %s, GMT %+d", g_kept_zone ? "the zone chosen before" : "the computer's zone", *zone);
             }
         }
     }
+    const uint32_t before = rt::ld32(g_time_zone);
     body(c);
+    const auto now = static_cast<int32_t>(rt::ld32(g_time_zone));
+    if (!g_zone_changed || static_cast<uint32_t>(now) == before || now < -11 || now > 12) return;
+    g_kept_zone = now;
+    if (computer_zone() == g_kept_zone) g_kept_zone.reset();
+    g_zone_changed(g_kept_zone);
 }
 
 }  // namespace
+
+void keep_time_zone(std::optional<int> kept, void (*changed)(std::optional<int> zone)) {
+    if (kept && (*kept < -11 || *kept > 12)) kept.reset();
+    g_kept_zone = kept, g_zone_changed = changed;
+}
 
 void install_time_zone(const GamePlaces& places) {
     if (!places.time_zone_select || !places.time_zone) return;
