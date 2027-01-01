@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <future>
 #include <limits>
 #include <string_view>
@@ -17,11 +19,14 @@
 #define NOMINMAX
 #include <windows.h>
 #include <winhttp.h>
+#include <wincrypt.h>
 
 #include "clock.hpp"
 #include "frame_rate.hpp"
 #include "menu.hpp"
 #include "menu_widgets.hpp"
+#include "qilin/host/file_store.hpp"
+#include "qilin/host/paths.hpp"
 #include "video.hpp"
 
 namespace msr::ra {
@@ -83,6 +88,41 @@ private:
         return function;
     }
 };
+
+// The sign-in kept between starts, where the player asks for it: the account's name and the service's
+// token (never the password), readable by this Windows account alone (the system's data protection).
+struct Vault {
+    HMODULE module = LoadLibraryExW(L"crypt32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    decltype(&::CryptProtectData) protect = load<decltype(&::CryptProtectData)>("CryptProtectData");
+    decltype(&::CryptUnprotectData) unprotect = load<decltype(&::CryptUnprotectData)>("CryptUnprotectData");
+
+    // `in` sealed, or opened; empty where that can't be.
+    std::string turn(bool seal, std::string& in) const {
+        if (!protect || !unprotect || in.empty()) return {};
+        DATA_BLOB from{static_cast<DWORD>(in.size()), reinterpret_cast<BYTE*>(in.data())}, to{};
+        const BOOL done = seal ? protect(&from, L"RetroAchievements", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &to)
+                               : unprotect(&from, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &to);
+        if (!done) return {};
+        std::string out(reinterpret_cast<const char*>(to.pbData), to.cbData);
+        SecureZeroMemory(to.pbData, to.cbData);
+        LocalFree(to.pbData);
+        return out;
+    }
+
+private:
+    template<class Function> Function load(const char* name) {
+        const FARPROC proc = module ? GetProcAddress(module, name) : nullptr;
+        static_assert(sizeof(Function) == sizeof(proc));
+        Function function{};
+        std::memcpy(&function, &proc, sizeof function);
+        return function;
+    }
+};
+const Vault& vault() {
+    static const Vault one;
+    return one;
+}
+std::filesystem::path sign_in_file() { return qilin::host::user_folder() / "retroachievements.bin"; }
 
 struct Handle {
     HINTERNET handle;
@@ -151,6 +191,8 @@ struct Client {
     std::array<char, 256> password{};
     std::string message;
     bool connecting = false;
+    bool remember = false;  // keep the sign-in for the next start
+    bool kept = false;      // one is kept (the file)
 };
 
 Client g_client;
@@ -197,7 +239,18 @@ void pump() {
 void on_event(const rc_client_event_t* event, rc_client_t*) {
     switch (event->type) {
     case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
-        if (event->achievement) dreamcast::video::notify(std::string("Achievement unlocked: ") + event->achievement->title);
+        if (event->achievement) {
+            const auto& won = *event->achievement;
+            dreamcast::video::notify(std::string("Achievement unlocked: ") + won.title + " (" + std::to_string(won.points) + ")");
+        }
+        break;
+    // A challenge the set follows (an unlock that a mistake takes away), and a count that went on.
+    case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW:
+        if (event->achievement) dreamcast::video::notify(std::string("Challenge under way: ") + event->achievement->title);
+        break;
+    case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_SHOW:
+        if (event->achievement)
+            dreamcast::video::notify(std::string("Progress: ") + event->achievement->title + " (" + event->achievement->measured_progress + ")");
         break;
     // What went wrong with the server is said where the player is, the game, as well as on the
     // tab: only the tab said it, so an unlock lost to a dropped connection went unnoticed.
@@ -220,19 +273,78 @@ void on_event(const rc_client_event_t* event, rc_client_t*) {
     }
 }
 
-void loaded(int result, const char*, rc_client_t*, void*) {
+void loaded(int result, const char*, rc_client_t* sdk, void*) {
     g_client.connecting = false;
     g_client.message = result == RC_OK ? "Casual achievements are active." :
         "Could not load achievements for this disc. Check the supported disc and your connection.";
+    if (result != RC_OK) {
+        dreamcast::video::notify(g_client.message);
+        return;
+    }
+    // Said in the game too, where a kept sign-in connects by itself: how far the player is.
+    rc_client_user_game_summary_t sum{};
+    rc_client_get_user_game_summary(sdk, &sum);
+    char text[96];
+    std::snprintf(text, sizeof text, "RetroAchievements: %u of %u achievements unlocked", sum.num_unlocked_achievements, sum.num_core_achievements);
+    dreamcast::video::notify(text);
 }
 
-void signed_in(int result, const char*, rc_client_t* sdk, void*) {
+void load_set() {
+    g_client.connecting = true;
+    g_client.message = "Connecting to RetroAchievements...";
+    rc_client_begin_load_game(g_client.sdk, g_client.hash.c_str(), loaded, nullptr);
+}
+
+void forget_sign_in() {
+    std::error_code ignored;
+    std::filesystem::remove(sign_in_file(), ignored);
+    g_client.kept = false;
+}
+
+void keep_sign_in(const rc_client_user_t& user) {
+    std::string plain = std::string(user.username) + "\n" + user.token;
+    const std::string sealed = vault().turn(true, plain);
+    SecureZeroMemory(plain.data(), plain.size());
+    g_client.kept = !sealed.empty() && qilin::host::atomic_write(sign_in_file(), sealed);
+    if (!g_client.kept) dreamcast::video::notify("The sign-in couldn't be kept for the next start.");
+}
+
+// (`kept` is not null for a sign-in an earlier start kept.)
+void signed_in(int result, const char*, rc_client_t* sdk, void* kept) {
     if (result == RC_OK) {
-        rc_client_begin_load_game(sdk, g_client.hash.c_str(), loaded, nullptr);
-    } else {
-        g_client.connecting = false;
-        g_client.message = "Could not sign in. Check your username, password and connection.";
+        const auto* user = rc_client_get_user_info(sdk);
+        if (!kept && g_client.remember && user) keep_sign_in(*user);
+        load_set();
+        return;
     }
+    g_client.connecting = false;
+    // What is wrong, where the service says it: not "check everything".
+    const bool refused = result == RC_INVALID_CREDENTIALS || result == RC_EXPIRED_TOKEN;
+    if (result == RC_NO_RESPONSE) g_client.message = "RetroAchievements can't be reached. Check your connection.";
+    else if (!refused) g_client.message = "Could not sign in. Check your username, password and connection.";
+    else if (!kept) g_client.message = "The username or the password is wrong.";
+    else {
+        g_client.message = "RetroAchievements no longer takes the kept sign-in: sign in again.";
+        forget_sign_in();
+    }
+    if (kept) dreamcast::video::notify(g_client.message);
+}
+
+bool make_client();
+void sign_in_again() {
+    std::string sealed;
+    if (!qilin::host::read_file(sign_in_file(), sealed, nullptr, 64 * 1024)) return;
+    g_client.kept = g_client.remember = true;
+    std::string plain = vault().turn(false, sealed);
+    const size_t end = plain.find('\n');
+    if (end == std::string::npos || end == 0 || end + 1 == plain.size()) return forget_sign_in();  // (another computer's or account's)
+    if (make_client()) {
+        g_client.connecting = true;
+        g_client.message = "Connecting to RetroAchievements...";
+        static int kept = 1;
+        rc_client_begin_login_with_token(g_client.sdk, plain.substr(0, end).c_str(), plain.c_str() + end + 1, signed_in, &kept);
+    }
+    SecureZeroMemory(plain.data(), plain.size());
 }
 
 // The sets are written for the console, which they sample once a vertical blank (Flycast's 60 a
@@ -245,7 +357,23 @@ void console_blank() {
     if (g_client.sdk) rc_client_do_frame(g_client.sdk);
 }
 
+void identify() {
+    if (!g_client.identify_disc) return;
+    g_client.hash = g_client.identify_disc();
+    g_client.identify_disc = {};
+}
+
 void blank() {
+    // A sign-in the player had kept: once the game runs.
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        std::error_code none;
+        if (std::filesystem::exists(sign_in_file(), none)) {
+            identify();
+            if (!g_client.hash.empty()) sign_in_again();
+        }
+    }
     pump();
     if (!g_client.sdk) return;
     static uint64_t next = 0;
@@ -265,16 +393,22 @@ void blank() {
     console_blank();
 }
 
+bool make_client() {
+    if (g_client.sdk) return true;
+    g_client.sdk = rc_client_create(read_ram, send);
+    if (!g_client.sdk) return false;
+    rc_client_set_hardcore_enabled(g_client.sdk, 0);
+    rc_client_set_event_handler(g_client.sdk, on_event);
+    return true;
+}
+
 void page() {
     pump();
     // The game is paused while the menu is open, so no frame runs: the periodic work (retries of
     // pending unlocks, the session's pings) goes on here, as rc_client asks of a paused game.
     if (g_client.sdk) rc_client_idle(g_client.sdk);
     ImGui::TextUnformatted("RetroAchievements (Casual mode)");
-    if (g_client.identify_disc) {
-        g_client.hash = g_client.identify_disc();
-        g_client.identify_disc = {};
-    }
+    identify();
     if (g_client.hash.empty()) {
         ImGui::TextWrapped("This disc's RetroAchievements hash could not be calculated.");
         return;
@@ -283,10 +417,21 @@ void page() {
         ImGui::Text("Signed in as %s", account->display_name);
         if (ImGui::Button("Sign out")) {
             rc_client_logout(g_client.sdk);
+            forget_sign_in();
             g_client.connecting = false;
             g_client.message.clear();
         }
-        if (rc_client_is_game_loaded(g_client.sdk) && ImGui::CollapsingHeader("Achievements")) {
+        if (g_client.kept) ImGui::TextWrapped("The sign-in is kept on this computer until you sign out.");
+        const bool ready = rc_client_is_game_loaded(g_client.sdk) != 0;
+        // (The set didn't come: signing out and in again was the only other try.)
+        if (!ready && !g_client.connecting && ImGui::Button("Try again")) load_set();
+        if (ready) {
+            rc_client_user_game_summary_t sum{};
+            rc_client_get_user_game_summary(g_client.sdk, &sum);
+            ImGui::Text("%u of %u achievements, %u of %u points", sum.num_unlocked_achievements, sum.num_core_achievements,
+                        sum.points_unlocked, sum.points_core);
+        }
+        if (ready && ImGui::CollapsingHeader("Achievements")) {
             auto* list = rc_client_create_achievement_list(g_client.sdk, RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE,
                                                           RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_LOCK_STATE);
             if (list) {
@@ -295,8 +440,11 @@ void page() {
                     ImGui::SeparatorText(bucket.label);
                     for (uint32_t j = 0; j < bucket.num_achievements; ++j) {
                         const auto& achievement = *bucket.achievements[j];
-                        ::ImGui::TextWrapped("%s", achievement.title);  // (the set's own words, as they are)
+                        // (The set's own words, as they are; its points; how far a counted one is.)
+                        ::ImGui::TextWrapped("%s (%u)", achievement.title, achievement.points);
                         ::ImGui::TextWrapped("%s", achievement.description);
+                        if (!achievement.unlocked && achievement.measured_progress[0])
+                            ::ImGui::ProgressBar(achievement.measured_percent / 100.0f, ImVec2(-1, 0), achievement.measured_progress);
                     }
                 }
                 rc_client_destroy_achievement_list(list);
@@ -308,16 +456,10 @@ void page() {
         ImGui::InputText("Username", g_client.user.data(), g_client.user.size());
         ImGui::InputText("Password", g_client.password.data(), g_client.password.size(),
                          ImGuiInputTextFlags_Password | ImGuiInputTextFlags_NoUndoRedo);
+        ImGui::Checkbox("Stay signed in on this computer", &g_client.remember);
         ImGui::BeginDisabled(!g_client.user[0] || !g_client.password[0]);
         if (ImGui::Button("Sign in")) {
-            if (!g_client.sdk) {
-                g_client.sdk = rc_client_create(read_ram, send);
-                if (g_client.sdk) {
-                    rc_client_set_hardcore_enabled(g_client.sdk, 0);
-                    rc_client_set_event_handler(g_client.sdk, on_event);
-                }
-            }
-            if (g_client.sdk) {
+            if (make_client()) {
                 g_client.connecting = true;
                 g_client.message = "Connecting to RetroAchievements...";
                 rc_client_begin_login_with_password(g_client.sdk, g_client.user.data(), g_client.password.data(), signed_in, nullptr);
