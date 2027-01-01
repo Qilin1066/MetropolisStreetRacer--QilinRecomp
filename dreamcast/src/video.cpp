@@ -33,6 +33,7 @@
 #include "computer_battery.hpp"
 #include "disc_hand.hpp"
 #include "frame_tools.hpp"
+#include "freeze_watch.hpp"
 #include "held_back.hpp"
 #include "late_pictures.hpp"
 #include "qilin/host/file_store.hpp"
@@ -239,8 +240,7 @@ void log_computer() {
     rt::log("settings changed from the defaults: %s", changed_settings(g_settings).c_str());
 }
 
-// "It froze" is all a player can say: ten seconds without a new picture, the game not paused, are
-// said in the log, with what still goes on; and when it draws again.
+// For the log: a game that stands still (freeze_watch.hpp).
 std::atomic<uint64_t> g_drawn_count{0}, g_blank_count{0};
 // What the game's thread is waiting in just now, outside its own code.
 std::atomic<const char*> g_doing{nullptr};
@@ -254,28 +254,13 @@ struct Doing {
 void watch_pictures() {
     try {
         std::thread([] {
-            using clock = std::chrono::steady_clock;
-            uint64_t pictures = 0, blanks = 0;
-            auto since = clock::now(), last = since;
-            bool said = false;
+            FreezeWatch watch;
             for (;;) {
                 std::this_thread::sleep_for(std::chrono::seconds(1));
-                const auto now = clock::now();
-                const uint64_t drawn = g_drawn_count.load(std::memory_order_relaxed);
-                const bool slept = now - std::exchange(last, now) > std::chrono::seconds(5);
-                if (drawn != pictures || drawn == 0 || guest_clock_paused() || slept) {
-                    if (said && drawn != pictures) rt::log("the game draws again");
-                    if (drawn != pictures) said = false;
-                    pictures = drawn, blanks = g_blank_count.load(std::memory_order_relaxed), since = now;
-                    continue;
-                }
-                if (said || now - since < std::chrono::seconds(10)) continue;
-                said = true;
-                const uint64_t since_then = g_blank_count.load(std::memory_order_relaxed) - blanks;
-                const char* const doing = g_doing.load(std::memory_order_relaxed);
-                rt::log("the game has drawn no new picture for 10 seconds (after picture %llu; %llu vertical blanks since: %s)",
-                        static_cast<unsigned long long>(drawn), static_cast<unsigned long long>(since_then),
-                        since_then ? "it runs, and waits for something" : doing ? doing : "it is stuck in its own code, or the window is held");
+                const std::chrono::duration<double> now = std::chrono::steady_clock::now().time_since_epoch();
+                const std::string line = watch.look({now.count(), g_drawn_count.load(std::memory_order_relaxed), g_blank_count.load(std::memory_order_relaxed),
+                                                     guest_clock_paused(), g_doing.load(std::memory_order_relaxed)});
+                if (!line.empty()) rt::log("%s", line.c_str());
             }
         }).detach();
     } catch (const std::system_error&) {
@@ -1262,28 +1247,12 @@ static void tell_low_battery() {
     const auto now = clock::now();
     if (now < next || !g_menu || !g_display->sdl_window()) return;
     next = now + std::chrono::seconds(20);
-    static std::array<BatteryNotice, 4> pads;
-    std::array<int, 4> left{-1, -1, -1, -1};
-    for (const auto& c : g_display->controllers()) {
-        if (c.player < 0 || c.player >= 4) continue;
-        const auto port = static_cast<size_t>(c.player);
-        left[port] = c.charging ? -1 : c.battery;
-        if (pads[port].low(left[port])) {
-            char text[256];
-            std::snprintf(text, sizeof text, "The battery of %s is at %d%%", (c.name + " (" + char('A' + c.player) + ")").c_str(), c.battery);
-            g_menu->notify(text);
-        }
-    }
-    for (size_t port = 0; port < pads.size(); ++port)
-        if (left[port] < 0) (void)pads[port].low(-1);
+    static LowBatteries low;
+    for (const auto& c : g_display->controllers())
+        if (const std::string text = low.controller(c.player, c.name, c.charging ? -1 : c.battery); !text.empty()) g_menu->notify(text);
+    low.round_done();
 #if !defined(__ANDROID__) && !defined(QILIN_IOS)  // (those show it over the game themselves)
-    static BatteryNotice own;
-    const int percent = computer_battery().percent;
-    if (own.low(percent)) {
-        char text[64];
-        std::snprintf(text, sizeof text, "The computer's battery is at %d%%", percent);
-        g_menu->notify(text);
-    }
+    if (const std::string text = low.computer(computer_battery().percent); !text.empty()) g_menu->notify(text);
 #endif
 }
 

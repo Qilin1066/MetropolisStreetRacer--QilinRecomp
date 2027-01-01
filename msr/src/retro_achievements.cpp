@@ -135,6 +135,9 @@ struct Reply {
     int status = RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR;
 };
 
+#if defined(QILIN_ACHIEVEMENTS_TEST)
+Reply request(std::string_view url, std::string& form, bool post);  // the test's own server
+#else
 Reply request(std::string_view url, std::string& form, bool post) {
     static const Http api;
     if (!api.ok() || !url.starts_with(kService) || form.size() > 128 * 1024) return {};
@@ -174,6 +177,7 @@ Reply request(std::string_view url, std::string& form, bool post) {
     } while (got);
     return reply;
 }
+#endif
 
 struct Pending {
     std::future<Reply> work;

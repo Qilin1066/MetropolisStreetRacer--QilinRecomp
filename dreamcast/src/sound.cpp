@@ -55,6 +55,7 @@
 // RAM, RBP and RBL at 0x2804), with TEMP its own 128-word delay ring. Its 16
 // outputs (EFREG) are mixed by 0x2000 + 4 n's EFSDL and EFPAN, as DISDL and
 // DIPAN.
+#include "mixer_rounds.hpp"
 #include "sound.hpp"
 
 #include <algorithm>
@@ -1243,15 +1244,7 @@ void finish_capture() {
 namespace {
 // One round of the mixer: the chip up to the present (less the hold), the driver's work, and what
 // is heard moved to `block`.
-// Where a round's time went, for the log.
-struct Rounds {
-    unsigned late = 0, held = 0, slow = 0;
-    double worst_late_ms = 0, worst_held_ms = 0, worst_slow_ms = 0;
-    static void note(double ms, unsigned& count, double& worst) {
-        if (ms < 10) return;  // (less, the queue covers)
-        ++count, worst = std::max(worst, ms);
-    }
-} g_rounds;  // the mixer thread's alone
+MixerRounds g_rounds;  // where its time went, for the log: the mixer thread's alone
 double ms_since(std::chrono::steady_clock::time_point from) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
 }
@@ -1259,7 +1252,7 @@ double ms_since(std::chrono::steady_clock::time_point from) {
 void mix_present(std::vector<int16_t>& block) {
     const auto asked = std::chrono::steady_clock::now();
     auto held = lock();
-    Rounds::note(ms_since(asked), g_rounds.held, g_rounds.worst_held_ms);
+    g_rounds.held.note(ms_since(asked));
     const auto begun = std::chrono::steady_clock::now();
     // The driver's work (the tick) can stop, as on the game's
     // thread (a message ring out of place): reported here, where
@@ -1277,7 +1270,7 @@ void mix_present(std::vector<int16_t>& block) {
         rt::end(3);
     }
     take_samples(block);
-    Rounds::note(ms_since(begun), g_rounds.slow, g_rounds.worst_slow_ms);
+    g_rounds.slow.note(ms_since(begun));
 }
 
 Heard g_heard;
@@ -1338,7 +1331,7 @@ void start() {
             // Far behind (the machine asleep, the process stopped): on from now, not a burst of catching up.
             if (const auto now = std::chrono::steady_clock::now(); now - wake > 10 * kPeriod) wake = now;
             qilin::host::sleep_precisely_until(wake);
-            Rounds::note(ms_since(wake), g_rounds.late, g_rounds.worst_late_ms);
+            g_rounds.late.note(ms_since(wake));
             // Keep ownership of the capture until this block is written, so
             // shutdown cannot close the stream between mixing and writing.
             std::unique_lock capture_lock(g_wav_mutex, std::defer_lock);
@@ -1376,11 +1369,8 @@ void start() {
                 }
                 // Whose doing it was: the computer's (this thread woken late), the game's (holding the chip), the chip's own
                 // work; none of them, and the device took its sound unevenly.
-                const Rounds r = std::exchange(g_rounds, Rounds{});
-                if (troubled)
-                    rt::log("sound: the mixer woke late %u times (worst %.1f ms), waited for the game %u times (worst %.1f ms), took long "
-                            "itself %u times (worst %.1f ms); %.1f ms were held below the ceiling",
-                            r.late, r.worst_late_ms, r.held, r.worst_held_ms, r.slow, r.worst_slow_ms, double(limited) * 1000.0 / kRate);
+                const MixerRounds r = std::exchange(g_rounds, MixerRounds{});
+                if (troubled) rt::log("sound: %s", r.line(double(limited) * 1000.0 / kRate).c_str());
                 limited = 0;
             }
             if (block.empty()) continue;
