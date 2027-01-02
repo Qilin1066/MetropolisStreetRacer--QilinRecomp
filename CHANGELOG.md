@@ -98,6 +98,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: uninstalling the app offers to keep its data.
 - New: [help when something doesn't work](docs/troubleshooting.md).
 - Launcher 48: moving the files folder, or unpacked discs, to another place no longer loses the rest of a file the drive couldn't read to its end. Such a file stays where it is, and the launcher names it.
+- The screen changing its mode just as the game starts (full screen, a monitor waking up) no longer ends the start with an error about the graphics card.
 
 ## [0.16.1] - 2026-12-29
 
