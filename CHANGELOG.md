@@ -47,6 +47,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - RetroAchievements: the page shows how many achievements and points you have, each one's points, and how far you are with those that count. The game says so as a challenge begins and as a count goes up.
 - RetroAchievements: a wrong password and a missing connection are told apart, and "Try again" loads the set when that failed.
 - This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
+- The screen changing its mode just as the game starts (full screen, a monitor waking up) no longer ends the start with an error about the graphics card.
+
+## [0.17.0] - 2027-01-02
+
+- Discs from another region, such as the European one (experimental builds), no longer stop at the first press of a button (#17): the switch between the game's library tasks is now recognised by its shape.
+- This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
 - The launcher says where the compiled files go as you choose your disc, and lets you pick another folder there.
 - Linux and Steam Deck: the downloads read Nintendo's Switch 2 controllers by USB cable (they need the system's libusb, and leave to open the controller, which the `steam-devices` rules give).
 - Setting the game up with `--setup` says at once that Vulkan 1.3 or room on the drive is missing. It built the game all the same. A folder with too long a path is named as the reason when a build fails.
@@ -58,7 +64,6 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - A disc's `.cue` or `.gdi` on a USB drive that got another letter, or on a card that is found in another place, no longer has the game built again.
 - Files that Finder or Explorer leave in the download's folder no longer have the game built again.
 - Above the original 30 frames a second, cars and the view move evenly from picture to picture, also in turns: how far they move goes by the pace the pictures are shown at, no longer by the moment the PC began each one (#14). With an unlimited frame rate this needs vsync on.
-- Experimental builds (a disc from another region or version): the switch between the game's library tasks is now recognised by its shape. Without it, such a build stops the first time those tasks take turns.
 - Settings: a file cut short by a power cut is taken from the last good copy, as an empty one already was.
 - The title screen, too, shows no lines at higher internal resolutions: 0.16.1 left one down its right side, below the middle (#15). Nor do windows narrower than 4:3.
 - Android: the game no longer stands still for as long as another window, such as a handheld's floating panel or the other half of a split screen, holds the focus: a touch makes it go on, and the pause says why it is there.
@@ -99,7 +104,6 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: uninstalling the app offers to keep its data.
 - New: [help when something doesn't work](docs/troubleshooting.md).
 - Launcher 48: moving the files folder, or unpacked discs, to another place no longer loses the rest of a file the drive couldn't read to its end. Such a file stays where it is, and the launcher names it.
-- The screen changing its mode just as the game starts (full screen, a monitor waking up) no longer ends the start with an error about the graphics card.
 
 ## [0.16.1] - 2026-12-29
 
