@@ -1,5 +1,5 @@
 # host: the shared files' SHA-256 (LF line ends). Written by tools/shared/sync.py --record in the group's master.
-ad12fec0bed43dc10745bba977718c92a5b5b3ff1f57eed020a7c5579b3a0531  docs/shared-code.md
+62242c9dd503279f86f7beea71ae7994464b2b5d063c7ea0b24d647b3a234d67  docs/shared-code.md
 2dfc5cedf432e409a572d52c368c496ddb2dbc3fda792cca5f77d0432b3efd5b  host/THIRD_PARTY.md
 81a8b92b090a405a6e20c2dc9f558b90ea321a19d149de9bca740e61d3c96ae4  host/fetch_file.cmake
 2d7b609329910c4ce5909770106675a80b358f5d4c735c66dd931141a22e0433  host/host.cmake
