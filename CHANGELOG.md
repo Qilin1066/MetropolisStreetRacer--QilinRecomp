@@ -11,6 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Less delay: a picture shows as soon as it is drawn. (**Low latency** on the Display page; not in split screen.)
 - The European and Japanese discs get what the port adds to the North American one: the wide picture, the draw distance, higher frame rates, the faster drawing and loading, the computer's time zone. Each is looked for in the disc's own program and used where it is found; `msr.log` names what the game goes without ("goes without ...").
 - The menu's Game page offers a language only where the disc has several. With the North American disc, which is in English only, the choice changed nothing.
 - Split screen on a wide screen: each player's display keeps to that player's own part of the picture.
