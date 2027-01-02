@@ -321,9 +321,9 @@ void tidy_game(const Kit& kit, const std::set<std::string>& games, const std::se
     // (Never the launcher's own records, wherever the list names them, in another game's folder too: without
     // built-with.txt the game was built again at every start.)
     const auto own_record = [](const fs::path& file) {
-        return std::ranges::contains(std::array<std::string_view, 10>{"built-with.txt", "launcher-disc.txt", "launcher-disc-nearby.txt", "launcher-settings.txt",
+        return std::ranges::contains(std::array<std::string_view, 11>{"built-with.txt", "launcher-disc.txt", "launcher-disc-nearby.txt", "launcher-settings.txt",
                                                                      "launcher-files-folder.txt", "launcher-build-time.txt", "input-hashes.txt", "file-hashes.txt",
-                                                                     "identify-cache.txt", "dolphin-tool.txt"},
+                                                                     "identify-cache.txt", "dolphin-tool.txt", "launcher.log"},
                                      key(file.filename()));
     };
     for (const std::string& rel : kit.old_files) {

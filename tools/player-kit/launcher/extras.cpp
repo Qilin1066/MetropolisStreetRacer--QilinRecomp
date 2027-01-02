@@ -493,7 +493,7 @@ std::expected<fs::path, std::string> back_up_saves(const Kit& kit, const fs::pat
     std::error_code ec;
     if (into.empty() || !fs::is_directory(long_path(into), ec)) return std::unexpected(std::string("there is no folder to put it in"));
     // Not what the launcher and the build can make again, nor pictures and logs.
-    std::set<std::string> skip = {"build-cache", "build-cache-ios", "discs", "work", "data", "file-hashes.txt", "input-hashes.txt", "tidy.log", "update.log", "update-cleanup.log"};
+    std::set<std::string> skip = {"build-cache", "build-cache-ios", "discs", "work", "data", "file-hashes.txt", "input-hashes.txt", "tidy.log", "launcher.log", "update.log", "update-cleanup.log"};
     if (!kit.crash_captures.empty()) skip.insert(show(*from_utf8(kit.crash_captures).begin()));
     const auto wanted = [&](const fs::path& name) {
         const std::string text = show(name);

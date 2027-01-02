@@ -485,7 +485,8 @@ std::expected<GdRom, std::string> open_chd(const std::filesystem::path& path) {
             if (i == 0) {
                 const bool cd = chd_get_metadata(chd.chd, CDROM_TRACK_METADATA2_TAG, 0, meta, sizeof meta - 1, &length, nullptr, nullptr) == CHDERR_NONE ||
                                 chd_get_metadata(chd.chd, CDROM_TRACK_METADATA_TAG, 0, meta, sizeof meta - 1, &length, nullptr, nullptr) == CHDERR_NONE;
-                return fail(name + (cd ? ": a CD's image, not a GD-ROM's (make it from the .gdi or .cue with chdman createcd)"
+                return fail(name + (cd ? ": this .chd was made as an ordinary CD's, without a GD-ROM's two areas, as an old chdman makes it. "
+                                         "Make it again from the disc's .gdi, or from a Redump .cue, with a current chdman (chdman createcd)"
                                        : ": no GD-ROM track list (not a disc image?)"));
             }
             break;

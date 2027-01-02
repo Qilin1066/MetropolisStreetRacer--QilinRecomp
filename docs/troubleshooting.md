@@ -11,7 +11,14 @@ What to do when Metropolis Street Racer doesn't start, build or play as it shoul
 | "This isn't the ... this download needs" | It is another game or release. The [README](../README.md#your-disc) names the disc this download is made for. |
 | It refuses a `.zip` or `.7z` | Unpack it first, and keep all its files in one folder. |
 | It refuses a `.cdi` or `.iso` | These leave out part of a GD-ROM. Use a `.cue` with its `.bin` files, a `.gdi` with its tracks, or a `.chd`. |
+| "made as an ordinary CD's" | The `.chd` has lost the GD-ROM's two areas. Make it again from the `.gdi`, or from a Redump `.cue`, with a current `chdman createcd`. |
 | A track is missing | The `.bin` files must be beside the `.cue` (the tracks beside the `.gdi`), with the names written in it. |
+
+## The launcher does nothing
+
+- **"Set up and play" in Quiver Launcher, and nothing happens (Mac):** versions up to 0.17.0 gave their reason where nobody saw it. Update, or open the app itself in the Finder: its window says what is missing. Putting the `.chd` into the app's folder isn't enough in those: choose it in the window.
+- **No window to choose the file:** it may be behind the launcher's. **Choose here instead** opens the launcher's own.
+- **Anything else:** `launcher.log` in the data folder has a line for every start and press. Started by Quiver Launcher, the data folder is `recompdata`, beside the app. Send the log with your report.
 
 ## The game doesn't build
 

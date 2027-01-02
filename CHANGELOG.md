@@ -11,6 +11,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Mac, with Quiver Launcher: "Set up and play" no longer does nothing when the game can't start. The launcher's window opens and says what is missing.
+- A game set up in Quiver Launcher isn't asked for its disc and built again when the launcher's own window opens.
+- A disc image put into the game's folder is found and offered with one button.
+- The launcher says when the system's window for choosing a file is open behind it, and has a chooser of its own beside that.
+- A `.chd` made as an ordinary CD's is named as that, with how to make it right.
+- `launcher.log` in the data folder has a line for every start and press. Send it when the launcher doesn't do what it should.
 - Display, **Aspect ratio**: "21:9 ultrawide" is exactly 21:9. It was 64:27, a little wider; a setting made before is read as 21:9. "Auto" fills an ultrawide monitor to its edges.
 - Less delay: a picture shows as soon as it is drawn. (**Low latency** on the Display page; not in split screen.)
 - The European and Japanese discs get what the port adds to the North American one: the wide picture, the draw distance, higher frame rates, the faster drawing and loading, the computer's time zone. Each is looked for in the disc's own program and used where it is found; `msr.log` names what the game goes without ("goes without ...").

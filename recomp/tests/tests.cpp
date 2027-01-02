@@ -2118,6 +2118,15 @@ void test_gdrom() {
             CHECK(std::ranges::all_of(span, [](uint8_t b) { return b == 0x6C; }));
         }
     }
+    // ---- a CHD made as an ordinary CD's: said, with what to do, not as a damaged file ----
+    {
+        std::ifstream whole(dir / "disc.chd", std::ios::binary);
+        std::string image{std::istreambuf_iterator<char>(whole), {}};
+        for (size_t at = 0; (at = image.find("CHGD", at)) != std::string::npos; at += 4) image.replace(at, 4, "CHT2");
+        write_file(dir / "as-a-cd.chd", image);
+        const auto disc = GdRom::open(dir / "as-a-cd.chd");
+        CHECK(!disc && disc.error().contains("as an ordinary CD's") && disc.error().contains("chdman createcd"));
+    }
     write_synthetic_chd(dir / "damaged.chd", s, true);
     {
         const auto disc = GdRom::open(dir / "damaged.chd");

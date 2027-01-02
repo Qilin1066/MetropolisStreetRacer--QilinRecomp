@@ -270,7 +270,7 @@ std::expected<fs::path, std::string> save_crash_report(const Kit& kit, unsigned 
                                  "\nSystem: " + system_description() + "\nArchitecture: " + host_architecture() +
                                  "\nRunner SHA-256: " + (fingerprint ? *fingerprint : "unavailable") +
                                  "\nExit: " + describe_exit(exit_code) + "\n";
-    for (const auto& log : {kit.run_log(), kit.run_errors(), kit.build_log()}) {
+    for (const auto& log : {kit.run_log(), kit.run_errors(), kit.build_log(), kit.shared_user() / "launcher.log"}) {
         if (const auto copied = stage_log(log, contents, privacy); !copied)
             metadata += "Log unavailable: " + copied.error() + "\n";
     }

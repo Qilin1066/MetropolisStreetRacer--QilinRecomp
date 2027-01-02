@@ -51,6 +51,7 @@
 #include "crash_report.hpp"
 #include "disc_image.hpp"
 #include "extras.hpp"
+#include "front_start.hpp"
 #include "input.hpp"
 #include "ios_archive.hpp"
 #include "ios_text.hpp"
@@ -598,6 +599,103 @@ void test_system() {
 #endif
 }
 
+// front_start.hpp: the data folder a frontend gives, the discs beside the game, the log. `launcher`: in a kit whose
+// own data folder is given by `per_user` being the system's.
+void test_front_start(const fs::path& launcher, const fs::path& scratch) {
+    std::error_code ec;
+    fs::remove_all(scratch, ec);
+    const fs::path given = fs::absolute(scratch / fs::path(u8"a front\u00e9nd"));
+    fs::create_directories(given);
+    const std::string option = show(given);
+    // The option, else the variable; one that is no whole path (a frontend that doesn't fill it in) is none.
+    CHECK(given_data_folder(option, "") == given && given_data_folder("", option) == given && given_data_folder("{data}", option) == given);
+    CHECK(given_data_folder("{data}", "").empty() && given_data_folder("", "recompdata").empty());
+    const char* words[] = {"launcher", "--recomplauncher-play", "--data=first", "--save-env=X", "--data=second", "--", "--data=the game's"};
+    CHECK(data_option(7, words) == "second" && data_option(2, words).empty());
+
+    // Which folder the window takes: the player's own as long as a game is set up in it, else the frontend's.
+    const std::string had_save = environment("QILIN_SAVE_DIR");
+    const fs::path own = scratch / "own";
+    const auto reset = [&] { set_env("QILIN_SAVE_DIR", show(own).c_str()); };
+    const auto user = [&](const fs::path& data, bool first) {
+        const auto kits = load_window_kits(launcher, data, first);
+        CHECK(kits.has_value());
+        return kits ? *kits : std::vector<Kit>(1);
+    };
+    reset();
+    CHECK(user({}, false).front().user == own);
+    {
+        const Kit kit = user(given, false).front();
+        CHECK(kit.user == given && kit.work == given / "work" && environment("QILIN_SAVE_DIR") == option);  // (the game saves there too)
+    }
+    reset();
+    put(own / "launcher-disc.txt", "x");
+    CHECK(user(given, false).front().user == own && environment("QILIN_SAVE_DIR") == show(own));
+    CHECK(user(given, true).front().user == given);  // (a frontend's Play that led to the window)
+    reset();
+    fs::remove(own / "launcher-disc.txt");
+    // Set up by a frontend in `recompdata` beside the download, and started without it.
+    const fs::path top = user({}, false).front().top, beside = top / "recompdata";
+    CHECK(frontend_data_beside(top).empty());
+    fs::create_directories(beside);
+    CHECK(frontend_data_beside(top).empty() && !set_up_in(beside));
+    put(beside / "launcher-disc.txt", "x");
+    CHECK(frontend_data_beside(top) == beside && user({}, false).front().user == beside);
+    CHECK(frontend_data_beside(top / "Game.app") == beside);  // (a Mac: beside the app)
+    fs::create_directories(given / "one game");
+    put(given / "one game" / "launcher-disc.txt", "x");
+    CHECK(set_up_in(given));  // (one of several)
+    reset();
+    fs::remove_all(beside, ec);
+
+    // A disc put in the folder instead of chosen; not the tracks beside a sheet, nor what is the launcher's own.
+    std::vector<Kit> kits = user({}, false);
+    Kit& kit = kits.front();
+    kit.top = scratch / "apps" / "Game.app";
+    kit.user = own;
+    kit.input = InputKind::File;
+    kit.input_extensions = {"chd", "gdi", "cue", "bin"};
+    for (const fs::path& folder : {kit.top / "Contents" / "MacOS", kit.top / "Contents" / "Frameworks", scratch / "apps" / "disc", scratch / "apps" / "Other.app", own / "work"})
+        fs::create_directories(folder);
+    CHECK(discs_nearby(kits, {}).empty());
+    const fs::path chd = scratch / "apps" / "The Game.CHD", sheet = scratch / "apps" / "disc" / "game.gdi", inside = kit.top / "Contents" / "MacOS" / "game.chd";
+    for (const fs::path& file : {chd, sheet, inside, scratch / "apps" / "disc" / "track03.bin", scratch / "apps" / "Other.app" / "x.chd", own / "work" / "y.chd",
+                                 kit.top / "Contents" / "Frameworks" / "z.chd", scratch / "apps" / "readme.txt"})
+        put(file, "x");
+    CHECK(discs_nearby(kits, {}) == std::vector<fs::path>({chd, sheet, inside}));
+    CHECK(discs_nearby(kits, {}, 1) == std::vector<fs::path>({chd}));
+    CHECK(discs_nearby(kits, scratch / "apps") == std::vector<fs::path>({chd, inside}));  // (the home folder: only what lies in it itself)
+    CHECK(macos_asks_first("/Users/p/Downloads/msr", "/Users/p") && macos_asks_first("/Users/p/Desktop", "/Users/p") && macos_asks_first("/Volumes/Disk/x", ""));
+    CHECK(!macos_asks_first("/Users/p/Games/Downloads", "/Users/p") && !macos_asks_first("/Applications", "/Users/p") && !macos_asks_first("/Users/p", "/Users/p"));
+
+    // Apple's tools, asked for where there is no window: nothing of its buttons. (As apple_tools.cpp has the words.)
+    for (const char* text : {"This Mac doesn't have them yet. Install them with Apple's installer below (a few minutes), then click Check again.", "Put that right, then click Check again."}) {
+        const std::string said = apple_words_without_window(text);
+        CHECK(!said.contains("below") && !said.contains("click") && said.contains("set the game up again"));
+    }
+    CHECK(apple_words_without_window("Install them with Apple's installer below (a few minutes), then").contains("xcode-select --install"));
+
+    // launcher.log: what was said before its folder was known too, a line each, without the account's folder; kept small.
+    const fs::path log = scratch / "launcher.log";
+#if defined(_WIN32)
+    const std::string home = environment("USERPROFILE");
+#else
+    const std::string home = environment("HOME");
+#endif
+    log_line("before\nit was known");
+    keep_start_log(scratch);
+    log_line("in " + home + "/games");
+    std::string text = read_file(log).value_or("");
+    CHECK(text.contains("  before it was known\n") && std::ranges::count(text, '\n') >= 2);
+    if (home.size() > 3) CHECK(!text.contains(home + "/games") && text.contains("/games\n"));
+    put(log, std::string(70 * 1024, 'x') + "\nkept\n");
+    keep_start_log(scratch);
+    log_line("newest");
+    text = read_file(log).value_or("");
+    CHECK(text.size() < 40 * 1024 && text.starts_with("kept\n") && text.contains("  newest\n"));
+    set_env("QILIN_SAVE_DIR", had_save.empty() ? nullptr : had_save.c_str());
+}
+
 // The launcher itself (`program`), as RecompLauncher's setup and `--setup` start it: what is asked before a disc is
 // unpacked, and `wrong-input` only for a disc that is wrong. No graphics driver is found where one is taken away
 // (the Vulkan loader's own switches), and none is needed: nothing here is built to its end.
@@ -626,6 +724,7 @@ int test_front(const fs::path& program, const fs::path& stub, const fs::path& sc
     if (!kits) return std::printf("%s\n", kits.error().c_str()), 1;
     Kit& kit = kits->front();
     kit.work = kit.user / "work";
+    test_front_start(launcher, scratch / "start");
 
     struct Said {
         unsigned long code = 0;
@@ -684,7 +783,8 @@ int test_front(const fs::path& program, const fs::path& stub, const fs::path& sc
     for (const auto& [disc, why] : {std::pair<const char*, const char*>{"packed.zip", "is a packed file"}, {"broken.iso", "broken.iso"}, {"wrong", "Other Game (Europe)"}}) {
         const Said refused = prepare(top / disc, {});
         const auto at = refused.out.find("wrong-input game ");
-        const bool right = refused.code == 1 && refused.wrong_input() && refused.out.find(why, at) != std::string::npos;
+        const bool right = refused.code == 1 && refused.wrong_input() && refused.out.find(why, at) != std::string::npos &&
+                           read_file(data / "launcher.log").value_or("").contains("Wrong input: ");
         CHECK(right);
         if (!right) print(refused);
     }
@@ -699,6 +799,49 @@ int test_front(const fs::path& program, const fs::path& stub, const fs::path& sc
     said = prepare(top / "good.iso", no_driver);
     CHECK(said.code != 0 && said.err.contains(kNeeds) && !said.wrong_input() && unpacked());
 #endif
+
+    // A frontend's Play that can't play. Where its words are read: the reason, and a line in launcher.log.
+    fs::remove(kit.disc_file(), ec);
+    const fs::path log = data / "launcher.log";
+    const auto refused = [&](std::vector<std::string> args, std::string_view why) {
+        fs::remove(log, ec);
+        args.insert(args.begin(), "--recomplauncher-play");
+        const Said answer = start(std::move(args), {});
+        const bool right = answer.code == 1 && answer.err.contains(why) && read_file(log).value_or("").contains("Refused: ");
+        CHECK(right);
+        if (!right) std::printf("  wanted: %s\n", std::string(why).c_str()), print(answer);
+    };
+    refused({}, "Choose your game input");
+    refused({"--data=" + show(data)}, "Choose your game input");
+    refused({"--disc=game:" + show(top / "gone.iso")}, "has moved");
+    refused({"--disc=game:" + show(top / "good.iso")}, "Run RecompLauncher setup to build");
+    refused({"--disc"}, "Unknown RecompLauncher argument");
+    // Where nobody reads them (on a Mac every time: it is started with `open`), the window opens instead: nothing
+    // happened at all at the press. (SDL's dummy driver: no window shows here. The data folder comes by the option.)
+    for (const bool wrong_option : {false, true}) {
+        const fs::path other = scratch / (wrong_option ? "data 3" : "data 2");
+        fs::create_directories(other);
+        Command c = tool(launcher, {"--recomplauncher-play", "--data=" + show(other)}, top, {});
+        if (wrong_option) c.args.emplace_back("--disc");
+        c.environment = {{"SDL_VIDEO_DRIVER", "dummy"}, {"SDL_AUDIO_DRIVER", "dummy"}, {"RECOMPLAUNCHER_DATA", ""}, {"QILIN_SAVE_DIR", show(scratch / "own")}};
+        auto window = Process::start(c);
+        CHECK(window.has_value());
+        if (!window) continue;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        std::string said_there;
+        while (std::chrono::steady_clock::now() < until && !said_there.contains("Window. Data folder: ")) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            said_there = read_file(other / "launcher.log").value_or("");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        const bool right = said_there.contains("Refused: ") && said_there.contains("its window opens") && said_there.contains("Window. Data folder: ") && window->running();
+        CHECK(right);
+        if (!right) std::printf("  running %d, launcher.log: %s\n", window->running(), said_there.c_str());
+        window->terminate();
+        (void)window->wait();
+    }
+    CHECK(claim_folder(kit));  // (this test has the folder from here on)
+    refused({}, "already open");
     if (failures) return std::printf("%d failed\n", failures), 1;
     std::printf("launcher front test: passed\n");
     return 0;

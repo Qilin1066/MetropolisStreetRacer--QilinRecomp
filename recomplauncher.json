@@ -48,6 +48,7 @@
     ],
     "args": [
       "--recomplauncher-play",
+      "--data={data}",
       "--save-env=MSR_SAVE_DIR"
     ]
   },
@@ -59,6 +60,7 @@
     ],
     "args": [
       "--recomplauncher-prepare",
+      "--data={data}",
       "--save-env=MSR_SAVE_DIR",
       "--disc=game:{input:game}",
       "--files-folder={input:files}"
