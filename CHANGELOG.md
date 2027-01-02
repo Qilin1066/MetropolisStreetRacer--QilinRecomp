@@ -11,6 +11,9 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.17.0] - 2027-01-02
+
+- Discs from another region, such as the European one (experimental builds), no longer stop at the first press of a button (#17): the switch between the game's library tasks is now recognised by its shape.
 - This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
 - The launcher says where the compiled files go as you choose your disc, and lets you pick another folder there.
 - Linux and Steam Deck: the downloads read Nintendo's Switch 2 controllers by USB cable (they need the system's libusb, and leave to open the controller, which the `steam-devices` rules give).
@@ -23,7 +26,6 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - A disc's `.cue` or `.gdi` on a USB drive that got another letter, or on a card that is found in another place, no longer has the game built again.
 - Files that Finder or Explorer leave in the download's folder no longer have the game built again.
 - Above the original 30 frames a second, cars and the view move evenly from picture to picture, also in turns: how far they move goes by the pace the pictures are shown at, no longer by the moment the PC began each one (#14). With an unlimited frame rate this needs vsync on.
-- Experimental builds (a disc from another region or version): the switch between the game's library tasks is now recognised by its shape. Without it, such a build stops the first time those tasks take turns.
 - Settings: a file cut short by a power cut is taken from the last good copy, as an empty one already was.
 - The title screen, too, shows no lines at higher internal resolutions: 0.16.1 left one down its right side, below the middle (#15). Nor do windows narrower than 4:3.
 - Android: the game no longer stands still for as long as another window, such as a handheld's floating panel or the other half of a split screen, holds the focus: a touch makes it go on, and the pause says why it is there.
