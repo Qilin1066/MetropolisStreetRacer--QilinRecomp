@@ -274,13 +274,13 @@ int main() {
         tc::Settings s;
         std::string e;
         check(tc::parse_settings("[display]\naspect = 64:27\nantialiasing = smaa\nfsr = true\nsharpness = 35\n", s, e) &&
-                  s.aspect_w == 64 && s.aspect_h == 27 && s.smaa && s.fsr && s.sharpness == 35,
-              "aspect, SMAA, FSR and its sharpness are read");
+                  s.aspect_w == 21 && s.aspect_h == 9 && s.smaa && s.fsr && s.sharpness == 35,
+              "aspect (64:27, an older file's 21:9, as 21:9), SMAA, FSR and its sharpness are read");
         tc::Settings back;
         check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "aspect, SMAA and FSR read back as written");
         const auto p = tc::picture_of(s);
         check(p.smaa && p.fsr && p.sharpness > 0.34f && p.sharpness < 0.36f, "the picture takes SMAA, FSR and its sharpness");
-        check(tc::aspect_ratio(tc::default_settings(), 2.5f) == 2.5f && tc::aspect_ratio(s, 1.0f) > 2.37f && tc::aspect_ratio(s, 1.0f) < 2.38f,
+        check(tc::aspect_ratio(tc::default_settings(), 2.5f) == 2.5f && tc::aspect_ratio(s, 1.0f) > 2.333f && tc::aspect_ratio(s, 1.0f) < 2.334f,
               "aspect auto follows the screen; a set one doesn't");
         check(tc::parse_settings("[display]\naspect = 16:9\naspect = auto\n", s, e) && s.aspect_w == 0 && s.aspect_h == 0, "aspect = auto");
     }

@@ -523,6 +523,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                     }
                     if (!good || w == 0 || h == 0 || w * 3 < h * 4 || w > h * 4)
                         return fail("aspect is auto or width:height, from 4:3 to 4:1 (16:10, 16:9, 21:9, 32:9)");
+                    if (w == 64 && h == 27) w = 21, h = 9;  // (what the menu's 21:9 was before, in old files)
                     s.aspect_w = w, s.aspect_h = h;
                 }
             } else if (name == "scaling") {
@@ -777,7 +778,7 @@ std::string settings_text(const Settings& s) {
         "fullscreen = " + std::string(b(s.fullscreen)) + "\n"
         "monitor = " + q(s.monitor) + "\n"
         "# In games that widen their world, the picture's shape, width:height: auto is the window's own (the\n"
-        "# world as wide as the screen, never stretched); 4:3 is the original; 16:10, 16:9, 21:9 (64:27), 32:9\n"
+        "# world as wide as the screen, never stretched); 4:3 is the original; 16:10, 16:9, 21:9 (exactly that), 32:9\n"
         "# or any up to 4:1 widen it to that, with black bars where the window is another shape. Movies stay 4:3.\n"
         "aspect = " + (s.aspect_w && s.aspect_h ? std::to_string(s.aspect_w) + ":" + std::to_string(s.aspect_h) : std::string("auto")) + "\n"
         "# The picture's size: integer (whole multiples of the console's, the sharpest), fit (the largest that\n"

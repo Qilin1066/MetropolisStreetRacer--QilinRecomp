@@ -1691,7 +1691,7 @@ void Menu::display_page() {
         };
         static constexpr Shape kShapes[] = {
             {0, 0, "Auto (the screen's shape)"}, {4, 3, "4:3 (the original)"}, {16, 10, "16:10"},
-            {16, 9, "16:9"}, {64, 27, "21:9 ultrawide"}, {32, 9, "32:9 super ultrawide"},
+            {16, 9, "16:9"}, {21, 9, "21:9 ultrawide"}, {32, 9, "32:9 super ultrawide"},
         };
         std::string current = std::to_string(s_.aspect_w) + ":" + std::to_string(s_.aspect_h);
         for (const Shape& k : kShapes)
