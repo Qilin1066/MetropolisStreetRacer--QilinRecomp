@@ -246,7 +246,7 @@ if(QILIN_HOST)
         target_include_directories(msr_retro_achievements_test PRIVATE msr/src dreamcast/src recomp/runtime host/include)
         target_link_libraries(msr_retro_achievements_test PRIVATE msr_rcheevos qilin_imgui qilin_volk SDL3::SDL3-static
                               qilin_file_store qilin_warnings)
-        target_compile_definitions(msr_retro_achievements_test PRIVATE QILIN_VERSION="0.0.0")
+        target_compile_definitions(msr_retro_achievements_test PRIVATE QILIN_VERSION="0.0.0" QILIN_APP="msr" QILIN_APP_TITLE="Metropolis Street Racer")
         add_test(NAME msr_retro_achievements_test COMMAND msr_retro_achievements_test)
     endif()
 
