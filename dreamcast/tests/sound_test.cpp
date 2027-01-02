@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
@@ -393,6 +394,7 @@ bool cd_test() {
 namespace dreamcast {
 uint64_t guest_ns() { return g_now_ns; }
 bool exact_time() { return false; }
+bool guest_clock_paused() { return false; }
 void add_exact_step(void (*)()) {}
 }  // namespace dreamcast
 
@@ -425,7 +427,7 @@ void AudioOut::push(const int16_t*, size_t, unsigned) {}
 void AudioOut::set_volume(unsigned, bool) {}
 void AudioOut::set_shape(const AudioShape&) {}
 void AudioOut::set_paused(bool) {}
-void AudioOut::set_device(const std::string&) {}
+void AudioOut::choose_device(const std::string&) {}
 std::string AudioOut::keep_playing() { return {}; }
 AudioOut::Stats AudioOut::take_stats() { return {}; }
 bool set_audio_thread_priority(AudioThread) { return true; }
@@ -968,6 +970,61 @@ int main() {
     {
         auto held = sound::lock();
         sound::block_dc(false);
+    }
+
+    // ---- the output is rounded to the nearest: cut towards zero, quiet sound had four times the rounding noise.
+    {
+        unsigned tried = 0, near = 0;
+        for (uint32_t tl = 1; tl < 120; tl += 3) {
+            const double exact = 8000 * std::pow(10.0, -0.375 * tl / 20), part = exact - std::floor(exact);
+            if (std::abs(part - 0.5) < 0.02) continue;  // (a float's own rounding decides)
+            Voice v = steady(0x1F, 15u << 10 | 0x1F);
+            v.tl = tl;
+            set_up(4, v);
+            key(4, true);
+            ++tried, near += play(64)[2 * 60] == std::lround(exact);
+            stop(4);
+        }
+        passed &= expect(tried > 30 && near == tried, "the output is rounded to the nearest");
+    }
+
+    // The music's volume apart from the rest: a loop written anew as it plays is a stream, one left alone isn't,
+    // and a stream that starts again where one was is known from its first sample.
+    {
+        constexpr uint32_t kLoop = 8192;
+        const auto fill = [](uint32_t address, int16_t value) {
+            for (uint32_t k = 0; k < kLoop; ++k) std::memcpy(g_ram + address + 2 * k, &value, 2);
+        };
+        const auto loudest = [](const std::vector<int16_t>& s) {
+            int most = 0;
+            for (const int16_t v : s) most = std::max(most, std::abs(int(v)));
+            return most;
+        };
+        const auto loop_at = [](uint32_t address) { Voice v; v.address = address; v.loop = true; v.lea = kLoop; return v; };
+        fill(0x20000, 8000), fill(0x30000, 8000);
+        sound::set_parts(0, 100);
+        set_up(22, loop_at(0x20000));
+        key(22, true);
+        for (int16_t k = 1; k <= 4; ++k) fill(0x20000, int16_t(8000 + k)), play(1500);
+        passed &= expect(loudest(play(400)) == 0, "the music turned down is silent");
+        stop(22);
+        key(22, true);
+        passed &= expect(loudest(play(400)) == 0, "a stream starting again is turned down from its first sample");
+        stop(22);
+        set_up(23, loop_at(0x30000));
+        key(23, true);
+        for (int k = 0; k < 4; ++k) play(1500);
+        passed &= expect(loudest(play(400)) >= 7900, "an effect's loop keeps its level with the music turned down");
+        sound::set_parts(100, 50);
+        play(600);
+        const int half = loudest(play(400));
+        passed &= expect(half > 3900 && half < 4100, "the effects at half their level");
+        stop(23);
+        key(22, true);
+        fill(0x20000, 8100), play(1500);
+        passed &= expect(loudest(play(400)) >= 8000, "the music at its own level with the effects turned down");
+        stop(22);
+        sound::set_parts(100, 100);
     }
 
     passed &= cd_test();

@@ -166,12 +166,20 @@ struct MenuLayoutTest {
         for (const auto& [index, name] : {std::pair{0, "Controls"}, std::pair{1, "Display"}, std::pair{2, "Game"}, std::pair{3, "Graphics"}}) page(name, tab(index));
         s.look = qilin::host::Look::crt, s.fsr = true, s.msaa = 4, s.scale = 3;
         page("Display, a television", tab(1));
-        menu.offer_frame_rates(false), menu.explain_frame_rate();
+        menu.offer_frame_rates(false), Menu::explain_frame_rate(true);
         page("Display, a release without other frame rates", tab(1));
-        menu.offer_frame_rates(true);
+        menu.offer_frame_rates(true), Menu::explain_frame_rate(false);
         page("Display, its colours", press_on(1, nullptr, "Colours"));
         s.colour_aid = qilin::host::ColourAid::deutan, s.touch = TouchMode::always, s.touch_places[0] = {-40, 30};
         page("Display, its colours with the aid", {});
+        // The touch buttons' words: legible, and within the button, in every language.
+        for (const char* const does : {"Gas", "Brake", "Gear", "Reverse", "Horn", "Camera"}) {
+            const float unit = 4, size = menu.touch_word_size(text::say(does), 12 * unit, 1.55f * 29 * unit);
+            if (size < 7.5f * unit) std::printf("FAIL the word \"%s\" on a touch button is %.1f high\n", text::say(does).c_str(), double(size / unit)), ++failures;
+        }
+        for (const auto& [control, does] : {std::pair{kCtlA, ControlNote::gears}, {kCtlB, ControlNote::reverse}, {kCtlX, ControlNote::horn},
+                                            {kCtlY, ControlNote::view}, {kCtlL, ControlNote::brake}, {kCtlR, ControlNote::gas}})
+            Menu::set_control_note(control, does);
         page("Game", tab(2));
         page("Game, previous saves", press_on(2, nullptr, "Previous saves"));
         // The disc's languages: a choice where it has more than one, no row where it has not.
@@ -186,6 +194,8 @@ struct MenuLayoutTest {
         if (::ImGui::GetCurrentContext()->OpenPopupStack.Size != 1) std::printf("FAIL the question didn't open\n"), ++failures;
         ::ImGui::ClosePopupToLevel(0, false);
         page("Controls", tab(0));
+        s.tilt_steering = true;
+        page("Controls, the steering", press_on(0, nullptr, "Steering"));
         page("Controls, the test", press_on(0, nullptr, "Test the controllers"));
         if (!menu.testing_) std::printf("FAIL the test doesn't keep the controllers\n"), ++failures;
         menu.close();

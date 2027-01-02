@@ -43,7 +43,7 @@ If a setting keeps the game from starting, close it and rename `msr.ini` in the 
 
 ## Sound
 
-- **None at all:** see that **Mute** isn't ticked on the Game page and the volume isn't 0. If the sound goes to the wrong place, choose another **Sound device** there.
+- **None at all:** see that **Mute** isn't ticked on the Game page and the volume isn't 0. If the sound goes to the wrong place, choose another **Sound device** there, and **Hear it** to try it.
 - **Only on one side:** put **Balance** on the Game page back to 0, or tick **Both sides the same (mono)**.
 - **Too quiet beside loud moments:** **Night mode**.
 

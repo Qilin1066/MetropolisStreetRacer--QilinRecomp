@@ -27,6 +27,7 @@
 #include "qilin/host/menu_preview_input.hpp"
 #include "banner.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -57,6 +58,8 @@ union SDL_Event;
 
 namespace dreamcast {
 
+enum class ControlNote { none, gas, brake, gears, reverse, horn, view };
+
 class Menu {
 public:
     // Without a window there is no menu (ok() is false); the game runs as before.
@@ -84,12 +87,24 @@ public:
     void ask_about_disc();
     // A port can register one game-specific settings tab before opening the window.
     static void set_extra_tab(const char* title, void (*draw)());
+    // What a control does in the game at hand, said beneath its name on the Controls page.
+    static void set_control_note(Control control, ControlNote does);
+    static bool driving_game();  // R is the gas (set_control_note)
+    // A game with a choice of frame rates, but another release's disc, in whose program the port didn't find them: the
+    // Display page says so.
+    static void explain_frame_rate(bool unknown);
     void set_restore_note(const std::string& text) { restore_note_ = text; }
     // Whether the controls changed since the last call (the main loop's
     // table of them is rebuilt).
     bool take_controls_changed();
     // "Reload texture packs" was pressed since the last call.
     bool take_reload_textures();
+    // The memory card's screen (48 x 32 dots, a bit each from the top left), as the game last wrote it.
+    void set_card_screen(const std::array<uint8_t, 192>& dots) { card_dots_ = dots, card_written_ = true; }
+    // The picture as last shown, into screenshots/ (F12, and the control of that name).
+    void screenshot();
+    // "Hear it" was pressed since the last call.
+    bool take_sound_test() { return std::exchange(sound_test_, false); }
     // The game has parked (or is running again).
     void set_parked(bool parked) { parked_ = parked; }
     // Asked to open: the game should park (video.cpp), then tick() opens it.
@@ -108,8 +123,6 @@ public:
     // The game can be drawn at other frame rates (game::frame_rate_choice): the Display page
     // offers the frame rate.
     void offer_frame_rates(bool offer) { frame_rates_ = offer; }
-    // Another release's disc, whose program the port couldn't find its frame rates in: the page says so.
-    void explain_frame_rate() { rate_unknown_ = true; }
     void offer_draw_distance() { draw_distance_ = true; }
     // Which languages the disc has (bit 1 English to bit 4 Spanish, as the settings number them):
     // the Game page offers the choice where there is more than one.
@@ -130,9 +143,6 @@ public:
     }
     void frame_shown();
 
-    // The picture as last shown, kept as a PNG (F12, or the control of that name).
-    void copy_saves_out();
-    void screenshot();
     void finish_pending_capture();
     // Closes the menu, saving its settings when it was open (also when the window closes under it).
     void close();
@@ -151,11 +161,13 @@ private:
     bool update_touch();        // once a picture: whether any of it shows
     void menu_finger_input();   // the menu's finger to ImGui, before its frame
     void menu_finger_scroll();  // and what it scrolls, in it
+    float touch_word_size(const std::string& word, float most, float wide) const;
     void draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const;
     void touch_settings();
     bool small_button(const char* label) const;  // a table's; larger where a finger works the menu
     void settings_not_saved();
     void save_soon();             // the settings, on the file writer's thread
+    void copy_saves_out();
     void take_written_files();   // what the writer said since: a failed settings save, where F9's capture went
     void draw_menu();
     void controls_page();
@@ -164,6 +176,8 @@ private:
     void draw_hint();
     void say_at_foot(const char* words, const char* more = "") const;
     void draw_frame_times();
+    void draw_card_screen();
+    void steering_settings();
     void begin_capture(int control);
     void end_capture(uint32_t release_buttons);
     bool capture_ready();
@@ -185,7 +199,7 @@ private:
     std::filesystem::path folder_;
     bool ok_ = false, opening_ = false, open_ = false, quit_ = false, close_asked_ = false;
     bool sdl_backend_ = false, vulkan_backend_ = false, parked_ = false;
-    bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false, reload_textures_ = false;
+    bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false, reload_textures_ = false, sound_test_ = false;
     bool disc_question_ = false;  // (until the menu closes)
     bool focus_next_ = false;  // focus the settings window at the next draw (each visit's first)
     float dpi_ = 1.0f;
@@ -254,7 +268,9 @@ private:
     std::string restore_note_;   // said under the previous saves (why a restore wasn't done)
     std::vector<std::string> sound_devices_;  // the playback devices, as the list last opened
     unsigned screens_scale_ = 1;
-    bool frame_rates_ = false, rate_unknown_ = false, draw_distance_ = false;
+    std::array<uint8_t, 192> card_dots_{};
+    bool card_written_ = false;
+    bool frame_rates_ = false, draw_distance_ = false;
     unsigned languages_ = 0x1E;  // offer_languages
     bool aspect_ = false;
     std::string aspect_note_;

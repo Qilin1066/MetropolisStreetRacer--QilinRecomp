@@ -54,8 +54,8 @@ bool Display::key_down(int) const { return false; }
 int Display::key_code(const char*) const { return 0; }
 Display::PadState Display::pad_state(unsigned) const { return {}; }
 void Display::leave_pads() {}
-bool Display::motion(float (&)[3]) { return false; }
-void Display::stop_motion() {}
+void Display::read_tilt(bool) {}
+float Display::device_tilt() const { return 0; }
 std::vector<Display::Controller> Display::controllers() const { return {}; }
 void Display::set_stick_deadzone(unsigned) {}
 bool Display::focused() const { return g_away == 0; }
@@ -107,6 +107,7 @@ bool Menu::take_controls_changed() { return false; }
 bool Menu::take_reload_textures() { return false; }
 bool Menu::frame_times_shown() const { return false; }
 bool Menu::resting() const { return false; }
+bool Menu::driving_game() { return false; }
 uint32_t Menu::game_pad_buttons(uint32_t, uint32_t buttons) { return buttons; }
 }  // namespace dreamcast
 

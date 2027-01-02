@@ -55,6 +55,11 @@ bool contains_hud(const Rect& r, const Box& b, unsigned width, unsigned height) 
 
 }
 
+static bool turns_in(const Rect& sweep, const Box& b) {
+    const float x = sweep.x + sweep.width * 0.5f, y = sweep.y + sweep.height * 0.5f;
+    return b.x0 <= x + 1 && b.x1 >= x - 1 && b.y0 <= y + 1 && b.y1 >= y - 1;
+}
+
 bool overlay(unsigned width, const ta::Strip& s, const ta::Vertex* v) {
     if (s.count < 3) return false;
     // Flat (every vertex at one depth, or a sprite: a rectangle facing the
@@ -76,11 +81,28 @@ bool screen_fill(unsigned width, const ta::Strip& strip, const ta::Vertex* verti
     return b && b->x0 <= 1.0f && b->x1 >= float(width) - 1.0f;
 }
 
+static bool clip_rect(const uint8_t (&clip)[4], Rect& out) {
+    if (clip[0] > clip[2] || clip[1] > clip[3]) return false;
+    out = {clip[0] * 32.0f, clip[1] * 32.0f, (clip[2] - clip[0] + 1) * 32.0f, (clip[3] - clip[1] + 1) * 32.0f};
+    return true;
+}
+static bool is_view(const Viewports& viewports, const uint8_t (&clip)[4]) {
+    Rect bounds;
+    return clip_rect(clip, bounds) && std::ranges::find(viewports.views, bounds) != viewports.views.end();
+}
+
 bool in_view(const Viewports& viewports, uint32_t pcw, const uint8_t (&clip)[4]) {
-    if ((pcw >> 16 & 3u) != 2u || clip[0] > clip[2] || clip[1] > clip[3]) return false;
-    const Rect bounds{clip[0] * 32.0f, clip[1] * 32.0f,
-                      (clip[2] - clip[0] + 1) * 32.0f, (clip[3] - clip[1] + 1) * 32.0f};
-    return std::ranges::find(viewports.views, bounds) != viewports.views.end();
+    return (pcw >> 16 & 3u) == 2u && is_view(viewports, clip);
+}
+
+bool round_view(const Viewports& viewports, uint32_t pcw, const uint8_t (&clip)[4]) {
+    return (pcw >> 16 & 3u) == 3u && is_view(viewports, clip);
+}
+
+Rect place_in_world(const Rect& view, unsigned width, unsigned height, float widening) {
+    const float ui = aspect::ui_scale(widening);
+    return {(view.x * ui + (widening - ui) * float(width) * 0.5f) / widening, view.y * ui + (1.0f - ui) * float(height) * 0.5f,
+            view.width * ui / widening, view.height * ui};
 }
 
 bool player_fill(const Viewports& viewports, const ta::Strip& strip, const ta::Vertex* vertices) {
@@ -189,6 +211,36 @@ std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports,
     result.resize(total);
     struct Group { Box box; unsigned player; std::vector<size_t> strips; };
     std::vector<Group> groups;
+    const float ui = aspect::ui_scale(widening);
+    const float centred = (widening - ui) * float(width) * 0.5f;
+    // Where a piece goes that belongs at these sides of its player's view.
+    const auto placed = [&](unsigned player, const Box& b, bool left, bool right, bool top, bool bottom) {
+        const Rect& r = viewports.player[player];
+        const Rect& safe = viewports.safe[player];
+        Placement p;
+        p.player = int(player);
+        // Preserve the icon's own offset from the native safe boundary. At
+        // 4:3 this is exactly the original picture, even with asymmetric borders.
+        // Unanchored reticles/markers follow their projected position rather
+        // than scaling their distance from the centre with the icon's size.
+        const float anchor_x = left ? safe.x : right ? safe.x + safe.width : (b.x0 + b.x1) * 0.5f;
+        const float anchor_y = top ? safe.y : bottom ? safe.y + safe.height : (b.y0 + b.y1) * 0.5f;
+        p.x = anchor_x * (widening - ui) - centred;
+        p.y = (anchor_y - float(height) * 0.5f) * (1.0f - ui);
+        // Native text shadows can extend a pixel beyond a zero border. Keep
+        // each complete group inside its own player, including on narrow screens.
+        const float centre_y = (1.0f - ui) * float(height) * 0.5f;
+        const auto fit = [](float value, float low, float high) {
+            // An oversized message plus its shadow may be wider than a whole
+            // player. Centre/crop that group; clamp requires ordered bounds.
+            return low <= high ? std::clamp(value, low, high) : (low + high) * 0.5f;
+        };
+        p.x = fit(p.x, r.x * widening - b.x0 * ui - centred,
+                  (r.x + r.width) * widening - b.x1 * ui - centred);
+        p.y = fit(p.y, r.y - b.y0 * ui - centre_y,
+                  r.y + r.height - b.y1 * ui - centre_y);
+        return p;
+    };
     // (Groups join across lists and in any order: what was sent first doesn't matter.)
     for_each_strip(scene, [&](size_t i, const ta::Strip& s) {
         if (size_t(s.first) + s.count > scene.vertices.size()) return;
@@ -216,6 +268,16 @@ std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports,
         if (!overlay(width, s, v) && !preview_sprite) return;
         for (const Rect& r : viewports.centred)
             if (r.width > 0 && r.height > 0 && contains(r, b, 1.0f)) return;
+        Rect cut;
+        const bool is_cut = (s.pcw >> 16 & 3u) == 2u && clip_rect(s.clip, cut);
+        for (const Viewports::Home& home : viewports.homes)
+            if (home.player < viewports.count &&
+                (contains(home.box, b, 1.0f) || (is_cut && contains(home.box, {cut.x, cut.y, cut.x + cut.width, cut.y + cut.height})) ||
+                 (contains(home.sweep, b, 1.0f) && turns_in(home.sweep, b)))) {
+                const Rect& h = home.box;
+                result[i] = placed(home.player, {h.x, h.y, h.x + h.width, h.y + h.height}, !home.right, home.right, !home.bottom, home.bottom);
+                return;
+            }
         for (unsigned p = 0; p < std::min(viewports.count, 4u); ++p) {
             const Rect& r = viewports.player[p];
             if (!contains_hud(r, b, width, height)) continue;
@@ -247,8 +309,6 @@ std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports,
             }
         } while (joined);
     }
-    const float ui = aspect::ui_scale(widening);
-    const float centred = (widening - ui) * float(width) * 0.5f;
     for (const Group& g : groups) {
         const Rect& r = viewports.player[g.player];
         const Box& b = g.box;
@@ -256,29 +316,7 @@ std::vector<Placement> place(const ta::Scene& scene, const Viewports& viewports,
         const bool right = b.x1 > r.x + r.width * 0.75f && b.x0 >= r.x + r.width * 0.5f;
         const bool top = b.y0 < r.y + r.height * 0.25f && b.y1 <= r.y + r.height * 0.5f;
         const bool bottom = b.y1 > r.y + r.height * 0.75f && b.y0 >= r.y + r.height * 0.5f;
-        const Rect& safe = viewports.safe[g.player];
-        Placement p;
-        p.player = int(g.player);
-        // Preserve the icon's own offset from the native safe boundary. At
-        // 4:3 this is exactly the original picture, even with asymmetric borders.
-        // Unanchored reticles/markers follow their projected position rather
-        // than scaling their distance from the centre with the icon's size.
-        const float anchor_x = left ? safe.x : right ? safe.x + safe.width : (b.x0 + b.x1) * 0.5f;
-        const float anchor_y = top ? safe.y : bottom ? safe.y + safe.height : (b.y0 + b.y1) * 0.5f;
-        p.x = anchor_x * (widening - ui) - centred;
-        p.y = (anchor_y - float(height) * 0.5f) * (1.0f - ui);
-        // Native text shadows can extend a pixel beyond a zero border. Keep
-        // each complete group inside its own player, including on narrow screens.
-        const float centre_y = (1.0f - ui) * float(height) * 0.5f;
-        const auto fit = [](float value, float low, float high) {
-            // An oversized message plus its shadow may be wider than a whole
-            // player. Centre/crop that group; clamp requires ordered bounds.
-            return low <= high ? std::clamp(value, low, high) : (low + high) * 0.5f;
-        };
-        p.x = fit(p.x, r.x * widening - b.x0 * ui - centred,
-                  (r.x + r.width) * widening - b.x1 * ui - centred);
-        p.y = fit(p.y, r.y - b.y0 * ui - centre_y,
-                  r.y + r.height - b.y1 * ui - centre_y);
+        const Placement p = placed(g.player, b, left, right, top, bottom);
         for (size_t i : g.strips) result[i] = p;
     }
     return result;

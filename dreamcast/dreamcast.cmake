@@ -61,6 +61,11 @@ function(qilin_dreamcast_tests game title)
     target_include_directories(dreamcast_late_pictures_test PRIVATE dreamcast/src)
     target_link_libraries(dreamcast_late_pictures_test PRIVATE qilin_warnings)
     add_test(NAME dreamcast_late_pictures_test COMMAND dreamcast_late_pictures_test)
+    # Which picture each blank shows (shown_picture.hpp): no Vulkan, no game.
+    add_executable(dreamcast_shown_picture_test dreamcast/tests/shown_picture_test.cpp)
+    target_include_directories(dreamcast_shown_picture_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_shown_picture_test PRIVATE qilin_warnings)
+    add_test(NAME dreamcast_shown_picture_test COMMAND dreamcast_shown_picture_test)
 
     # HUD placement on wide screens (hud.cpp): no Vulkan, no game.
     add_executable(dreamcast_hud_test dreamcast/tests/hud_test.cpp dreamcast/src/hud.cpp)

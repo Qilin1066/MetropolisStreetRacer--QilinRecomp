@@ -87,8 +87,11 @@ void set_tick(void (*tick)());
 // held: start() turns it on; until then, as in the tests, the mix's levels are exact.
 void block_dc(bool on);
 
-// The playback device by name (the settings; empty: the system's default), before start or at any time after.
-void set_device(std::string name);
+// The playback device by name (the settings; empty: the system's default). Asked with every picture: a
+// change is taken up by the mixer's thread, which opens the device while the old one plays on.
+void set_device(const std::string& name);
+// A short chime, left then right then both, over what plays: to hear a device while the game stands still.
+void play_test();
 // The mixer thread and the host's output; after attach.
 void start();
 // An exact run (clock.hpp): the frames played so far and the hash of their samples.
@@ -100,6 +103,9 @@ Heard exact_heard();
 void finish_capture();
 // The output's volume, 0 to 100, or muted (the settings).
 void set_volume(unsigned percent, bool muted);
+// The music's volume and everything else's, 0 to 100 each (the settings). Music: the disc's audio tracks, and what
+// the game streams through sound RAM, a loop it writes anew while it plays.
+void set_parts(unsigned music, unsigned effects);
 // Both ears alike, the sides' balance (-100 left to 100 right) and night mode (the settings).
 void set_shape(bool mono, int balance, bool night);
 // The output stopped (the app in the background, iPadOS) or playing again.

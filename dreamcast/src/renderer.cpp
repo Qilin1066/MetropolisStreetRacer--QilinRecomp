@@ -219,9 +219,10 @@ struct Draw {
     uint32_t sort_word = 0;  // pvr.frag's, for a sorted translucent draw
     bool overlay = false;    // a 2D overlay: not widened with the scene (Source::widen), centred
     hud::Placement hud;
+    bool round_view = false;  // drawn everywhere but in a view that keeps its place (hud::round_view)
     bool same_state(const Draw& o) const {
         return pipeline == o.pipeline && set == o.set && flags == o.flags && depth == o.depth && depth_write == o.depth_write &&
-               stencil == o.stencil && clip == o.clip && sort_word == o.sort_word && overlay == o.overlay && hud == o.hud;
+               stencil == o.stencil && clip == o.clip && sort_word == o.sort_word && overlay == o.overlay && hud == o.hud && round_view == o.round_view;
     }
 };
 
@@ -1949,6 +1950,7 @@ struct Renderer::Impl {
         d.overlay = !background && (placement.frame || hud::in_view(src.hud_viewports, s.pcw, s.clip) ||
                                   (src.ui_scene ? !hud::screen_fill(src.width, s, v)
                                                 : (src.widen != 1.0f || placement.player >= 0) && overlay(src, s, v)));
+        d.round_view = !background && !d.overlay && src.widen != 1.0f && hud::round_view(src.hud_viewports, s.pcw, s.clip);
         if (opaque_volumes && !translucent) d.stencil = !background && modified(s) ? Stencil::mark_shadow : Stencil::mark_none;
         if (vol == 1 && !translucent) {
             // Where the first volume's surface is the one seen and inside a
@@ -2259,7 +2261,7 @@ struct Renderer::Impl {
             if (faces.count == 0 && !drawn_apart) return;
             if (faces.count != 0) draws.push_back(faces);
             Draw resolve = faces;
-            resolve.flags = 0, resolve.clip = 0;  // bit 0 is set only where the faces counted
+            resolve.flags = 0, resolve.clip = 0, resolve.round_view = false;  // bit 0 is set only where the faces counted
             resolve.depth = 7;  // always
             if (exclusion) {  // outside the volume, over what the shading pass covers
                 resolve.stencil = Stencil::exclude;
@@ -2276,7 +2278,7 @@ struct Renderer::Impl {
             // The user tile clip: the faces count only inside (or outside) it,
             // so the volume's effect is kept to that side.
             Draw clipped = faces;
-            clipped.flags = 0, clipped.clip = 0;
+            clipped.flags = 0, clipped.clip = 0, clipped.round_view = src.widen != 1.0f && hud::round_view(src.hud_viewports, m.pcw, m.clip);
             if (const uint32_t clip = (m.pcw >> 16) & 3u; clip >= 2) {  // (1 is reserved, and clips nothing)
                 clipped.flags = clip << kClipShift;
                 clipped.clip = uint32_t{m.clip[0]} | uint32_t{m.clip[1]} << 8 | uint32_t{m.clip[2]} << 16 | uint32_t{m.clip[3]} << 24;
@@ -2285,7 +2287,7 @@ struct Renderer::Impl {
                 draws.push_back(faces);
                 faces.count = 0, drawn_apart = true;
             }
-            faces.flags = clipped.flags, faces.clip = clipped.clip;
+            faces.flags = clipped.flags, faces.clip = clipped.clip, faces.round_view = clipped.round_view;
             for (uint32_t t = m.first; t < m.first + m.count; ++t) {
                 if (faces.count == 0) faces.first = uint32_t(indices.size());
                 const float* f = scene.modifier_triangles.data() + size_t{t} * 9;
@@ -2807,6 +2809,11 @@ struct Renderer::Impl {
                 push.clip[2] = hud::frame_coordinate(float((d.clip >> 16 & 0xFFu) + 1) * 32, r.x, r.x + r.width, tile, src.widen, fit);
                 push.clip[1] = hud::frame_coordinate(float(d.clip >> 8 & 0xFFu) * 32, r.y, r.y + r.height, tile, 1, fit);
                 push.clip[3] = hud::frame_coordinate(float((d.clip >> 24) + 1) * 32, r.y, r.y + r.height, tile, 1, fit);
+            }
+            if (d.round_view) {  // (the hole spread with the world left black bars beside 18 Wheeler's mirror)
+                const hud::Rect hole = hud::place_in_world({push.clip[0], push.clip[1], push.clip[2] - push.clip[0], push.clip[3] - push.clip[1]},
+                                                           src.width, src.height, src.widen);
+                push.clip[0] = hole.x, push.clip[1] = hole.y, push.clip[2] = hole.x + hole.width, push.clip[3] = hole.y + hole.height;
             }
             if (first || std::memcmp(&pushed, &push, sizeof push) != 0) {
                 vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);

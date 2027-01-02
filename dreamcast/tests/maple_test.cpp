@@ -173,9 +173,14 @@ int main() {
                          rt::ld32(kReply + 8) == 0x02101F2Fu,
                      "VMU LCD reports 48 by 32 monochrome geometry");
     std::array<uint32_t, 50> bitmap{screen, 0};
-    bitmap.back() = 0xA5A55A5Au;
+    bitmap.back() = 0x01020304u;
     passed &= expect(send(0x01u, 12, bitmap) == 0x00010007u, "VMU LCD acknowledges a complete bitmap");
+    const auto card_screen = dreamcast::maple::card_screen();
+    passed &= expect(card_screen.revision == 1 && card_screen.dots[0] == 0x80 && card_screen.dots[1] == 0x40 && card_screen.dots[2] == 0xC0 &&
+                         card_screen.dots[3] == 0x20 && card_screen.dots[4] == 0,
+                     "the card's screen is kept, turned as it hangs in the controller");
     passed &= expect(send(0x01u, 12, std::span(bitmap).first(49)) == 0x000100FCu, "VMU LCD requests a retry for a short bitmap");
+    passed &= expect(dreamcast::maple::card_screen_revision() == 1, "a short bitmap leaves the screen as it was");
     const auto request_without_stop = [&](uint32_t command, std::span<const uint32_t> request, uint32_t expected) {
         try {
             return send(0x01u, command, request) == expected && dma_status == 0 && interrupt == 12;

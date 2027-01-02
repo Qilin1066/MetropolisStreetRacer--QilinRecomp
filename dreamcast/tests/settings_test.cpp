@@ -25,6 +25,8 @@
 #include "qilin/host/pad.hpp"
 #include "qilin/host/settings_storage.hpp"
 #include "settings.hpp"
+#include "last_run.hpp"
+#include "steering.hpp"
 #include "system.hpp"
 
 // The runtime's messages, for the settings file's loader (no runtime here).
@@ -74,8 +76,9 @@ bool same(const tc::Settings& a, const tc::Settings& b) {
         a.saturation != b.saturation || a.colour_aid != b.colour_aid || a.colour_aid_strength != b.colour_aid_strength || a.ease_off != b.ease_off ||
         a.touch_places != b.touch_places || a.touch_feel != b.touch_feel || a.phone_rumble != b.phone_rumble || a.muted != b.muted ||
         a.sound_mono != b.sound_mono || a.sound_balance != b.sound_balance || a.night_mode != b.night_mode ||
-        a.trigger_deadzone != b.trigger_deadzone || a.steering_curve != b.steering_curve || a.gradual_steering != b.gradual_steering ||
-        a.tilt_steering != b.tilt_steering || a.tilt_lock != b.tilt_lock)
+        a.steering_reach != b.steering_reach || a.steering_gentle != b.steering_gentle || a.key_steering != b.key_steering || a.tilt_steering != b.tilt_steering || a.tilt_full != b.tilt_full ||
+        a.trigger_deadzone != b.trigger_deadzone || a.keyboard_player != b.keyboard_player || a.vmu_screen != b.vmu_screen ||
+        a.music_volume != b.music_volume || a.effects_volume != b.effects_volume)
         return false;
     for (unsigned c = 0; c < tc::kControlCount; ++c)
         if (a.controls[c] != b.controls[c]) return false;
@@ -108,6 +111,34 @@ int main() {
         check(display.scale == 3 && display.anisotropy == 8 && display.draw_distance == 4, "leaving Original restores the enhanced settings");
         check(display.scaling == qilin::host::Scaling::stretch, "leaving Original restores window fill");
     }
+    {   // The run before, by its log: an error's report repeats the build line.
+        constexpr std::string_view build = "A Game QilinRecomp 1.2.3 (Linux x86-64)";
+        check(tc::ended_in_error(build, "game: crashing waves\nA Game QilinRecomp 1.2.3 (Linux x86-64)\ngame: crashed: SIGSEGV\n"), "a crash is known by its report");
+        check(!tc::ended_in_error(build, "game: drawing\ngame: A Game QilinRecomp 1.2.3 (Linux x86-64)\ngame: closed\n"), "a run that closed ended well");
+        check(tc::tilted(0.02f, 30) == 0 && tc::tilted(-0.02f, 30) == 0, "a hand held level steers straight");
+        check(tc::tilted(0.53f, 30) == 1.0f && tc::tilted(-0.53f, 30) == -1.0f && std::abs(tc::tilted(0.2793f, 30) - 0.5f) < 0.01f, "a tilt steers as far as it goes");
+        tc::KeptHeld gas;
+        check(gas.follow(true, false) && gas.follow(true, false) && gas.follow(false, false), "one press keeps the trigger held");
+        check(!gas.follow(true, false) && !gas.follow(false, false), "the next lets go");
+        check(gas.follow(true, false) && !gas.follow(false, true) && !gas.follow(false, false), "and so does the other trigger");
+        const tc::Paddles gears{1, 2, 0x10, 0x20};
+        uint32_t held = 7;
+        check(tc::shifted(held, gears, true, true) == 0x30 && held == 4, "a wheel's paddles shift, and no longer work the pedals");
+        check((held = 7, tc::shifted(held, gears, false, true)) == 0x20 && held == 5, "a paddle the player bound keeps its control");
+        check((held = 7, tc::shifted(held, tc::Paddles{1, 2, 0, 0}, true, true)) == 0 && held == 7, "a game without gears");
+        tc::WhileDriving driving;
+        constexpr uint64_t second = 1'000'000'000u;
+        check(!driving.follow(false, false, second) && driving.follow(true, false, 2 * second) && driving.follow(false, false, 6 * second), "a tilt steers from the first use of a pedal on");
+        check(!driving.follow(false, false, 8 * second) && driving.follow(true, false, 9 * second) && !driving.follow(false, true, 10 * second) && !driving.follow(false, false, 10 * second),
+              "not five seconds after the last, nor in the pause menu");
+        {
+            using namespace qilin::host;
+            check(tc::right_stick_push(kPadRStickUp, 0, -1) == 1 && tc::right_stick_push(kPadRStickDown, 0, -1) == 0 && std::abs(tc::right_stick_push(kPadRStickRight, 0.55f, 0) - 0.5f) < 0.001f &&
+                      tc::right_stick_push(kPadRStickLeft, -0.09f, 0) == 0 && tc::right_stick_push(kPadRStickLeft, -1, 0) == 1 && tc::right_stick_push(kPadA, 1, 1) == 0,
+                  "the right stick's four ways, as far as it is pushed");
+        }
+        check(!tc::ended_in_error(build, "") && !tc::ended_in_error("", "\n\n"), "nor does an empty log say an error");
+    }
     using tc::Binding;
     namespace host = qilin::host;
     const tc::Settings d = tc::default_settings();
@@ -115,12 +146,12 @@ int main() {
         tc::Settings s = d, back;
         std::string e;
         s.brightness = 120, s.contrast = 80, s.gamma = 150, s.saturation = 0, s.colour_aid = host::ColourAid::deutan, s.colour_aid_strength = 60;
-        s.muted = s.sound_mono = s.night_mode = s.touch_feel = s.phone_rumble = s.ease_off = true, s.sound_balance = -35;
+        s.muted = s.sound_mono = s.night_mode = s.touch_feel = s.phone_rumble = s.ease_off = true, s.sound_balance = -35, s.music_volume = 20, s.effects_volume = 70;
         s.touch_places[size_t(tc::TouchPart::R)] = {-20, 35}, s.touch_places[size_t(tc::TouchPart::Pad)] = {0, 10};
         s.controls[tc::kCtlMute] = {{Binding::kKey, 0, "M"}};
         check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "the new settings read back as written");
         check(tc::touch_places_text(s.touch_places) == "r -20 35, pad 0 10" && tc::touch_places_text(d.touch_places) == "default", "the places' text");
-        for (const char* wrong : {"[display]\ngamma = 201\n", "[display]\nbrightness = 49\n", "[display]\ncolour_aid = protan\n", "[controls]\nsound_balance = 101\n",
+        for (const char* wrong : {"[display]\ngamma = 201\n", "[display]\nbrightness = 49\n", "[display]\ncolour_aid = protan\n", "[controls]\nsound_balance = 101\n", "[controls]\nmusic_volume = 101\n",
                                   "[controls]\nsound_balance = -\n", "[controls]\ntouch_places = r 1\n", "[controls]\ntouch_places = r 1 2 3\n",
                                   "[controls]\ntouch_places = stick 1 2\n", "[controls]\ntouch_places = r 1 1001\n", "[controls]\nmuted = 1\n"})
             check(error_of(wrong).starts_with("line 2: "), wrong);
@@ -285,23 +316,26 @@ int main() {
         tc::apply_stick_deadzone(x, y, 20);
         check(x == 0.0f && y == 0.0f, "an infinite stick position cannot propagate to the game");
     }
-    {   // The triggers' dead zone, the steering's curve, keys that steer gradually, and the right stick and a screenshot bound.
-        tc::Settings s = d, back;
+    {
+        tc::Settings s, back;
         std::string e;
-        check(d.trigger_deadzone == 0 && d.steering_curve == 0 && !d.gradual_steering && !d.tilt_steering && d.controls[tc::kCtlScreenshot].empty(), "the game's own steering until the player chooses");
-        s.trigger_deadzone = 15, s.steering_curve = 60, s.gradual_steering = true, s.tilt_steering = true, s.tilt_lock = 50;
-        s.controls[tc::kCtlR] = {{Binding::kPad, host::kPadRUp, {}}}, s.controls[tc::kCtlL] = {{Binding::kPad, host::kPadRDown, {}}};
-        s.controls[tc::kCtlScreenshot] = {{Binding::kPad, host::kPadMisc, {}}, {Binding::kPad, host::kPadRLeft, {}}, {Binding::kPad, host::kPadRRight, {}}};
-        check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "the steering's settings and the right stick read back as written");
-        check(tc::apply_trigger_deadzone(0.1f, 15) == 0 && tc::apply_trigger_deadzone(1, 15) == 1 && tc::apply_trigger_deadzone(0.1f, 0) == 0.1f &&
-              std::abs(tc::apply_trigger_deadzone(0.575f, 15) - 0.5f) < 0.001f, "a trigger's dead zone");
-        check(tc::apply_steering_curve(0.5f, 0) == 0.5f && tc::apply_steering_curve(-1, 100) == -1 && std::abs(tc::apply_steering_curve(-0.5f, 100) + 0.125f) < 0.001f,
-              "the steering's curve keeps the ends and eases the middle");
-        float at = tc::steer_gradually(0, 1, 0.1);
-        check(at > 0.25f && at < 0.35f && tc::steer_gradually(at, 1, 1) == 1, "keys take a moment to full lock");
-        check(tc::steer_gradually(1, 0, 0.05) > 0.5f && tc::steer_gradually(1, 0, 0.2) == 0, "and less to come back");
-        at = tc::steer_gradually(1, -1, 0.25);
-        check(at < 0 && at > -0.5f && tc::steer_gradually(-0.4f, -1, 0) == -0.4f, "the other way goes through the middle");
+        check(tc::parse_settings("[controls]\nsteering_reach = 30\nscreenshot = pad:RStickUp, pad:RStickLeft\nhold_r = pad:RStickDown\nsteering_gentle = 40\nkey_steering = 250\ntilt_steering = true\ntilt_full = 45\ntrigger_deadzone = 8\nkeyboard_player = 2\nvmu_screen = true\n", s, e) &&
+                  s.steering_reach == 30 && s.steering_gentle == 40 && s.key_steering == 250 && s.tilt_steering && s.tilt_full == 45 && s.trigger_deadzone == 8 && s.keyboard_player == 2 && s.vmu_screen && s.controls[tc::kCtlScreenshot].size() == 2 && s.controls[tc::kCtlHoldR].size() == 1,
+              "the steering's settings are read");
+        check(tc::parse_settings(tc::settings_text(s), back, e) && same(back, s), "and read back as written");
+        check(tc::steered(0.3f, 100, 0) == 0.3f && tc::steered(0.3f, 30, 0) > 0.999f && tc::steered(-0.9f, 30, 0) == -1.0f, "a wheel turned a third of its way reaches the end");
+        check(tc::steered(0.5f, 100, 100) == 0.125f && tc::steered(1.0f, 100, 100) == 1.0f && tc::steered(-1.0f, 100, 60) == -1.0f, "gentler near the middle, the ends where they were");
+        check(tc::trigger_travel(0.08f, 8) == 0.0f && tc::trigger_travel(1.0f, 8) == 1.0f && tc::trigger_travel(0.4f, 0) == 0.4f, "a trigger's play at its rest");
+        tc::KeySteering keys;
+        constexpr uint64_t ms = 1'000'000;
+        check(keys.turn(1, 0, 5 * ms) == 1.0f && keys.turn(0, 0, 6 * ms) == 0.0f, "without a time keys turn the stick at once");
+        (void)keys.turn(0, 200, 100 * ms);
+        check(std::abs(keys.turn(1, 200, 150 * ms) - 0.25f) < 0.001f && std::abs(keys.turn(1, 200, 200 * ms) - 0.5f) < 0.001f, "over 200 ms: a quarter after 50, half after 100");
+        check(std::abs(keys.turn(0, 200, 225 * ms) - 0.25f) < 0.001f && keys.turn(0, 200, 300 * ms) == 0.0f, "let go, it comes back twice as fast");
+        (void)keys.turn(1, 200, 350 * ms);
+        check(keys.turn(-1, 200, 360 * ms) < 0.0f, "the other way goes through the middle at once");
+        (void)keys.turn(1, 200, 460 * ms);
+        check(keys.turn(1, 200, 5000 * ms) <= 0.5f, "after a film or a pause they begin at the middle");
     }
     for (const tc::TouchMode mode : {tc::TouchMode::always, tc::TouchMode::off, tc::TouchMode::automatic}) {
         tc::Settings s = d, back;

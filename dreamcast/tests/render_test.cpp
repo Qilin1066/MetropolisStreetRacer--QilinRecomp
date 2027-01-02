@@ -2258,6 +2258,21 @@ int renderer() {
         expect(fill.size() == size_t{96} * 48 * 4 && fill_at(4, 24)[2] > 200 && fill_at(4, 24)[1] < 50 &&
                    fill_at(92, 24)[2] > 200 && fill_at(92, 24)[1] < 50,
                "widening: a fill wider than the screen covers the wider picture to both edges");
+        // A view that keeps its place (18 Wheeler's mirror), and the world drawn everywhere but there: what
+        // the world leaves out is the view's place on the wide screen, with no bar beside it.
+        ta::Scene around;
+        const size_t outside = add_quad(around, ta::kOpaque, 3u << 16, ge, one_zero | no_fog, 0, 0, 64, 48, 0.1f, {0, 1, 0, 1});
+        ta::Strip& cut = around.strips(ta::kOpaque)[outside];
+        around.vertices[cut.first + 1].z = 0.12f;
+        cut.clip[0] = cut.clip[1] = cut.clip[2] = cut.clip[3] = 0;
+        const auto round = draw(around, [](dreamcast::renderer::Source& s) {
+            s.widen = 1.5f;
+            s.hud_viewports.count = 1, s.hud_viewports.player[0] = s.hud_viewports.safe[0] = {0, 0, 64, 48};
+            s.hud_viewports.views[0] = {0, 0, 32, 32};
+        });
+        const auto round_at = [&round](int x, int y) { return &round[size_t(y * 96 + x) * 4]; };
+        expect(round.size() == size_t{96} * 48 * 4 && round_at(8, 16)[1] > 200 && round_at(24, 16)[1] < 50 && round_at(56, 16)[1] > 200 && round_at(24, 40)[1] > 200,
+               "widening: the world reaches the view that keeps its place");
     }
 
     // A picture drawn in two parts of different sizes, as Toy Racer's races are, with forty

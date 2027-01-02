@@ -29,15 +29,16 @@
 #include <system_error>
 #include <vector>
 
-#include "qilin/host/file_store.hpp"
 #include "qilin/host/audio.hpp"
 #include "qilin/host/game_mode.hpp"
 #include "qilin/host/capture.hpp"
+#include "qilin/host/file_store.hpp"
 #include "qilin/host/file_writer.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/image.hpp"
 #include "menu_widgets.hpp"
 #include "pad_words.hpp"
+#include "steering.hpp"
 #include "system.hpp"
 
 #ifndef QILIN_VERSION
@@ -49,6 +50,33 @@ namespace host = qilin::host;
 namespace ImGui = widgets;  // its words in the player's language (menu_text.hpp says how to add one)
 
 namespace {
+
+std::array<ControlNote, kControlCount> g_control_notes{};
+const char* said(ControlNote does) {
+    switch (does) {
+    case ControlNote::gas: return "The gas";
+    case ControlNote::brake: return "The brake";
+    case ControlNote::gears: return "Gear: LOW or HIGH";
+    case ControlNote::reverse: return "Gear: reverse";
+    case ControlNote::horn: return "The horn";
+    case ControlNote::view: return "The view: from the cab or from behind";
+    case ControlNote::none: break;
+    }
+    return nullptr;
+}
+// The same in a word, small on the button drawn on the screen.
+const char* said_shortly(ControlNote does) {
+    switch (does) {
+    case ControlNote::gas: return "Gas";
+    case ControlNote::brake: return "Brake";
+    case ControlNote::gears: return "Gear";
+    case ControlNote::reverse: return "Reverse";
+    case ControlNote::horn: return "Horn";
+    case ControlNote::view: return "Camera";
+    case ControlNote::none: break;
+    }
+    return nullptr;
+}
 
 constexpr uint64_t kHintMs = 8000;     // how long the hint shows at the start
 constexpr uint64_t kCaptureMs = 6000;  // how long a control waits to be pressed
@@ -677,6 +705,12 @@ void Menu::menu_finger_scroll() {
 bool Menu::small_button(const char* label) const { return finger_menu_ ? ImGui::Button(label) : ImGui::SmallButton(label); }
 
 // White, on a darker edge so they show over a bright picture; what is held is lit.
+float Menu::touch_word_size(const std::string& word, float most, float wide) const {
+    ImFont* const font = touch_font_ ? touch_font_ : ImGui::GetFont();
+    const float at_most = font->CalcTextSizeA(most, FLT_MAX, 0.0f, word.c_str()).x;
+    return at_most > wide ? most * wide / at_most : most;
+}
+
 void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
     const float u = l.unit, solid = float(s_.touch_opacity) / 100.0f;
     const uint32_t pressed = touch_.pressed();
@@ -691,6 +725,13 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
         to->AddText(font, size, ImVec2(from.x + u, from.y + u), ImGui::GetColorU32(ImVec4(0, 0, 0, 0.7f * words)), text);
         colour.w = words;
         to->AddText(font, size, from, ImGui::GetColorU32(colour), text);
+    };
+    // What the control does in this game, beneath its letter and no wider than there is room.
+    const auto job = [&](const TouchSpot& s, Control control, float down, float wide) {
+        const char* const does = said_shortly(g_control_notes[control]);
+        if (!does) return;
+        const std::string word = text::say(does);
+        label(ImVec2(s.x, s.y + down), word.c_str(), touch_word_size(word, 12 * u, wide), ImVec4(1, 1, 1, 1));
     };
     // Round, or a bar with round ends.
     const auto plate = [&](const TouchSpot& s, ImVec4 fill, bool lit, float corner) {
@@ -720,6 +761,7 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
         plate(s, ImVec4(0, 0, 0, 0.35f), far > 0, corner);
         if (far > 0) to->AddRectFilled(ImVec2(s.x - s.w, s.y + s.h - 2 * s.h * far), ImVec2(s.x + s.w, s.y + s.h), ink(1, 0.5f), corner);
         label(ImVec2(s.x, s.y), name, 30 * u, ImVec4(1, 1, 1, 1));
+        job(s, key == TouchKey::L ? kCtlL : kCtlR, 26 * u, 1.9f * s.w);
     }
     struct Key {
         TouchKey key;
@@ -727,16 +769,19 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
         ImVec4 colour;  // the Dreamcast controller's own
         float text;  // its height, where the button is this high: twice 29, or Start's 32
         float half;
+        Control control;
     };
     static const Key kFaces[] = {
-        {TouchKey::A, "A", ImVec4(1.0f, 0.38f, 0.33f, 1), 28, 29},   {TouchKey::B, "B", ImVec4(0.45f, 0.68f, 1.0f, 1), 28, 29},
-        {TouchKey::X, "X", ImVec4(1.0f, 0.85f, 0.3f, 1), 28, 29},    {TouchKey::Y, "Y", ImVec4(0.35f, 0.85f, 0.35f, 1), 28, 29},
-        {TouchKey::Start, "START", ImVec4(1, 1, 1, 1), 14, 16}};
+        {TouchKey::A, "A", ImVec4(1.0f, 0.38f, 0.33f, 1), 28, 29, kCtlA},   {TouchKey::B, "B", ImVec4(0.45f, 0.68f, 1.0f, 1), 28, 29, kCtlB},
+        {TouchKey::X, "X", ImVec4(1.0f, 0.85f, 0.3f, 1), 28, 29, kCtlX},    {TouchKey::Y, "Y", ImVec4(0.35f, 0.85f, 0.35f, 1), 28, 29, kCtlY},
+        {TouchKey::Start, "START", ImVec4(1, 1, 1, 1), 14, 16, kCtlStart}};
     for (const Key& k : kFaces) {
         const auto& s = l.at(k.key);
         const bool lit = held(k.key);
         plate(s, lit ? ImVec4(k.colour.x, k.colour.y, k.colour.z, 0.75f) : ImVec4(0, 0, 0, 0.35f), lit, small(s));
-        label(ImVec2(s.x, s.y), k.name, k.text * s.h / k.half, lit ? ImVec4(1, 1, 1, 1) : k.colour);
+        const bool named = k.key != TouchKey::Start && said_shortly(g_control_notes[k.control]);
+        label(ImVec2(s.x, s.y - (named ? s.h * 0.2f : 0)), k.name, k.text * s.h / k.half, lit ? ImVec4(1, 1, 1, 1) : k.colour);
+        if (named) job(s, k.control, s.h * 0.5f, 1.55f * s.w);  // (the circle's width there)
     }
     {  // the D-pad: a disc with four arrows
         const auto& s = l.at(TouchKey::Pad);
@@ -770,14 +815,6 @@ void Menu::touch_settings() {
     if (touch_device_ && s_.touch != TouchMode::always)
         ImGui::TextDisabled(s_.touch == TouchMode::off ? "(touch the screen for the settings button alone)"
                                                        : "(gone while a controller is connected)");
-    if (touch_device_ && s_.touch != TouchMode::off) {
-        ImGui::Checkbox("Steer by turning the device like a wheel", &s_.tilt_steering);
-        if (s_.tilt_steering) {
-            int lock = int(s_.tilt_lock);
-            if (ImGui::SliderInt("Turn for full lock", &lock, 15, 60, "%d°", ImGuiSliderFlags_AlwaysClamp)) s_.tilt_lock = unsigned(lock);
-            ImGui::TextDisabled("(while you accelerate or brake; your thumb on the stick goes first)");
-        }
-    }
     if (s_.touch == TouchMode::off || (!touch_device_ && s_.touch != TouchMode::always)) return;
     ImGui::TextWrapped("The higher your thumb is on L or R, the further it is pressed. Slide from one onto A, B, X or Y to hold both.");
     bool trying = false;
@@ -828,10 +865,19 @@ void Menu::close() {
     wait_release_ = false;
 }
 
+// The ways the controllers' right sticks are pushed, as bindings have them (pad.hpp).
+static uint32_t right_sticks(const host::Display& display) {
+    uint32_t held = 0;
+    for (const host::Display::Controller& c : display.controllers()) {
+        for (const uint32_t way : kRightStickWays) held |= right_stick_push(way, c.rx, c.ry) > 0.5f ? way : 0u;
+    }
+    return held;
+}
+
 void Menu::begin_capture(int control) {
     capture_ = control;
     capture_until_ = SDL_GetTicks() + kCaptureMs;
-    capture_held_ = display_.buttons_for_binding();
+    capture_held_ = display_.buttons_for_binding() | right_sticks(display_);
     wait_release_ = false;
     note_.clear();
     auto& io = ImGui::GetIO();
@@ -904,7 +950,7 @@ void Menu::tick() {
     ImGuiIO& io = ImGui::GetIO();
     if (open_ && capture_ >= 0 && capture_ready()) {
         // A pad button or a click pressed since it began sets the control.
-        const uint32_t held = display_.buttons_for_binding();
+        const uint32_t held = display_.buttons_for_binding() | right_sticks(display_);
         const uint32_t fresh = held & ~capture_held_;
         capture_held_ &= held;  // let go, a button counts again
         if (fresh) {
@@ -984,11 +1030,12 @@ void Menu::tick() {
     const bool banner = banner_.any(SDL_GetTicks());
     // The controls alone, and nothing about them changed: the last frame's drawing stays.
     TouchPicture picture;
-    if (touch && !hint_ && !banner && !s_.performance_overlay)
+    const bool card = s_.vmu_screen && card_written_;
+    if (touch && !hint_ && !banner && !s_.performance_overlay && !card)
         picture = {touch_.layout(), touch_.show(), touch_.stick(), touch_.pressed(), touch_.pad(), touch_.trigger(TouchKey::L), touch_.trigger(TouchKey::R), s_.touch_opacity};
     if (drawn_ && picture.show != TouchControls::Show::None && picture == touch_drawn_) return;
     touch_drawn_ = picture;
-    if (hint_ || banner || s_.performance_overlay || touch) {
+    if (hint_ || banner || s_.performance_overlay || touch || card) {
         dreamcast::text::name_buttons();
         ImGui_ImplVulkan_NewFrame();
         follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, sized_, s_.menu_size, finger_sized_, false);
@@ -999,6 +1046,7 @@ void Menu::tick() {
         if (touch) draw_touch(ImGui::GetBackgroundDrawList(), touch_.layout(), touch_.show() == TouchControls::Show::All);
         if (hint_ || banner) draw_hint();
         if (s_.performance_overlay) draw_frame_times();
+        if (card) draw_card_screen();
         ImGui::Render();
         drawn_ = true;
         return;
@@ -1228,6 +1276,28 @@ void Menu::draw_frame_times() {
     ImGui::End();
 }
 
+// The memory card's screen, four window points a dot, at the picture's top right.
+void Menu::draw_card_screen() {
+    ImVec2 at, size;
+    usable_area(static_cast<SDL_Window*>(display_.sdl_window()), at, size);
+    const float dot = std::max(2.0f, std::floor(size.y / 240.0f)), pad = 2 * dot;
+    const ImVec2 from(at.x + size.x - 48 * dot - 3 * pad, at.y + 2 * pad), to(from.x + 48 * dot + pad, from.y + 32 * dot + pad);
+    ImDrawList* const list = ImGui::GetBackgroundDrawList();
+    list->AddRectFilled(ImVec2(from.x - pad, from.y - pad), to, IM_COL32(170, 190, 160, 235), pad);
+    for (unsigned y = 0; y < 32; ++y)
+        for (unsigned x = 0; x < 48;) {
+            const auto dark = [&](unsigned i) { return (card_dots_[y * 6 + i / 8] >> (7 - i % 8)) & 1u; };
+            if (!dark(x)) {
+                ++x;
+                continue;
+            }
+            const unsigned first = x;
+            while (x < 48 && dark(x)) ++x;
+            list->AddRectFilled(ImVec2(from.x + float(first) * dot, from.y + float(y) * dot), ImVec2(from.x + float(x) * dot, from.y + float(y + 1) * dot),
+                                IM_COL32(20, 30, 60, 255));
+        }
+}
+
 void Menu::draw_hint() {
     const char* const note = banner_.note(SDL_GetTicks());
     const char* const paused = banner_.paused();
@@ -1255,6 +1325,12 @@ namespace {
 const char* g_extra_tab_title = nullptr;
 void (*g_extra_tab_draw)() = nullptr;
 }
+
+void Menu::set_control_note(Control control, ControlNote does) { g_control_notes[control] = does; }
+bool Menu::driving_game() { return g_control_notes[kCtlR] == ControlNote::gas; }
+
+static bool g_rate_unknown = false;
+void Menu::explain_frame_rate(bool unknown) { g_rate_unknown = unknown; }
 
 void Menu::set_extra_tab(const char* title, void (*draw)()) {
     g_extra_tab_title = title;
@@ -1391,17 +1467,37 @@ void Menu::test_controllers() {
         };
         float x = c.lx, y = c.ly;
         apply_stick_deadzone(x, y, s_.stick_deadzone);
-        x = apply_steering_curve(x, s_.steering_curve);
+        x = steered(x, s_.steering_reach, s_.steering_gentle);
         stick(0, x, y), stick(2 * r + gap, c.rx, c.ry);
         const auto trigger = [&](float left, float far) {
             const float w = r * 0.4f, h = 2 * r;
             to->AddRectFilled(ImVec2(at.x + left, at.y + h * (1 - std::clamp(far, 0.0f, 1.0f))), ImVec2(at.x + left + w, at.y + h), dot);
             to->AddRect(ImVec2(at.x + left, at.y), ImVec2(at.x + left + w, at.y + h), edge);
         };
-        trigger(4 * r + 2 * gap, apply_trigger_deadzone(c.lt, s_.trigger_deadzone)), trigger(4.4f * r + 3 * gap, apply_trigger_deadzone(c.rt, s_.trigger_deadzone));
+        trigger(4 * r + 2 * gap, trigger_travel(c.lt, s_.trigger_deadzone)), trigger(4.4f * r + 3 * gap, trigger_travel(c.rt, s_.trigger_deadzone));
         ImGui::Dummy(ImVec2(4.8f * r + 3 * gap, 2 * r));
         ImGui::PopID();
     }
+    ImGui::TreePop();
+}
+
+void Menu::steering_settings() {
+    if (!ImGui::TreeNode("Steering")) return;
+    int reach = int(s_.steering_reach), gentle = int(s_.steering_gentle), keys = int(s_.key_steering);
+    if (ImGui::SliderInt("The whole way at", &reach, 20, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.steering_reach = unsigned(reach);
+    ImGui::TextDisabled("(of the stick's or the wheel's travel; about 30 for a wheel that turns 900 degrees)");
+    if (ImGui::SliderInt("Gentler near the middle", &gentle, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.steering_gentle = unsigned(gentle);
+    if (ImGui::SliderInt("Keys turn it over", &keys, 0, 1000, keys ? "%d ms" : "at once", ImGuiSliderFlags_AlwaysClamp)) s_.key_steering = unsigned(keys);
+    ImGui::Checkbox("Steer by tilting", &s_.tilt_steering);
+    ImGui::TextDisabled(touch_device_ ? "(this device, or a controller with motion sensors, turned like a steering wheel)"
+                                      : "(a controller with motion sensors, turned like a steering wheel)");
+    if (s_.tilt_steering && driving_game()) ImGui::TextDisabled("(while you use the gas or the brake; a stick pushed further goes first)");
+    if (int full = int(s_.tilt_full); s_.tilt_steering && ImGui::SliderInt("Tilted the whole way", &full, 10, 60, "%d°", ImGuiSliderFlags_AlwaysClamp))
+        s_.tilt_full = unsigned(full);
+    // The left stick's answer, from the middle to its end.
+    std::array<float, 33> line;
+    for (size_t i = 0; i < line.size(); ++i) line[i] = steered(float(i) / float(line.size() - 1), s_.steering_reach, s_.steering_gentle);
+    ImGui::PlotLines("##steering", line.data(), int(line.size()), 0, nullptr, 0.0f, 1.0f, ImVec2(ImGui::GetFontSize() * 8, ImGui::GetFontSize() * 4));
     ImGui::TreePop();
 }
 
@@ -1413,16 +1509,22 @@ void Menu::controls_page() {
     else ImGui::TextDisabled("Each controller takes the next port when it first has a button pressed.");
     for (unsigned port = 0; port < 4; ++port) {
         const std::string name = display_.player_controller(port);
-        const std::string plays = name.empty() ? (port != 0 ? "nobody yet"
+        const std::string plays = name.empty() ? (port + 1 == s_.keyboard_player && port != 0 ? "the keyboard"
+                                                  : port != 0 || s_.keyboard_player != 1     ? "nobody yet"
                                                                 : touch_device_ ? "the controls on the screen (and the first controller to press a button)"
                                                                                 : "the keyboard (and the first controller to press a button)")
-                                               : name + (port == 0 ? ", and the keyboard" : "");
+                                               : name + (port + 1 == s_.keyboard_player ? ", and the keyboard" : "");
         ImGui::Bullet();
         ImGui::Text("Port %c: %s", 'A' + port, plays.c_str());
     }
     if (ImGui::IsWindowAppearing() || SDL_GetTicks() - refused_asked_ >= 2000) refused_pads_ = display_.refused_controllers(), refused_asked_ = SDL_GetTicks();
     for (const std::string& name : refused_pads_)
         ImGui::TextWrapped("%s is connected, but this account may not read it: the steam-devices package has the rules that allow it.", name.c_str());
+    if (!touch_device_) {
+        static constexpr const char* kPorts[] = {"Port A", "Port B", "Port C", "Port D"};
+        int port = int(s_.keyboard_player) - 1;
+        if (ImGui::Combo("The keyboard plays", &port, kPorts, 4)) s_.keyboard_player = unsigned(port) + 1;
+    }
     if (ImGui::Button("Choose the ports again")) display_.reset_player_order();
     ImGui::SameLine();
     ImGui::TextDisabled("(then press a button on each controller, in port order)");
@@ -1437,11 +1539,12 @@ void Menu::controls_page() {
     if (ImGui::SliderInt("Stick dead zone", &deadzone, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.stick_deadzone = unsigned(deadzone);
     ImGui::SameLine();
     ImGui::TextDisabled("(0: the game's own; more for a stick that drifts)");
-    int trigger = int(s_.trigger_deadzone);
-    if (ImGui::SliderInt("Trigger dead zone", &trigger, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.trigger_deadzone = unsigned(trigger);
-    int curve = int(s_.steering_curve);
-    if (ImGui::SliderInt("Finer steering about the middle", &curve, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.steering_curve = unsigned(curve);
-    ImGui::Checkbox("Keys and buttons steer gradually", &s_.gradual_steering);
+    int play = int(s_.trigger_deadzone);
+    if (ImGui::SliderInt("Trigger dead zone", &play, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.trigger_deadzone = unsigned(play);
+    ImGui::SameLine();
+    ImGui::TextDisabled("(more for a trigger or pedal that doesn't come back all the way)");
+    steering_settings();
+    ImGui::Checkbox("Show the memory card's screen", &s_.vmu_screen);
     test_controllers();
 
     touch_settings();
@@ -1459,6 +1562,8 @@ void Menu::controls_page() {
             ImGui::TableNextColumn();
             if (finger_menu_) ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(control_label(Control(c)));
+            if (c == kCtlHoldR) ImGui::TextDisabled(driving_game() ? "(until you press it again, or L: the gas on a long road)" : "(until you press it again, or L)");
+            if (const char* const does = said(g_control_notes[c])) ImGui::TextDisabled("%s", text::say(does).c_str());
             ImGui::TableNextColumn();
             if (capture_ == int(c)) {
                 const uint64_t left = capture_until_ > SDL_GetTicks() ? (capture_until_ - SDL_GetTicks() + 999) / 1000 : 0;
@@ -1648,7 +1753,7 @@ void Menu::display_page() {
                 if (ImGui::Selectable(label(r).c_str(), s_.frame_rate == r)) s_.frame_rate = r;
             ImGui::EndCombo();
         }
-    } else if (rate_unknown_) {
+    } else if (g_rate_unknown) {
         ImGui::TextDisabled("This disc's program differs from the one this port was made with: the game keeps its own frame rate.");
     }
 #if defined(QILIN_MENU_HANDHELD)
@@ -1824,6 +1929,9 @@ void Menu::game_page() {
     ImGui::SeparatorText("Sound");
     int volume = int(s_.volume);
     if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = unsigned(volume);
+    int music = int(s_.music_volume), effects = int(s_.effects_volume);
+    if (ImGui::SliderInt("Music", &music, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.music_volume = unsigned(music);
+    if (ImGui::SliderInt("Engine, voices and effects", &effects, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.effects_volume = unsigned(effects);
     ImGui::Checkbox("Mute", &s_.muted);
     ImGui::SameLine();
     ImGui::TextDisabled("(the Controls page can give it a key or a button)");
@@ -1845,6 +1953,9 @@ void Menu::game_page() {
         ImGui::EndCombo();
     }
 #endif
+    if (ImGui::Button("Hear it")) sound_test_ = true;
+    ImGui::SameLine();
+    ImGui::TextDisabled("(left, right, then both)");
 
 #if !defined(QILIN_MENU_HANDHELD)
     ImGui::SeparatorText("Pause by itself");

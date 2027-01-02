@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -127,6 +128,9 @@ enum : uint32_t { kMediaInfo = 10, kBlockRead = 11, kBlockWrite = 12, kWriteDone
 constexpr uint32_t kBlocks = 256, kBlockBytes = 512, kWriteParts = 4;
 constexpr uint32_t kScreenWidth = 48, kScreenHeight = 32, kScreenWords = kScreenWidth * kScreenHeight / 32;
 constexpr uint32_t kFileError = 0xFB;
+std::mutex g_screen_mutex;
+CardScreen g_screen;
+std::atomic<uint32_t> g_screen_revision{0};
 
 std::vector<uint8_t> g_card;
 std::filesystem::path g_card_file;
@@ -363,7 +367,25 @@ void memory_card(uint32_t header, uint32_t data_at, uint32_t to) {
             const uint32_t data[] = {kScreen, (kScreenWidth - 1) | (kScreenHeight - 1) << 8 | 0x02100000u};
             reply(to, kDataReply, sender, me, data, 2);
         } else {
-            // The emulated card has no physical screen to copy the bitmap to.
+            // A card in a controller hangs upside down: the game sends the picture turned by half a turn.
+            CardScreen next;
+            for (uint32_t k = 0; k < kScreenWords * 4; ++k) {
+                const uint8_t byte = uint8_t(read_frame_word(data_at + 8 + (k & ~3u)) >> (8 * (k & 3u)));
+                uint8_t turned = 0;
+                for (unsigned bit = 0; bit < 8; ++bit) turned = uint8_t(turned | ((byte >> bit) & 1u) << (7 - bit));
+                next.dots[kScreenWords * 4 - 1 - k] = turned;
+            }
+            // (The same picture is often sent again, 18 Wheeler's with every frame.)
+            if (const std::lock_guard lock(g_screen_mutex); next.dots != g_screen.dots || !g_screen.revision) {
+                next.revision = g_screen.revision + 1;
+                g_screen = next;
+                g_screen_revision.store(next.revision, std::memory_order_release);
+                for (unsigned y = 0; g_trace && y < kScreenHeight; ++y) {
+                    char row[kScreenWidth + 1] = {};
+                    for (unsigned x = 0; x < kScreenWidth; ++x) row[x] = next.dots[y * 6 + x / 8] >> (7 - x % 8) & 1u ? '#' : '.';
+                    std::fprintf(stderr, "maple: screen %u |%s|\n", next.revision, row);
+                }
+            }
             reply(to, kOk, sender, me, nullptr, 0);
         }
         return;
@@ -658,6 +680,12 @@ void run() {
 }  // namespace
 
 void start() { run(); }
+
+CardScreen card_screen() {
+    const std::lock_guard lock(g_screen_mutex);
+    return g_screen;
+}
+uint32_t card_screen_revision() { return g_screen_revision.load(std::memory_order_acquire); }
 
 // The mutex held: how strong now, or the knock nobody has been told of yet.
 static float felt(Pack& pack) {

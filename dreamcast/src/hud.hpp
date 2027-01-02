@@ -28,6 +28,16 @@ struct Viewports {
     // no group: a mirror or a prompt between the corners would otherwise join
     // them into one group in the middle. Empty rectangles are unused.
     std::array<Rect, 4> centred{};
+    // Where the game draws a piece that belongs in a corner, whatever passes it: all wholly inside goes to that
+    // corner together and joins no group (a word across the screen would take it along to the middle, and a map
+    // and its frame that don't touch the same things would part). Unused: empty.
+    struct Home {
+        Rect box;
+        unsigned player = 0;
+        bool right = false, bottom = false;
+        Rect sweep{};  // what turns about this one's middle inside it (a needle, its corners past the box) belongs too
+    };
+    std::array<Home, 12> homes{};
     // Tile-aligned scene views that keep their original position with the HUD.
     std::array<Rect, 4> views{};
 };
@@ -44,6 +54,10 @@ bool overlay(unsigned width, const ta::Strip& strip, const ta::Vertex* vertices)
 bool screen_fill(unsigned width, const ta::Strip& strip, const ta::Vertex* vertices);
 bool player_fill(const Viewports& viewports, const ta::Strip& strip, const ta::Vertex* vertices);
 bool in_view(const Viewports& viewports, uint32_t pcw, const uint8_t (&clip)[4]);
+// The world drawn everywhere but in one of `views` (the same clip, turned round): what it leaves out is where that
+// view is shown, which place_in_world says in the world's own pixels, before it is spread over the wide screen.
+bool round_view(const Viewports& viewports, uint32_t pcw, const uint8_t (&clip)[4]);
+Rect place_in_world(const Rect& view, unsigned width, unsigned height, float widening);
 // Connected HUD pieces move together: a label and its icon cannot acquire
 // different anchors. Central messages/crosshairs use their own player’s centre;
 // full-screen/player fills remain world-sized.

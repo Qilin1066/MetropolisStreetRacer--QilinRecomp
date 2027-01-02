@@ -281,6 +281,39 @@ int main() {
         const float reach = (wide - 1.0f) * 320.0f;
         check(apart.size() == 3 && near(apart[0].x, -reach) && near(apart[2].x, reach) && apart[1].player < 0,
               "a centred mirror stays as drawn, and the panels beside it reach their corners");
+
+        // A map and its frame in the corner, and a word over the screen that touches the frame.
+        ta::Scene word;
+        quad(word, 32, 320, 128, 128);    // the map's frame
+        quad(word, 60, 350, 20, 20);      // a dot on it
+        quad(word, 165, 330, 310, 100);   // the word
+        quad(word, -160, 128, 512, 512);  // the map itself, far larger, cut to its frame
+        auto& map = word.strips(ta::kTranslucent).back();
+        map.pcw = (map.pcw & ~0x30000u) | 0x20000u;
+        map.clip[0] = 1, map.clip[1] = 10, map.clip[2] = 4, map.clip[3] = 13;
+        quad(word, 60, 388, 100, 20);     // a needle about (60, 398), reaching out of the frame's left as it turns
+        quad(word, -20, 380, 80, 20);
+        const auto taken = hud::place(word, views, 640, 480, wide);
+        check(taken[0] == taken[2] && !near(taken[0].x, -reach), "a word across the screen takes what it touches along");
+        views.homes[0] = {{32, 320, 128, 128}, 0, false, true, {-65, 273, 250, 250}};
+        const auto home = hud::place(word, views, 640, 480, wide);
+        check(near(home[0].x, -reach) && home[0] == home[1] && near(home[2].x, 0), "but not a piece with a corner of its own");
+        check(home[3] == home[0], "a map larger than its frame goes with the clip that cuts it");
+        check(home[4] == home[0] && home[5] == home[0], "a needle goes with its dial, whichever way it points");
+    }
+    {
+        // What is left out of the world round a centred view is the view's place, not that place widened.
+        hud::Viewports views;
+        views.count = 1;
+        views.views[0] = {160, 0, 320, 96};
+        const uint8_t mirror_clip[]{5, 0, 14, 2};
+        check(hud::round_view(views, 3u << 16, mirror_clip) && !hud::round_view(views, 2u << 16, mirror_clip), "the world round the mirror");
+        for (const float wide : {4.0f / 3.0f, 7.0f / 4.0f, 0.75f}) {
+            const float ui = aspect::ui_scale(wide);
+            const hud::Rect hole = hud::place_in_world({160, 0, 320, 96}, 640, 480, wide);
+            check(near(hole.x * wide, 160 * ui + (wide - ui) * 320) && near(hole.width * wide, 320 * ui) && near(hole.height, 96 * ui),
+                  "the hole in the world is where the mirror is drawn");
+        }
     }
     std::printf("Native HUD/aspect geometry: %d failures\n", failures);
     return failures ? 1 : 0;

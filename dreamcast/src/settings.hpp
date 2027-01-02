@@ -31,7 +31,8 @@ enum Control : unsigned {
     kCtlA, kCtlB, kCtlX, kCtlY, kCtlStart, kCtlUp, kCtlDown, kCtlLeft, kCtlRight,
     kCtlStickUp, kCtlStickDown, kCtlStickLeft, kCtlStickRight, kCtlL, kCtlR,
     kCtlMute,  // the program's own: the sound off and on, its volume kept (nothing presses it until the player chooses)
-    kCtlScreenshot,  // and a screenshot, as F12 (likewise)
+    kCtlScreenshot,  // and F12's screenshot
+    kCtlHoldR,       // R kept held until it is pressed again, or L (a long road's gas)
     kControlCount
 };
 const char* control_name(Control c);   // as the file names it: "stick_up"
@@ -131,18 +132,22 @@ struct Settings {
     bool rumble = true;  // the Jump Pack's rumble on the controller
     unsigned rumble_strength = 100;  // how strong, in percent
     unsigned stick_deadzone = 0;     // a pad's left stick: this much of its travel from the centre reads as the centre, 0-50 percent
-    unsigned trigger_deadzone = 0;   // a pad's triggers: this much of their travel reads as let go, 0-50 percent
-    unsigned steering_curve = 0;     // the stick's way left and right is finer about the middle: 0 (even, the game's own) to 100 percent
-    bool gradual_steering = false;   // keys and buttons move the stick to a side over a moment, not at once
+    unsigned steering_reach = 100;   // the left stick or wheel: this much of its travel is the whole way, 20-100 percent
+    unsigned steering_gentle = 0;    // and how much gentler it is near its middle, 0-100
+    bool tilt_steering = false;      // a tilted controller (or phone) turns the stick
+    unsigned tilt_full = 30;         // the degrees that turn it the whole way, 10 to 60
+    unsigned key_steering = 0;       // keys bound to the stick turn it over this many ms, 0 (at once) to 1000
+    unsigned trigger_deadzone = 0;   // a trigger's or pedal's play at its rest, 0-50 percent
+    unsigned keyboard_player = 1;    // whose controller the keyboard and the mouse are, 1-4
+    bool vmu_screen = false;         // the memory card's own little screen, shown in a corner
     TouchMode touch = TouchMode::automatic;
     unsigned touch_size = 100, touch_opacity = 60;  // percent: its size, and how solid it is
     bool touch_left_handed = false;  // steered on the right
     TouchPlaces touch_places{};      // moved by the player
-    bool tilt_steering = false;      // a phone or tablet steers by being turned like a wheel
-    unsigned tilt_lock = 35;         // the turn that is full lock: 15-60 degrees
     bool touch_feel = false;         // a short tick of the phone's motor at each press
     bool phone_rumble = false;       // with no controller connected, the phone's own motor plays the rumble
     unsigned volume = 100;           // the sound's, in percent
+    unsigned music_volume = 100, effects_volume = 100;  // and, of that, the music's and everything else's
     bool mute_unfocused = false;     // silent while another window has the keyboard
     bool muted = false;              // silent until it is switched back; the volume stays as it is
     bool sound_mono = false;         // both sides the same, mixed (one ear, one loudspeaker)
@@ -170,13 +175,6 @@ Settings default_settings();
 // travel from the centre it reads as the centre, and beyond, the rest of its travel is spread
 // over the whole range again, in the direction it points.
 void apply_stick_deadzone(float& x, float& y, unsigned percent);
-// A trigger's travel (0 to 1) with its dead zone taken out: the rest of it is spread over the whole range.
-float apply_trigger_deadzone(float travel, unsigned percent);
-// The stick's place left and right (-1 to 1), moved less about the middle; the ends stay the ends.
-float apply_steering_curve(float x, unsigned percent);
-// Where the stick is after `seconds`, pushed by keys from `from` towards `to` (-1, 0 or 1): a third of a second from
-// the middle to a side, back to the middle in half that.
-float steer_gradually(float from, int to, double seconds);
 void set_original_display(Settings& s, bool original);
 // The picture's settings as a new file has them; the window, the display and the graphics device stay.
 void default_picture(Settings& s);

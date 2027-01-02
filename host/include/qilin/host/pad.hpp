@@ -18,7 +18,8 @@ enum PadButton : uint32_t {
     kPadLB = 1u << 12, kPadRB = 1u << 13,  // the shoulder buttons
     kPadLT = 1u << 14, kPadRT = 1u << 15,  // the triggers, past half way
     kPadL3 = 1u << 16, kPadR3 = 1u << 17,  // the sticks, pressed in
-    kPadRUp = 1u << 18, kPadRDown = 1u << 19, kPadRLeft = 1u << 20, kPadRRight = 1u << 21,  // the right stick, past half way
+    // The right stick pushed one way, for the bindings (the pad's state has its axes; no button says these).
+    kPadRStickUp = 1u << 18, kPadRStickDown = 1u << 19, kPadRStickLeft = 1u << 20, kPadRStickRight = 1u << 21,
     // The extra buttons some pads have: Share or Capture, the paddles on the back (P1 the upper
     // right one, as an Xbox Elite's are numbered), the touch pad pressed in.
     kPadMisc = 1u << 26, kPadP1 = 1u << 27, kPadP2 = 1u << 28, kPadP3 = 1u << 29, kPadP4 = 1u << 30, kPadTouchpad = 1u << 31,
@@ -35,14 +36,6 @@ inline uint32_t analog_pad_buttons(int x, int y, int left_trigger, int right_tri
     if (stick_as_dpad)
         buttons |= held(-x, kPadLeft) | held(x, kPadRight) | held(-y, kPadUp) | held(y, kPadDown);
     return buttons;
-}
-
-// The right stick's ways, as analog_pad_buttons has the left's.
-inline uint32_t right_stick_buttons(int x, int y, uint32_t previous) {
-    const auto held = [previous](int value, PadButton bit) -> uint32_t {
-        return axis_pressed(value, 50, (previous & bit) != 0) ? bit : 0u;
-    };
-    return held(-x, kPadRLeft) | held(x, kPadRRight) | held(-y, kPadRUp) | held(y, kPadRDown);
 }
 
 }  // namespace qilin::host

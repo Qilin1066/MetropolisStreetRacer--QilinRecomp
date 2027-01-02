@@ -9,6 +9,7 @@
 // ports B to D the host's other pads, as they are connected (video.cpp).
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 namespace dreamcast::maple {
@@ -31,6 +32,15 @@ enum Button : uint16_t {
 float vibration(unsigned port, uint32_t controller_instance);
 // Port A's while no controller is connected there (0 with one): for a phone, whose own motor then plays it.
 float vibration_without_controller();
+
+// The memory card's screen as the game last wrote it: 48 x 32 dots, a bit each, the first the top left one
+// (bit 7 of byte 0). `revision` counts the writes (0: none yet).
+struct CardScreen {
+    std::array<uint8_t, 192> dots{};
+    uint32_t revision = 0;
+};
+CardScreen card_screen();
+uint32_t card_screen_revision();
 
 // MDST written with 1.
 void start();

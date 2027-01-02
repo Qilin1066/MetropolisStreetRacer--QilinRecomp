@@ -26,6 +26,10 @@ namespace dreamcast::program {
 // second call does nothing.
 void open_log();
 
+// Linux and the Mac, after open_log: that the run before ended with an error, and where its log is, for
+// the screen ("": it didn't). Windows says it in a box as it happens; the phones' app has its own report.
+std::string last_run_error();
+
 // The build line alone, for what a program prints before its log is open
 // (a usage error, say).
 const char* build_line();

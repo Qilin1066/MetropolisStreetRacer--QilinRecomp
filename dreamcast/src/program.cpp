@@ -5,6 +5,7 @@
 // Metropolis Street Racer's own stack for it and its signals.
 #include "program.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -18,10 +19,10 @@
 #include "aica.hpp"
 #include "clock.hpp"
 #include "guest.hpp"
+#include "last_run.hpp"
 #include "path.hpp"
 #include "qilin/host/crash_report.hpp"
 #include "qilin/host/crash_stack.hpp"
-#include "qilin/host/file_store.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/short_memory.hpp"
 #include "qilin/host/thread_priority.hpp"
@@ -232,6 +233,29 @@ static void log_exact_state() {
             hash(sound_registers(), 0x10000), static_cast<unsigned long long>(heard.frames), static_cast<unsigned long long>(heard.hash));
 }
 
+static std::string g_last_error;  // last_run_error's
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+// The log's first line, and its end: what an error or a run that was ended leaves there.
+static void read_ends(const std::string& log, std::string& first, std::string& rest) {
+    std::FILE* f = qilin::open_utf8(log, "rb");
+    if (!f) return;
+    char line[256] = "";
+    if (std::fgets(line, sizeof line, f)) {
+        constexpr long kTail = 65536;
+        const long after_first = std::ftell(f);
+        if (std::fseek(f, 0, SEEK_END) == 0 && std::fseek(f, std::max(after_first, std::ftell(f) - kTail), SEEK_SET) == 0) {
+            rest.resize(size_t(kTail));
+            rest.resize(std::fread(rest.data(), 1, rest.size(), f));
+        }
+    }
+    std::fclose(f);
+    first = line;
+    while (first.ends_with('\n') || first.ends_with('\r')) first.pop_back();
+}
+#endif
+
+std::string last_run_error() { return g_last_error; }
+
 void open_log() {
     if (exact_time()) add_exact_step(log_exact_state);
     static bool opened = false;  // (the iPad's main opens it before it looks for the disc, and run again)
@@ -243,9 +267,14 @@ void open_log() {
 #if !defined(QILIN_IOS)
     const std::filesystem::path dir = qilin::host::user_folder(), log = dir / QILIN_APP ".log";
     std::error_code ec;
-#if !defined(__ANDROID__)  // (there the system ends every app left alone for long)
-    std::string last_run;
-    const bool unexplained = qilin::host::read_file(log, last_run, nullptr, size_t{64} << 20) && ended_unexplained(last_run);
+#if !defined(__ANDROID__)  // (there the system ends every app left alone for long, and has its own report)
+    std::string first, rest;
+    read_ends(qilin::utf8_path(log), first, rest);
+    const bool unexplained = ended_unexplained(rest.empty() ? first : rest);
+#if !defined(_WIN32)
+    if (ended_in_error(first, rest))
+        g_last_error = "The game ended with an error last time. What it said is in " + qilin::utf8_path(dir / QILIN_APP ".old.log");
+#endif
 #endif
     std::filesystem::rename(log, dir / QILIN_APP ".old.log", ec);
     // (By its UTF-8 name, wide on Windows: a user's folder may be outside the code page.)

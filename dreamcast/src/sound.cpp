@@ -281,8 +281,20 @@ struct Channel {
     LowPass lp;
     uint32_t lp_value = UINT32_MAX;
     float lp_q = 0;
+    // Streamed sound (the game's music): a loop whose memory is written anew while it plays. See follow_stream.
+    bool streamed = false;
+    uint32_t memory_sum = 0, looked_ago = 0, same_for = 0;  // what was there, and for how many samples it has been
+    float share = 1;  // the player's volume for its kind, on its way there
 };
 Channel g_ch[64];
+
+// The player's volumes for streamed sound (and the disc's own audio) and for all the rest, 0 to 1.
+std::atomic<float> g_music{1.0f}, g_effects{1.0f};
+// Where streams were heard: one that starts there again is known from its first sample.
+std::array<uint32_t, 8> g_stream_starts{};
+unsigned g_stream_next = 0;
+constexpr uint32_t kLookEvery = 1024, kStreamQuiet = 2 * kRate;
+bool known_stream(uint32_t start) { return std::ranges::find(g_stream_starts, start + 1) != g_stream_starts.end(); }
 
 // The LFO (word 7): LFORE (15) holds it at its start; LFOF (14-10) its
 // frequency; PLFOWS (9-8) and PLFOS (7-5) the pitch's wave and depth,
@@ -368,6 +380,40 @@ float decode_next(Channel& c, uint32_t i) {
     }
 }
 
+// A few bytes spread over a channel's loop, as one number.
+uint32_t loop_sum(const Channel& c, uint32_t lea) {
+    const uint32_t bytes = c.format == 0 ? lea * 2 : c.format == 1 ? lea : lea / 2;
+    uint32_t sum = 2166136261u;
+    for (uint32_t k = 0; k < 64; ++k) sum = (sum ^ g_ram[(c.start + uint32_t(uint64_t{bytes} * k / 64)) & kRamMask]) * 16777619u;
+    return sum;
+}
+
+// Is `c` a stream? Its memory changes as it plays; none does for two seconds: it isn't (any more).
+void follow_stream(Channel& c, uint32_t lea, bool loop, uint64_t frames) {
+    if (!loop || lea < 1024) {  // (a tone's short loop, or a sound played once)
+        c.streamed = false;
+        return;
+    }
+    c.looked_ago += uint32_t(std::min<uint64_t>(frames, kRate));
+    if (c.memory_sum != 0 && c.looked_ago < kLookEvery) return;
+    const uint32_t sum = loop_sum(c, lea) | 1u;
+    const bool changed = c.memory_sum != 0 && sum != c.memory_sum;
+    c.same_for = changed ? 0 : c.same_for + c.looked_ago;
+    c.memory_sum = sum, c.looked_ago = 0;
+    if (changed) {
+        if (c.streamed && !known_stream(c.start)) g_stream_starts[g_stream_next++ % g_stream_starts.size()] = c.start + 1;
+        if (!c.streamed) {
+            static const bool trace = std::getenv("QILIN_TRACE_SOUND") != nullptr;
+            if (trace) rt::log("sound: channel %d streams, from 0x%X (%u samples a loop)", int(&c - g_ch), c.start, lea);
+        }
+        c.streamed = true;
+    } else if (c.streamed && c.same_for >= kStreamQuiet) {
+        c.streamed = false;
+        std::ranges::replace(g_stream_starts, c.start + 1, 0u);
+    }
+}
+float wanted_share(const Channel& c) { return (c.streamed ? g_music : g_effects).load(std::memory_order_relaxed); }
+
 void key_on(unsigned n) {
     Channel& c = g_ch[n];
     const uint32_t w0 = reg(n * 0x80u);
@@ -376,6 +422,8 @@ void key_on(unsigned n) {
     c.format = (w0 >> 7) & 3u;
     c.start = ((w0 & 0x7Fu) << 16 | reg(n * 0x80u + 4)) & kRamMask;
     c.now = c.before = decode_next(c, 0);
+    c.streamed = (w0 & 0x200u) != 0 && known_stream(c.start);
+    c.share = wanted_share(c);
     c.cutoff = (reg(n * 0x80u + 0x2C) & 0x1FFFu) << kEnvShift;  // FLV0
     if (reg(n * 0x80u + 8) == 0) c.saved = true, c.saved_signal = c.signal, c.saved_step = c.step, c.saved_sample = c.now;
     // An attack at once (AR 31 for most pitches) is at full level from the first sample.
@@ -878,6 +926,7 @@ void render(size_t samples, uint64_t skipped) {
                           dsp ? send_level((sends >> 4) & 15u) * tl : 0.0f, sends & 15u,
                           envelope(reg(base + 0x10), reg(base + 0x14), pitch), lfo(reg(base + 0x1C)),
                           filter_envelope(base, reg(base + 0x14), pitch), LowPass{}};
+        follow_stream(c, voice.lea, voice.loop, skipped + samples);
         // A silent voice (ADPCM too: its skip decodes as the mix would, whole loop turns left out) isn't mixed.
         if (inaudible(voice)) {
             skip_channel(c, voice.lsa, voice.lea, voice.loop, voice.step, skipped + samples);
@@ -899,6 +948,7 @@ void render(size_t samples, uint64_t skipped) {
     if (!count && !g_cd.playing && !dsp) return;
 
     float cd_l[2]{}, cd_r[2]{};
+    const float music = g_music.load(std::memory_order_relaxed);
     bool mix_disc = false;
     if (g_cd.playing) {
         const uint32_t cd_levels[] = {reg(0x2040u), reg(0x2044u)};
@@ -908,6 +958,7 @@ void render(size_t samples, uint64_t skipped) {
                 const uint32_t v = cd_levels[k];
                 pan(mono ? 0u : v & 0x1Fu, cd_l[k], cd_r[k]);
                 cd_l[k] *= send_level((v >> 8) & 15u), cd_r[k] *= send_level((v >> 8) & 15u);
+                cd_l[k] *= music, cd_r[k] *= music;
             }
         } else {
             // Keep drive position and repeats current without mixing muted PCM; the read-ahead follows,
@@ -952,6 +1003,11 @@ void render(size_t samples, uint64_t skipped) {
                 float from = envelope_gain(c.attenuation);
                 const bool released = advance_envelope(c, voice.envelope, n, c.index >= voice.lsa || c.looped);
                 float to = released ? 0.0f : envelope_gain(c.attenuation);
+                if (const float share = wanted_share(c); share != 1.0f || c.share != 1.0f) {
+                    from *= c.share;
+                    c.share += std::clamp(share - c.share, -float(n) / 441.0f, float(n) / 441.0f);  // (10 ms the whole way: no click)
+                    to *= c.share;
+                }
                 // The filter at its envelope's value for these samples (the value moves on after them).
                 LowPass lp;
                 if (voice.filter.on) {
@@ -994,7 +1050,7 @@ void render(size_t samples, uint64_t skipped) {
             for (size_t i = 0; i < frames; ++i) {
                 for (unsigned k = 0; k < 16; ++k)
                     g_dsp.mixs[k] = static_cast<int32_t>(std::clamp(buses[k][i] * 16.0f, -524288.0f, 524287.0f));
-                g_dsp.exts[0] = static_cast<int32_t>(disc[i].left), g_dsp.exts[1] = static_cast<int32_t>(disc[i].right);
+                g_dsp.exts[0] = static_cast<int32_t>(disc[i].left * music), g_dsp.exts[1] = static_cast<int32_t>(disc[i].right * music);
                 run_dsp();
                 for (unsigned k = 0; k < 16; ++k) {
                     const auto e = static_cast<float>(std::clamp(g_dsp.efreg[k], -32768, 32767));
@@ -1210,6 +1266,11 @@ void set_volume(unsigned percent, bool muted) {
     if (g_device) g_device->set_volume(percent, muted);
 }
 
+void set_parts(unsigned music, unsigned effects) {
+    g_music.store(float(std::min(music, 100u)) / 100.0f, std::memory_order_relaxed);
+    g_effects.store(float(std::min(effects, 100u)) / 100.0f, std::memory_order_relaxed);
+}
+
 void set_paused(bool paused) {
     if (g_device) g_device->set_paused(paused);
 }
@@ -1217,12 +1278,36 @@ void set_shape(bool mono, int balance, bool night) {
     if (g_device) g_device->set_shape({mono, night, balance});
 }
 
-std::string g_device_name;  // set_device's
-void set_device(std::string name) {
-    if (name == g_device_name) return;
-    g_device_name = std::move(name);
-    if (g_device) g_device->set_device(g_device_name);
+namespace {
+std::mutex g_device_name_mutex;  // the two after it
+std::string g_device_name;       // set_device's
+bool g_device_changed = false;   // since the mixer's thread last looked
+std::atomic<bool> g_test_wanted{false};
+
+// play_test's chime: three notes of 0.28 s (left, right, both), each falling away.
+constexpr size_t kTestNote = kRate * 28 / 100, kTestFrames = 3 * kTestNote;
+void add_test(std::vector<int16_t>& block, size_t& at, size_t frames) {
+    frames = std::min(frames, kTestFrames - at);
+    if (block.size() < frames * 2) block.resize(frames * 2);
+    static constexpr float kHz[] = {523.25f, 659.26f, 783.99f};
+    for (size_t i = 0; i < frames; ++i, ++at) {
+        const size_t note = at / kTestNote, in = at % kTestNote;
+        const float t = float(in) / float(kRate), rise = std::min(1.0f, float(in) / 200.0f), left_over = 1.0f - float(in) / float(kTestNote);
+        const float v = 7000.0f * rise * left_over * left_over * std::sin(2.0f * std::numbers::pi_v<float> * kHz[note] * t);
+        const auto add = [&](int16_t& to) { to = static_cast<int16_t>(std::clamp(float(to) + v, -32768.0f, 32767.0f)); };
+        if (note != 1) add(block[2 * i]);
+        if (note != 0) add(block[2 * i + 1]);
+    }
 }
+}  // namespace
+
+void set_device(const std::string& name) {
+    const std::lock_guard held(g_device_name_mutex);
+    if (name == g_device_name) return;
+    g_device_name = name;
+    g_device_changed = true;
+}
+void play_test() { g_test_wanted.store(true, std::memory_order_relaxed); }
 
 void finish_capture() {
     const std::lock_guard guard(g_wav_mutex);
@@ -1299,7 +1384,11 @@ void start() {
         block_dc(true);
     }
     const char* headless = std::getenv("QILIN_HEADLESS");
-    if (!(headless && *headless && *headless != '0') && !exact_time()) g_device = std::make_unique<qilin::host::AudioOut>(g_device_name, kRate);
+    if (!(headless && *headless && *headless != '0') && !exact_time()) {
+        const std::lock_guard held(g_device_name_mutex);
+        g_device = std::make_unique<qilin::host::AudioOut>(g_device_name, kRate);
+        g_device_changed = false;
+    }
     if (const std::string path = qilin::env_utf8("QILIN_WAV"); !path.empty()) {  // (any characters, on Windows too)
         g_wav = qilin::open_utf8(path, "wb");
         if (!g_wav) rt::fatal("QILIN_WAV: cannot write %s", path.c_str());
@@ -1326,6 +1415,7 @@ void start() {
         uint64_t discarded = 0, limited = 0;
         constexpr auto kPeriod = std::chrono::milliseconds(5);
         auto wake = std::chrono::steady_clock::now();
+        size_t test = kTestFrames;  // how far the test's chime has got
         for (;;) {
             wake += kPeriod;
             // Far behind (the machine asleep, the process stopped): on from now, not a burst of catching up.
@@ -1346,6 +1436,18 @@ void start() {
                 write_wav(block);
                 capture_lock.unlock();
             }
+            if (g_device) {
+                std::string name;
+                bool changed = false;
+                {
+                    const std::lock_guard held(g_device_name_mutex);
+                    if ((changed = std::exchange(g_device_changed, false))) name = g_device_name;
+                }
+                if (changed) g_device->choose_device(name);
+                if (g_test_wanted.exchange(false, std::memory_order_relaxed)) test = 0;
+                // (Over the game's own sound, as much as that is; while the game stands still, this turn's worth.)
+                if (test < kTestFrames) add_test(block, test, block.empty() ? size_t{kRate} * 5 / 1000 + (test & 1u) : block.size() / 2);
+            }
             // A sound device that stopped asking for sound (unplugged): the system's default instead.
             if (g_device)
                 if (const std::string note = g_device->keep_playing(); !note.empty()) rt::log("%s", note.c_str());
@@ -1360,12 +1462,15 @@ void start() {
                 }
                 if (g_device) {
                     const auto s = g_device->take_stats();
-                    if (s.empty || s.dropped || s.open_failures || s.recoveries || s.outage_ms > 0 || stats_always)
-                        rt::log("sound: %u pushes, queued %.1f ms on average (most %.1f), speed %.4f; ran dry %u times in %u requests; "
-                                "%u cuts (%.1f ms) for being ahead, %u open failures, %u recoveries, %.1f ms lost during outages",
-                                s.pushes, s.average_ms, s.max_ms, s.ratio, s.empty, s.callbacks, s.dropped, s.dropped_ms,
-                                s.open_failures, s.recoveries, s.outage_ms);
-                    troubled |= s.empty || s.dropped;
+                    if (s.empty || s.stalls || s.dropped || s.open_failures || s.recoveries || s.outage_ms > 0 || stats_always)
+                        rt::log("sound: %u pushes, queued %.1f ms on average (most %.1f; %d ms aimed at, %d of them for dry moments), speed %.4f; "
+                                "ran dry %u times in %u requests (%u the sound came late, %u the card took more than was queued); the game "
+                                "stood still %u times (%.0f ms at most); %u cuts (%.1f ms) for being ahead, %u open failures, %u recoveries, "
+                                "%.1f ms lost during outages",
+                                s.pushes, s.average_ms, s.max_ms, int(g_device->target_ms()), g_device->cushion_ms(), s.ratio, s.empty,
+                                s.callbacks, s.late, s.card, s.stalls, s.stall_ms, s.dropped, s.dropped_ms, s.open_failures, s.recoveries,
+                                s.outage_ms);
+                    troubled |= s.empty || s.stalls || s.dropped;
                 }
                 // Whose doing it was: the computer's (this thread woken late), the game's (holding the chip), the chip's own
                 // work; none of them, and the device took its sound unevenly.
@@ -1373,7 +1478,10 @@ void start() {
                 if (troubled) rt::log("sound: %s", r.line(double(limited) * 1000.0 / kRate).c_str());
                 limited = 0;
             }
-            if (block.empty()) continue;
+            if (block.empty()) {
+                if (g_device && guest_clock_paused()) g_device->rest();
+                continue;
+            }
             if (g_device) g_device->push(block.data(), block.size() / 2, kRate);
         }
     }).detach();

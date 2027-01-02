@@ -33,6 +33,7 @@
 #include "gdrom.hpp"
 #include "guest.hpp"
 #include "memory.hpp"
+#include "menu.hpp"
 #include "onchip.hpp"
 #include "interrupts.hpp"
 #include "clock.hpp"
@@ -433,6 +434,10 @@ int run(int argc, char** argv) {
     }
     msr::install_frame_rate(*places, own_refresh);  // (before the menu, which offers the rates a build can have)
     if (places->view) dreamcast::video::offer_draw_distance();
+    dreamcast::Menu::explain_frame_rate(!dreamcast::game::frame_rate_choice());
+    // The gas and the brake: said on the Controls page and on the buttons drawn on the screen; a tilt steers while they are in use.
+    dreamcast::Menu::set_control_note(dreamcast::kCtlR, dreamcast::ControlNote::gas);
+    dreamcast::Menu::set_control_note(dreamcast::kCtlL, dreamcast::ControlNote::brake);
     dreamcast::video::start();
     msr::play_intro(std::move(disc.movie));  // the launcher's cold start, before the game's sound starts
     dreamcast::sound::start();

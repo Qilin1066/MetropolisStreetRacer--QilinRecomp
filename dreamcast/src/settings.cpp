@@ -25,10 +25,10 @@ namespace host = qilin::host;
 namespace {
 
 constexpr const char* kControlNames[kControlCount] = {"a", "b", "x", "y", "start", "up", "down", "left", "right",
-                                                      "stick_up", "stick_down", "stick_left", "stick_right", "l", "r", "mute", "screenshot"};
+                                                      "stick_up", "stick_down", "stick_left", "stick_right", "l", "r", "mute", "screenshot", "hold_r"};
 constexpr const char* kControlLabels[kControlCount] = {
     "A", "B", "X", "Y", "Start", "D-pad up", "D-pad down", "D-pad left", "D-pad right",
-    "Stick up", "Stick down", "Stick left", "Stick right", "L trigger", "R trigger", "Mute the sound", "Take a screenshot"};
+    "Stick up", "Stick down", "Stick left", "Stick right", "L trigger", "R trigger", "Mute the sound", "Take a screenshot", "Keep R held"};
 struct PadName {
     const char* name;   // in the file
     const char* label;  // in the menu
@@ -41,10 +41,10 @@ constexpr PadName kPadNames[] = {
     {"Back", "Pad Back", host::kPadBack}, {"Guide", "Pad Guide", host::kPadGuide},
     {"LB", "Pad LB", host::kPadLB},       {"RB", "Pad RB", host::kPadRB},        {"LT", "Pad LT", host::kPadLT},
     {"RT", "Pad RT", host::kPadRT},       {"L3", "Pad L3", host::kPadL3},        {"R3", "Pad R3", host::kPadR3},
-    {"RUp", "Right stick up", host::kPadRUp}, {"RDown", "Right stick down", host::kPadRDown},
-    {"RLeft", "Right stick left", host::kPadRLeft}, {"RRight", "Right stick right", host::kPadRRight},
     {"Misc", "Pad Share", host::kPadMisc}, {"P1", "Pad paddle P1", host::kPadP1}, {"P2", "Pad paddle P2", host::kPadP2},
     {"P3", "Pad paddle P3", host::kPadP3}, {"P4", "Pad paddle P4", host::kPadP4}, {"Touchpad", "Pad touchpad", host::kPadTouchpad},
+    {"RStickUp", "Right stick up", host::kPadRStickUp}, {"RStickDown", "Right stick down", host::kPadRStickDown},
+    {"RStickLeft", "Right stick left", host::kPadRStickLeft}, {"RStickRight", "Right stick right", host::kPadRStickRight},
 };
 
 std::string trim(const std::string& s) {
@@ -114,7 +114,7 @@ bool parse_binding(const std::string& text, Binding& b, std::string& why) {
                 b = {Binding::kPad, p.bit, {}};
                 return true;
             }
-        why = "'" + name + "' isn't a pad button (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3 RUp RDown RLeft RRight Misc P1 P2 P3 P4 Touchpad)";
+        why = "'" + name + "' isn't a pad button (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3 Misc P1 P2 P3 P4 Touchpad RStickUp RStickDown RStickLeft RStickRight)";
         return false;
     }
     if (kind == "key") {
@@ -198,30 +198,6 @@ void apply_stick_deadzone(float& x, float& y, unsigned percent) {
     }
     const float scale = std::min(1.0f, (length - zone) / (1.0f - zone)) / length;
     x *= scale, y *= scale;
-}
-
-float apply_trigger_deadzone(float travel, unsigned percent) {
-    if (!std::isfinite(travel)) return 0.0f;
-    const float zone = float(std::min(percent, 50u)) / 100.0f;
-    return travel <= zone ? 0.0f : std::min(1.0f, (travel - zone) / (1.0f - zone));
-}
-
-float apply_steering_curve(float x, unsigned percent) {
-    if (percent == 0 || !std::isfinite(x)) return x;
-    const float bend = float(std::min(percent, 100u)) / 100.0f;
-    return x * (1.0f - bend + bend * x * x);
-}
-
-float steer_gradually(float from, int to, double seconds) {
-    constexpr double kThere = 1.0 / 3, kBack = kThere / 2;
-    double at = from, left = std::max(seconds, 0.0);
-    // Back to the middle first, where it is let go or the other way is pressed.
-    if (at != 0 && (to == 0 || (at > 0) != (to > 0))) {
-        const double needed = std::abs(at) * kBack;
-        if (left < needed) return float(at - std::copysign(left / kBack, at));
-        at = 0, left -= needed;
-    }
-    return float(std::clamp(at + to * left / kThere, -1.0, 1.0));
 }
 
 Settings default_settings() {
@@ -664,11 +640,16 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             if (!number(s.stick_deadzone, 0, 50)) return false;
             return true;
         }
+        if (name == "steering_reach") return number(s.steering_reach, 20, 100);
+        if (name == "steering_gentle") return number(s.steering_gentle, 0, 100);
+        if (name == "key_steering") return number(s.key_steering, 0, 1000);
+        if (name == "tilt_full") return number(s.tilt_full, 10, 60);
+        if (name == "music_volume") return number(s.music_volume, 0, 100);
+        if (name == "effects_volume") return number(s.effects_volume, 0, 100);
         if (name == "trigger_deadzone") return number(s.trigger_deadzone, 0, 50);
-        if (name == "steering_curve") return number(s.steering_curve, 0, 100);
-        if (name == "gradual_steering") return boolean(s.gradual_steering);
+        if (name == "keyboard_player") return number(s.keyboard_player, 1, 4);
         if (name == "tilt_steering") return boolean(s.tilt_steering);
-        if (name == "tilt_lock") return number(s.tilt_lock, 15, 60);
+        if (name == "vmu_screen") return boolean(s.vmu_screen);
         if (name == "touch_controls") {
             if (v == "auto") s.touch = TouchMode::automatic;
             else if (v == "always") s.touch = TouchMode::always;
@@ -843,7 +824,8 @@ std::string settings_text(const Settings& s) {
         "colour_aid = " + kColourAids[size_t(s.colour_aid)] + "\n"
         "colour_aid_strength = " + std::to_string(s.colour_aid_strength) + "\n"
         "# vsync: true, no tearing; false, the lowest latency. low_latency, with vsync: at most one finished\n"
-        "# picture waits for the display (false: one more, smoother where the GPU's time varies).\n"
+        "# picture waits for the display (false: one more, smoother where the GPU's time varies), and a picture shows\n"
+        "# as soon as it is drawn (false: when the console would have been done with it, about 1/30 s later).\n"
         "vsync = " + b(s.vsync) + "\n"
         "low_latency = " + b(s.low_latency) + "\n"
         "# Pictures a second, where the game offers the choice: original, the game's own (a racing game's\n"
@@ -889,12 +871,24 @@ std::string settings_text(const Settings& s) {
         "# A pad's left stick: how much of its travel from the centre reads as the centre, 0 (none: the\n"
         "# game's own handling, as on the console) to 50 percent. For a worn stick that drifts.\n"
         "stick_deadzone = " + std::to_string(s.stick_deadzone) + "\n"
-        "# Likewise its triggers, 0 to 50 percent: for one that doesn't come all the way back.\n"
+        "# How far the left stick or a steering wheel is turned for the whole way, 20 to 100 percent of its travel\n"
+        "# (a wheel of 900 degrees: about 30), and how much gentler it is near its middle, 0 to 100.\n"
+        "steering_reach = " + std::to_string(s.steering_reach) + "\n"
+        "steering_gentle = " + std::to_string(s.steering_gentle) + "\n"
+        "# Keys and buttons bound to the stick turn it all the way over this many milliseconds, 0 (at once) to 1000.\n"
+        "key_steering = " + std::to_string(s.key_steering) + "\n"
+        "# tilt_steering: a controller with motion sensors, or a phone or tablet, steers by being tilted like a wheel,\n"
+        "# in a driving game while the gas or the brake is in use;\n"
+        "# tilt_full: the degrees that turn the stick the whole way, 10 to 60.\n"
+        "tilt_steering = " + b(s.tilt_steering) + "\n"
+        "tilt_full = " + std::to_string(s.tilt_full) + "\n"
+        "# A trigger's or pedal's first 0 to 50 percent that read as let go, for one that doesn't come back all the way.\n"
         "trigger_deadzone = " + std::to_string(s.trigger_deadzone) + "\n"
-        "# Finer steering about the middle, 0 (even: the game's own) to 100 percent; full lock stays full lock. And\n"
-        "# whether keys and buttons that push the stick left or right take a moment to get there.\n"
-        "steering_curve = " + std::to_string(s.steering_curve) + "\n"
-        "gradual_steering = " + b(s.gradual_steering) + "\n"
+        "# Whose controller the keyboard and the mouse are: 1 (port A) to 4. With 2, the first controller and the\n"
+        "# keyboard play against each other.\n"
+        "keyboard_player = " + std::to_string(s.keyboard_player) + "\n"
+        "# The memory card's own little screen, shown in a corner of the picture.\n"
+        "vmu_screen = " + b(s.vmu_screen) + "\n"
         "# The controller drawn on the screen for fingers: auto (on a phone or tablet, once it is touched with\n"
         "# no controller connected), always, or off. Its size, 50 to 150 percent, how solid it is, 10 to 100\n"
         "# percent, and whether it is steered on the right.\n"
@@ -905,16 +899,15 @@ std::string settings_text(const Settings& s) {
         "# Where they are: default, or each moved one (r, l, buttons, pad, start, settings) with how far, in\n"
         "# thousandths of the screen: away from its edge, then up. The settings menu moves them with a finger.\n"
         "touch_places = " + touch_places_text(s.touch_places) + "\n"
-        "# A phone or tablet turned like a wheel steers, while the accelerator or the brake is in use; and how many\n"
-        "# degrees are full lock, 15 to 60.\n"
-        "tilt_steering = " + b(s.tilt_steering) + "\n"
-        "tilt_lock = " + std::to_string(s.tilt_lock) + "\n"
         "# A short tick of the phone's motor at each press; and, with no controller connected, the rumble on it.\n"
         "touch_feel = " + b(s.touch_feel) + "\n"
         "phone_rumble = " + b(s.phone_rumble) + "\n"
         "# The sound's volume, 0 to 100, and whether it's silent while another window has the keyboard.\n"
         "volume = " + std::to_string(s.volume) + "\n"
         "mute_unfocused = " + b(s.mute_unfocused) + "\n"
+        "# The music's own volume and everything else's, 0 to 100 each.\n"
+        "music_volume = " + std::to_string(s.music_volume) + "\n"
+        "effects_volume = " + std::to_string(s.effects_volume) + "\n"
         "# Silent, the volume kept (the control mute below switches it); both sides mixed into one; the balance, -100\n"
         "# (left alone) to 100 (right alone); and night mode: quiet things louder, loud ones held down.\n"
         "muted = " + b(s.muted) + "\n"
@@ -923,15 +916,15 @@ std::string settings_text(const Settings& s) {
         "night_mode = " + b(s.night_mode) + "\n"
         "# The playback device, by name (empty: the system's default, followed when it changes).\n"
         "sound_device = " + q(s.sound_device) + "\n"
-        "# The Dreamcast controllers: pad: bindings work on every port's gamepad; key: and mouse only on port A's.\n"
+        "# The Dreamcast controllers: pad: bindings work on every port's gamepad; key: and mouse on keyboard_player's.\n"
         "# A gamepad's left stick and triggers are analogue.\n"
         "# Binding Pad LT or Pad RT to a Dreamcast trigger routes its full range there. Digital bindings press all the way.\n"
         "# Each control takes a list of inputs, separated by commas; an empty list leaves it unused. The\n"
-        "# settings menu's Controls page sets them by pressing them. mute and screenshot\n"
-        "# are the program's own: the sound off and on, and a screenshot, as F12.\n"
+        "# settings menu's Controls page sets them by pressing them. The program's own: mute, the sound off and on; screenshot,\n"
+        "# as F12; hold_r, the R trigger kept held until it is pressed again, or L is.\n"
         "#   pad:<button>  a gamepad's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back Guide\n"
-        "#                 LB RB LT RT L3 R3; RUp RDown RLeft RRight (the right stick: on l or r it presses as far as\n"
-        "#                 it is pushed); Misc (Share), P1 P2 P3 P4 (the paddles) and Touchpad where it has them\n"
+        "#                 LB RB LT RT L3 R3; RStickUp RStickDown RStickLeft RStickRight (the right stick: on a trigger or the\n"
+        "#                 stick as far as it is pushed); Misc (Share), P1 P2 P3 P4 (the paddles) and Touchpad where it has them\n"
         "#   key:<name>    a key, as SDL names it: A-Z, 0-9, Up, Down, Left, Right, Space, Return, Backspace,\n"
         "#                 Tab, Left Shift, Right Ctrl, F2 ... (not Escape, F1, F3, F9 or F11: they're the program's)\n"
         "#   mouse         the mouse's left button\n";

@@ -32,18 +32,20 @@ int main() {
     int said = 0;
     for (const int percent : {40, 11, 10, 10, 9, 11, 10, 6, 5, 4, 1}) said += battery.low(percent);
     if (said != 2) return std::puts("FAIL a low battery isn't said twice"), 1;
-    if (battery.low(-1) || battery.low(50) || !battery.low(4)) return std::puts("FAIL a charged battery that runs low again isn't said"), 1;
+    if (battery.low(-1) || battery.low(4)) return std::puts("FAIL a battery that says nothing for a moment is said again"), 1;
+    if (battery.low(50) || !battery.low(4)) return std::puts("FAIL a charged battery that runs low again isn't said"), 1;
     // The notices themselves: whose battery it is; a controller that went and came back low is said again.
     dreamcast::LowBatteries low;
-    if (low.controller(1, "Pad", 9) != "The battery of Pad (B) is at 9%" || !low.controller(0, "Pad", 60).empty() ||
-        !low.controller(-1, "Spare", 3).empty() || !low.controller(4, "Fifth", 3).empty())
+    if (low.controller(1, "Pad", 9, false) != "The battery of Pad (B) is at 9%" || !low.controller(0, "Pad", 60, false).empty() ||
+        !low.controller(-1, "Spare", 3, false).empty() || !low.controller(4, "Fifth", 3, false).empty())
         return std::puts("FAIL a controller's low battery isn't said, or another's is"), 1;
     low.round_done();
-    if (!low.controller(1, "Pad", 9).empty()) return std::puts("FAIL a low battery is said twice"), 1;
+    if (!low.controller(1, "Pad", 9, false).empty()) return std::puts("FAIL a low battery is said twice"), 1;
     low.round_done(), low.round_done();
-    if (low.controller(1, "Pad", 8).empty()) return std::puts("FAIL a controller that came back low isn't said"), 1;
-    if (!low.computer(-1).empty() || !low.computer(30).empty() || low.computer(10) != "The computer's battery is at 10%" || !low.computer(9).empty() ||
-        low.computer(5).empty())
+    if (low.controller(1, "Pad", 8, false).empty()) return std::puts("FAIL a controller that came back low isn't said"), 1;
+    if (!low.controller(1, "Pad", 8, true).empty() || low.controller(1, "Pad", 9, false).empty()) return std::puts("FAIL a controller on its charger"), 1;
+    if (!low.computer(-1, false).empty() || !low.computer(30, true).empty() || low.computer(10, true) != "The computer's battery is at 10%" || !low.computer(9, true).empty() ||
+        low.computer(5, true).empty() || !low.computer(4, false).empty() || low.computer(4, true).empty())
         return std::puts("FAIL the computer's low battery"), 1;
     // A game that stands still: said once after ten seconds, by what it waits in; not while paused or after a sleep.
     dreamcast::FreezeWatch freeze;

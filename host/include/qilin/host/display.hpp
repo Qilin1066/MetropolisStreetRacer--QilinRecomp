@@ -94,6 +94,8 @@ public:
         uint32_t buttons = 0;
         float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
         uint32_t controller_instance = 0;  // connection ID, changes on reconnect
+        bool wheel = false;  // a steering wheel: its paddles are LB and RB, its pedals the triggers
+        float tilt = 0;  // the right side down, in radians (read_tilt; 0 without a sensor)
     };
     // A player's pad: port A's (0) or another player's (1-3). Every
     // controller SDL lists is opened; each takes a place when it first has a
@@ -142,6 +144,10 @@ public:
     // without a finite sample from a pad. has_gyro reports sensor availability.
     bool gyro(float& x, float& y, float& z) const;
     bool has_gyro() const;
+    // Whether the next polls read how far the controllers, and a phone or tablet itself, are tilted (tilt.hpp): off
+    // until asked for. PadState::tilt, and the device's own here.
+    void read_tilt(bool wanted);
+    float device_tilt() const;
     // Whether the window has the keyboard's focus (headless: always). While
     // another window has it, the buttons, keys and pads all read as nothing
     // held, and no pad rumbles.
@@ -204,11 +210,6 @@ public:
     // that came down on a control.
     void phone_rumble(float strength);
     void phone_tap();
-    // What the device's own motion sensor measures (metres a second squared, its right edge, its top edge, out of the
-    // screen; held still, which way is up). False where it has none. The sensor is on from the first call to
-    // stop_motion.
-    bool motion(float (&xyz)[3]);
-    void stop_motion();
     void rumble(int player, float strength) { rumble(static_cast<unsigned>(player), strength); }  // (rumble(0, 0.5f))
     // Show a frame of RGBA8 pixels, at `aspect` (displayed width / height);
     // `lines`: the console picture's height in its own pixels (whole

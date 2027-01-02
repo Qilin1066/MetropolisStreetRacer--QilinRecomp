@@ -12,20 +12,30 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 ## [Unreleased]
 
 - The European and Japanese discs get what the port adds to the North American one: the wide picture, the draw distance, higher frame rates, the faster drawing and loading, the computer's time zone. Each is looked for in the disc's own program and used where it is found; `msr.log` names what the game goes without ("goes without ...").
-- The European disc's languages: the game starts in your computer's (English, German, French or Spanish), and the menu's Game page changes it. With the North American disc, which is in English only, the page no longer offers a choice that changed nothing.
+- The menu's Game page offers a language only where the disc has several. With the North American disc, which is in English only, the choice changed nothing.
 - Split screen on a wide screen: each player's display keeps to that player's own part of the picture.
 - The date and time you set in the game are kept: the next start goes on from them. So is the time zone you choose. Both went back to the computer's at every start, and with them the time of day in the three cities.
 - The log says why a picture came late: the graphics card, the screen, a shader being made, new textures, the disc, or the game's own work and other programs. Send `msr.log` with a report of stutter.
 - The log says that the run before was ended from outside (no memory left, for example), and what the game waited for when it froze: the graphics driver, the screen or the disc's drive.
 - The log says why the sound was late, too: woken late by the system, waiting for the game, or its own work.
 - Touch controls and the menu also answer while an intro film's last picture stands and its last notes play (#16).
-- Controllers: a "Trigger dead zone", "Finer steering about the middle", and the right stick's four directions can be given to any control. On the triggers the right stick presses as far as you push it: accelerate and brake with one stick.
-- Keyboard: "Keys and buttons steer gradually" eases the wheel over instead of throwing it to full lock. Off unless you tick it.
-- Phones and tablets: "Steer by turning the device like a wheel", with the turn for full lock. Off unless you tick it.
+- Controls: a dead zone for the triggers, for pedals and worn triggers that never quite reach zero.
+- Controls: the right stick can be given to any control. As gas and brake, or as the steering, it works as far as it is pushed.
+- Controls, **Steering**: how far the stick or the wheel has to go for full lock, and how gently it steers near the middle. With the arrow keys, the wheel can turn over as long as you choose instead of at once.
+- Steer by tilting: turn a controller with motion sensors, or the phone or tablet itself, like a steering wheel, with the turn for full lock. It steers while you use the gas or the brake. Off until you turn it on.
+- Controls: **Keep R held** holds the gas down with one press, until you press it again or brake. Give it a button or a key on the Controls page.
+- The Controls page says what R and L do in the game, and on phones and tablets the buttons on the screen carry a word for it (Gas, Brake).
+- Two players: the keyboard can play on another port than the first, so that one plays on the keyboard and one on a controller.
+- Steering wheels that report their pedals a moment late get the gas and the brake on the right pedals.
 - A controller's battery that runs low is said in the game, at 10% and at 5%, and a laptop's or handheld's too: full screen hides the system's own notice.
 - Laptops and handheld PCs: "Ease off while the computer runs on its battery" on the Display page, for the game's own frame rate and no extras until it is plugged in again. Off unless you tick it. Going back and forth no longer has every shader made again in the middle of a race, on phones and tablets too.
 - On a monitor turned on its side the automatic resolution goes by the picture's width: up to four times less work for the graphics card, and the picture as sharp.
 - The internal resolution and the sound device change at once, no longer at the next start. The automatic resolution follows the window to another monitor.
+- Sound: no click as the volume moves or the game is muted, nor where the sound runs out for a moment and comes back.
+- Sound: the music and the rest (engine, voices, effects) each have a volume of their own.
+- **Hear it**, beside the sound device, plays a short chime on the left, on the right and on both sides.
+- The memory card's little screen can be shown over the game (Game page; off until you turn it on).
+- Linux and Mac: after a run that ended with an error, the next start says so, and where its log is.
 - "Copy the saves out of the memory card" on the Game page writes each save as a `.dci` into `export-saves` in the data folder.
 - "Take a screenshot" can be given to a key or a button.
 - The sound is rounded to the nearest step instead of cut off: quiet sounds keep more of their shape.

@@ -157,12 +157,12 @@ int main() {
         AudioOut out(48000);
         check(out.playing() && out.device().empty(), "the system's default at first");
         if (!devices.empty()) {
-            out.set_device(devices.front());
+            out.choose_device(devices.front());
             check(out.playing() && out.device() == devices.front(), "the device chosen while it plays is used at once");
         }
-        out.set_device("A device that isn't there");
+        out.choose_device("A device that isn't there");
         check(out.playing() && out.device().empty(), "one that isn't there: the default");
-        out.set_device("");
+        out.choose_device("");
         check(out.playing() && out.device().empty(), "and the default again");
     }
     {
